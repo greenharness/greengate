@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: fix/hsa-t31
 repos: [amont]
 adrs: []
@@ -74,22 +74,41 @@ Docs only.
 
 ## Verification
 
-- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p greenharness-slots -p greengate-runtime`
-  exits 0 (a broken intra-doc link fails it; without the flag it is a warning).
-- `cargo clippy -p greenharness-slots -p greengate-runtime --all-targets -- -D warnings`
-  is clean.
-- `grep -rn "reads no environment" crates/` prints nothing (before: two lines,
-  `reorder.rs` and `slot_cmd.rs`).
-- `grep -n "promote_off" crates/greenharness-slots/src/reorder.rs` shows the
-  link in the docs of both `promote_in` and `promote_in_waiting`.
-- `git diff --stat origin/main...HEAD` lists exactly the two Rust files, the
-  ticket, map.md and this plan.
-- `relais programme check docs/programmes/host-slot-admission` exits 0.
+Observed on the implementation tree (the plan's first `-D warnings` gate was
+replaced; see Implementation review):
+
+- Input: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p greenharness-slots -p greengate-runtime`.
+  Expected: exit 0. Actual: exit 1, 29 existing errors, none in `reorder.rs` or
+  `slot_cmd.rs`. Not reachable on main as written.
+- Input: `cargo doc --no-deps -p greenharness-slots -p greengate-runtime`.
+  Expected: no warning in the touched files. Actual: exit 0, 29 warnings, none
+  naming `reorder.rs` or `slot_cmd.rs`.
+- Input: `cargo clippy -p greenharness-slots -p greengate-runtime --all-targets -- -D warnings`.
+  Expected: clean. Actual: clean, exit 0.
+- Input: `grep -n "reads no environment" crates/greenharness-slots/src/reorder.rs crates/greengate-runtime/src/slot_cmd.rs`.
+  Expected: empty. Actual: empty. (`lib.rs:1190` keeps its true comment.)
+- Input: `grep -c '\[`promote_off`\]' crates/greenharness-slots/src/reorder.rs`.
+  Expected: 2. Actual: 1, the one caller paragraph on `promote_in_waiting`
+  (`promote_in` points to it).
+- Input: `git diff --stat origin/main...HEAD`. Expected: the two Rust files,
+  the ticket, map.md, this plan and its sidecar. Actual: six paths on the branch.
+- Input: `relais programme check docs/programmes/host-slot-admission`.
+  Expected: exit 0. Actual: exit 0.
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes, delta approve-with-changes (ticket Resolution accuracy, and cosmetic line wrap).
+- code-review lang:rust (opus): round 1 approve-with-changes, delta approve; the paragraph and its duplicate fixed.
+- Fixed: the caller paragraph lives once; "Either resolver returns"; "promote_off goes internal"; the Resolution now names its checks.
+- Deliberate: `reorder.rs:388` line runs to about 95 columns, a doc line rustfmt does not reflow; re-wrapping it would be a code change after the review.
+- Deliberate: the plan's `-D warnings` gate is replaced by the scoped check above, since 29 existing errors block it on main.
 
 ## Decision log
 
 - 2026-11-28: t31 ticket agent (driver perso-f7 wave). Docs only; the switch
   stays in the caller until the next workspace major (t29).
+- 2026-11-28: implementation landed as `1d22d7ec` and `a612328a`; review
+  rounds in `## Implementation review`. Closing commit: this plan's status done.
 
 <!-- panel: repos=amont reviewers=architect,backend,lang:rust,po,tui,unix,codex body-sha=2863b80613fc -->
 

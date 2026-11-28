@@ -36,22 +36,22 @@ the comment that contradicts the code.
 Done as docs only, plan [2026-11-28-promote-caller-duty-doc.md](../../plans/2026-11-28-promote-caller-duty-doc.md)
 (branch `fix/hsa-t31`).
 
-- `reorder.rs`: `promote_in` and `promote_in_waiting` each say the caller
-  resolves the switch first (`super::host::resolve_promote`, or
-  `promote_from_host`), prints the warnings, and calls `promote_off` on
-  `Some(by)`. A witness argument waits for the next workspace major or relais's
-  pin move to 6.x (t29).
+- `reorder.rs`: `promote_in_waiting` carries the one caller paragraph: the
+  caller resolves the switch first (`super::host::resolve_promote`, or
+  `super::host::promote_from_host`), either returns `(off, warnings)`, the
+  caller prints the warnings and calls `promote_off` on `Some(by)`. It notes
+  the witness argument (next workspace major, or relais's pin move to 6.x,
+  t29), after which `promote_off` goes internal. `promote_in` points to it.
 - `reorder.rs`: `promote_off`'s doc no longer says "this crate reads no
   environment", which was false (`session_id()` and `promote_from_host` read it).
 - `slot_cmd.rs:71`: the comment says `Promote` takes the session as an argument,
   and that `session_id()` reads the session variables.
-- Checks: clippy `-D warnings` clean for both crates. `cargo doc` has 29
-  warnings, all existing private-link warnings in other items, none in
-  `reorder.rs` or `slot_cmd.rs`. The plan's `RUSTDOCFLAGS="-D warnings"` gate
-  cannot pass on main as written (its 29 errors predate this change), so the
-  doc check is scoped to the two touched files. The scoped "reads no
-  environment" grep is empty; `[`promote_off`]` links appear twice in
-  `reorder.rs`. No release.
-- From review, carried and handled in the doc text: the caller destructures
-  `(off, warnings)` and prints the warnings, and `Some(by)` means promotion is
-  off.
+- Checks, run on the implementation tree:
+  - `cargo clippy -p greenharness-slots -p greengate-runtime --all-targets -- -D warnings`: clean.
+  - `cargo doc --no-deps -p greenharness-slots -p greengate-runtime`: 29
+    warnings, all existing private-link warnings in other items; none names
+    `reorder.rs` or `slot_cmd.rs`. The plan's `RUSTDOCFLAGS="-D warnings"`
+    variant fails on the same 29 items, so it cannot pass on main as written.
+  - `grep -n "reads no environment" reorder.rs slot_cmd.rs`: empty.
+  - `grep -c '\[`promote_off`\]' reorder.rs`: 1, the link in the one caller paragraph.
+- No release.
