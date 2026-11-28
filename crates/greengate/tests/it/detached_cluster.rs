@@ -2379,7 +2379,10 @@ fn the_prestage_does_not_ride_a_workflow_still_running() {
         "the Job lane ran it: {text}"
     );
 
+    assert!(l.tokens().contains("pre-push-lint@"), "{text}");
+
     let (code, text) = l.land_push();
     assert_eq!(code, 0, "{text}");
     assert!(!text.contains("evidence-missing"), "{text}");
+    assert!(text.contains("not repeating it here"), "{text}");
 }
