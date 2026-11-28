@@ -41,9 +41,12 @@ Build of the doc line: [t31](t31-promote-caller-duty-doc.md).
   switch; `:457` `promote_off(dir, request, by: OffBy)` is the refusal entry.
   The switch is `Option<OffBy>` from `host.rs:308` `resolve_promote` and
   `:374` `promote_from_host` (no `PromoteSwitch` type exists).
-- The one production caller is `greengate-runtime/src/slot_cmd.rs:81-86`.
-  Its comment at `:80` says "the crate reads no environment for it", but
-  `promote_from_host` does read it.
+- The one production caller is `greengate-runtime/src/slot_cmd.rs:81-86`,
+  through greengate's `host_slots::promote_switch` (`host_slots.rs:170-180`),
+  which calls `resolve_promote` with its own env closure. No code calls
+  `promote_from_host`. Separately, the comment at `slot_cmd.rs:71` ("the
+  crate reads no environment for it") is about `session_id()`, which does
+  read `CLAUDE_CODE_SESSION_ID` itself (`greenharness-slots/src/lib.rs:453-454`).
 - relais's production code calls no `promote_*`; its tests call
   `greenharness_slots::promote_in` directly (`crates/relais/src/verify/heavy/tests.rs:1589,1595`).
   relais pins `greenharness-slots = "5.5"` (`<6.0`), and the switch API is

@@ -88,7 +88,7 @@ Next, in order:
 
 1. t25, release greengate with t21 (due today), then t26, its 24 h count.
 2. t27, the relais live check, once `relais --version` prints 0.96.1.
-3. t28 (a land rehearsal's bootstrap outside the queue) and t29 (the switch as a crate API argument). Both are research, so they can run in parallel.
+3. t30 (build: a rehearsal's snapshot prepare takes a host slot) and t31 (docs: the promote switch is the caller's duty), from t28 and t29; they can run in parallel.
 4. t15 phase 3, from 2026-11-29. t16 from 2026-12-02. t22 on 2026-12-03.
 
 Accepted gaps:

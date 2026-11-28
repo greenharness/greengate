@@ -18,14 +18,15 @@ the comment that contradicts the code.
 - `crates/greenharness-slots/src/reorder.rs` (`promote_in`,
   `promote_in_waiting`, `promote_off`) and `src/host.rs`
   (`resolve_promote`, `promote_from_host`).
-- `crates/greengate-runtime/src/slot_cmd.rs:80` ("the crate reads no
-  environment for it").
+- `crates/greengate-runtime/src/slot_cmd.rs:71` ("the crate reads no
+  environment for it", about `session_id()`, which reads it:
+  `greenharness-slots/src/lib.rs:453-454`).
 
 ## Answer looks like
 
 - A doc line on `promote_in` and `promote_in_waiting`: the caller resolves
-  the switch first (`promote_from_host` or `resolve_promote`) and calls
+  the switch first (`resolve_promote`, as greengate's `host_slots::promote_switch` does, or `promote_from_host`) and calls
   `promote_off` on `Some(_)`; a witness argument is planned for the next
   major (t29).
-- The `slot_cmd.rs:80` comment says what the code does. Docs only: no
+- The `slot_cmd.rs:71` comment says what the code does. Docs only: no
   behaviour change, `cargo doc` and clippy clean. Merged through a PR.

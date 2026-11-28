@@ -59,7 +59,7 @@ Where it runs today, with no slot (origin/main dc6a8850):
   2026-11-28; admissions stop from 14:39 to 14:58 while load peaked at 385.
 
 Correction to the Question: admission does not refuse at load 22. The limit
-is `cores + 4·Σjobs(holders)` (`greenharness-slots/src/lib.rs:1149`), 30
+is `cores + 4·Σjobs(holders)` (`greenharness-slots/src/lib.rs:1151` `load_limit`, `LOAD_PER_JOB = 4` at `:68`), 30
 with 3 holders × 2 jobs on 6 cores. The stall was the unqueued install's
 own load, not a threshold.
 
