@@ -2300,3 +2300,89 @@ fn a_filed_signer_block_survives_a_sync_of_the_attest_mirror() {
         "the signer's block: {remote}"
     );
 }
+
+impl Lane {
+    /// `rehearse --wait` as land's pre-stage runs it: told the push line.
+    fn prestage(&self) -> (i32, String) {
+        let line = format!(
+            "refs/heads/feat/x {} refs/heads/feat/x {}",
+            self.tip, self.base
+        );
+        self.cluster.amont(
+            &["rehearse", "--wait"],
+            &[("GREENGATE_LAND_PRESTAGE", &line)],
+            None,
+        )
+    }
+
+    /// The push land makes after its pre-stage: `GREENGATE_LAND` set.
+    fn land_push(&self) -> (i32, String) {
+        let hooks = self.cluster.r.dir.join(".git/hooks").display().to_string();
+        let url = self.cluster.remote().display().to_string();
+        let land = format!("{} {}", self.tip, self.base);
+        self.cluster.amont(
+            &["--hooks-dir", &hooks, "pre-push", "origin", &url],
+            &[("GREENGATE_LAND", &land)],
+            Some(&format!(
+                "refs/heads/feat/x {} refs/heads/feat/x {}\n",
+                self.tip, self.base
+            )),
+        )
+    }
+}
+
+/// f35: land's pre-stage never hands a gate to a detached Workflow, even with
+/// `greengate.rehearse.cluster true`. It runs the gate on the Job lane and
+/// waits, so its own push finds the evidence instead of `evidence-missing`.
+#[test]
+fn the_prestage_runs_a_cluster_gate_on_the_job_lane_under_the_machine_key() {
+    let Some(l) = Lane::new(ONE) else { return };
+    l.cluster.config("greengate.rehearse.cluster", "true");
+    let (code, text) = l.prestage();
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        l.workflow_creates(),
+        0,
+        "no Workflow from a pre-stage: {text}"
+    );
+    assert!(l.workflows().is_empty(), "{text}");
+    assert_eq!(l.pending(), "", "{text}");
+    assert_eq!(
+        l.cluster.created_jobs().len(),
+        1,
+        "the Job lane ran it: {text}"
+    );
+    assert!(l.tokens().contains("pre-push-lint@"), "{text}");
+
+    let (code, text) = l.land_push();
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("evidence-missing"), "{text}");
+    assert!(text.contains("not repeating it here"), "{text}");
+}
+
+/// f35: a Workflow an earlier rehearsal left running for this tree does not
+/// excuse the pre-stage from the gate: the pre-stage runs it on the Job lane
+/// rather than skipping it, so the push does not wait on a result nobody
+/// collects.
+#[test]
+fn the_prestage_does_not_ride_a_workflow_still_running() {
+    let Some(l) = Lane::new(ONE) else { return };
+    let _wf = l.submitted();
+    assert_ne!(l.pending(), "", "the Workflow is pending");
+    let (code, text) = l.prestage();
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("runs on the cluster"), "{text}");
+    assert_eq!(l.workflow_creates(), 1, "nothing submitted again: {text}");
+    assert_eq!(
+        l.cluster.created_jobs().len(),
+        1,
+        "the Job lane ran it: {text}"
+    );
+
+    assert!(l.tokens().contains("pre-push-lint@"), "{text}");
+
+    let (code, text) = l.land_push();
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("evidence-missing"), "{text}");
+    assert!(text.contains("not repeating it here"), "{text}");
+}
