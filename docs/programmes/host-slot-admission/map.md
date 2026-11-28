@@ -60,6 +60,8 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 
 - [Can an agent move its own relais job ahead?](t24-relais-jobs-can-be-moved.md): yes; a relais host-slot job belongs to the Claude session that dispatched its run (not the run id), so that session alone can `slot promote` it; relais already links crate 5.5. Unattributed runs keep the run id and stay unmovable.
 - [Build: the held marker names a live lease](t15-build-held-marker-lease.md) (in progress): readers accept `held:<lease>` and bare `held` (greengate 5.4.0, relais v0.94.0); writers emit `held:<lease>` (relais v0.96.0 installed 2026-11-28, greengate 6.0.0, installed 2026-11-28). Phase 3, bare `held` refused, runs 24 h after the later of those two installs and 20 accepted markers; not before 2026-11-29.
+- [A land rehearsal's dependency install takes a host slot](t28-rehearsal-bootstrap-queued.md): yes, as one heavy `snapshot-prepare` job in greengate's rehearsal worker, which today runs the install with no slot (`rehearsal.rs:1041`); the first gate re-queues after it. Build: t30.
+- [The promote switch is an argument of the crate's promote](t29-promote-switch-in-crate-api.md): not before the next major; relais pins crate 5.5 and no other caller promotes, so the caller's duty stays with a doc line (t31). The witness argument comes with the workspace's next major.
 
 ## Handoff
 
