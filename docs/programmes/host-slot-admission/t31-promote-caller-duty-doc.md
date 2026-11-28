@@ -53,5 +53,5 @@ Done as docs only, plan [2026-11-28-promote-caller-duty-doc.md](../../plans/2026
     `reorder.rs` or `slot_cmd.rs`. The plan's `RUSTDOCFLAGS="-D warnings"`
     variant fails on the same 29 items, so it cannot pass on main as written.
   - `grep -n "reads no environment" reorder.rs slot_cmd.rs`: empty.
-  - `grep -c '\[`promote_off`\]' reorder.rs`: 1, the link in the one caller paragraph.
+  - `grep -c '\[`promote_off`\]' reorder.rs`: 2, both lines (387, 391) in the one caller paragraph.
 - No release.

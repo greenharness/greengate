@@ -88,8 +88,8 @@ replaced; see Implementation review):
 - Input: `grep -n "reads no environment" crates/greenharness-slots/src/reorder.rs crates/greengate-runtime/src/slot_cmd.rs`.
   Expected: empty. Actual: empty. (`lib.rs:1190` keeps its true comment.)
 - Input: `grep -c '\[`promote_off`\]' crates/greenharness-slots/src/reorder.rs`.
-  Expected: 2. Actual: 1, the one caller paragraph on `promote_in_waiting`
-  (`promote_in` points to it).
+  Expected: 2. Actual: 2, both in the one caller paragraph on `promote_in_waiting`
+  (lines 387 and 391; `promote_in` points to it).
 - Input: `git diff --stat origin/main...HEAD`. Expected: the two Rust files,
   the ticket, map.md, this plan and its sidecar. Actual: six paths on the branch.
 - Input: `relais programme check docs/programmes/host-slot-admission`.
