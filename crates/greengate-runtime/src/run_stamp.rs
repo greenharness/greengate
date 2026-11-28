@@ -362,16 +362,20 @@ fn finish(
         {
             // The same one-hour word the push hook writes, so a land within
             // the hour skips the gate.
-            if let Some(tok) = token_for(settings, manifest, check) {
-                if let Err(why) = crate::gate_stamp::record_done(
+            match token_for(settings, manifest, check).map(|tok| {
+                crate::gate_stamp::record_done(
                     tree,
                     &[tok],
                     crate::gate_stamp::Completion::PassedUnderWarn,
-                ) {
+                )
+            }) {
+                Some(Ok(())) => Ended::NotStamped("passed under warn"),
+                Some(Err(why)) => {
                     eprintln!("{BIN}: {why}");
+                    Ended::NotStamped("passed under warn; completion not recorded")
                 }
+                None => Ended::NotStamped("passed under warn; completion not recorded"),
             }
-            Ended::NotStamped("passed under warn")
         }
         // The cluster recorded it in its own ref (ADR-0016); a local token
         // here would claim a run this machine never made.

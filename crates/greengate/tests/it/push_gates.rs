@@ -371,17 +371,36 @@ fn a_stamp_written_under_block_does_not_skip_a_gate_now_warn() {
         .stdin(Stdio::null())
         .output()
         .expect("amont rehearse");
-    assert!(out.status.success(), "rehearse");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(runs(&log), 1);
     let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
     assert_eq!(code, 0, "stamped under block: skipped: {so}{se}");
     assert_eq!(runs(&log), 1);
     r.git(&["config", "greengate.severity.pre-push-suite", "warn"]);
     let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
-    assert!(
-        runs(&log) > 1 || code != 0,
-        "the old stamp skipped a warn gate: {so}{se}"
-    );
+    // Under the default `refuse` policy the push does not run the gate: the
+    // stamp is no longer honoured, so it owes a rehearsal or land.
+    assert_ne!(code, 0, "the old stamp skipped a warn gate: {so}{se}");
+    assert_eq!(runs(&log), 1, "{so}{se}");
+    assert!(se.contains("push gate has not run on"), "{se}");
+    // The rehearsal does not call the old stamp "already stamped": it runs the
+    // gate again, and its pass is then a completion the push honours.
+    let again = common::amont_cmd()
+        .args(["rehearse", "--wait"])
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("amont rehearse");
+    assert!(again.status.success(), "rehearse again");
+    assert_eq!(runs(&log), 2, "the rehearsal ran the warn gate again");
+    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    assert_eq!(code, 0, "{so}{se}");
+    assert_eq!(runs(&log), 2, "{so}{se}");
 }
 
 /// A land fixture: a branch whose push owes the `*.txt` gate, hooks installed.

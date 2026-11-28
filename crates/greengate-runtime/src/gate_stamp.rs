@@ -1027,7 +1027,8 @@ fn dated_answers(rest: &str, token: &str, now: u64) -> bool {
             && at.parse::<u64>().is_ok_and(|at| {
                 // A word dated well ahead of the clock (it was stepped back)
                 // would otherwise answer for far longer than an hour.
-                at <= now + CLOCK_SKEW_SECS && now.saturating_sub(at) <= UNAVAILABLE_FOR_SECS
+                at <= now.saturating_add(CLOCK_SKEW_SECS)
+                    && now.saturating_sub(at) <= UNAVAILABLE_FOR_SECS
             })
     })
 }
@@ -1039,10 +1040,11 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Record on `tree` that the gates behind `tokens` completed there without
-/// passing, as `how` (ADR-0018). Merged into the note; an `Unavailable` or
-/// `Deferred` record replaces the one of its kind before it for the same
-/// gate, so a tree's note does not grow by a word per run. The error names the tree, for the caller to
+/// Record on `tree` that the gates behind `tokens` completed there without a
+/// stamp, as `how` (ADR-0018): without passing, or, for `PassedUnderWarn`,
+/// passing in a way a stamp may not vouch for. Merged into the note; an
+/// `Unavailable`, `Deferred` or `PassedUnderWarn` record replaces the one of
+/// its kind before it for the same gate, so a tree's note does not grow by a word per run. The error names the tree, for the caller to
 /// say: a record that was not written costs a refused push.
 pub fn record_done(tree: &str, tokens: &[String], how: Completion) -> Result<(), String> {
     if tokens.is_empty() {
@@ -1410,6 +1412,36 @@ mod tests {
                 Some(&["test".to_string(), "pre-push-cargo-test".to_string()][..]),
                 "both notes speak for the same tree"
             );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// f129: a pass under `warn` is recorded as a completion that `done_on_every`
+    /// answers for while the gate is `warn`, never when it blocks, and a second
+    /// record for the same gate replaces the first.
+    #[test]
+    fn a_warn_pass_is_completed_once_and_answers_only_under_warn() {
+        use crate::check::Severity::{Block, Warn};
+        let dir = repo("done-passed-under-warn");
+        std::fs::write(dir.join("a.ts"), "x").unwrap();
+        git(&dir, &["add", "a.ts"]);
+        git(&dir, &["commit", "-qm", "chore: a"]);
+        in_repo(&dir, || {
+            let head = git(&dir, &["rev-parse", "HEAD"]);
+            let tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+            let one = vec!["suite@a".to_string()];
+            record_done(&tree, &one, Completion::PassedUnderWarn).expect("first");
+            record_done(&tree, &one, Completion::PassedUnderWarn).expect("again");
+            let words = note_in(DONE_REF, &tree).tokens;
+            let n = words
+                .iter()
+                .filter(|w| w.starts_with("passed-under-warn:"))
+                .count();
+            assert_eq!(n, 1, "{words:?}");
+            let heads = std::slice::from_ref(&head);
+            assert!(done_on_every(heads, "suite@a", Warn));
+            assert!(!done_on_every(heads, "suite@a", Block));
+            assert!(!done_on_every(heads, "suite@other", Warn));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
