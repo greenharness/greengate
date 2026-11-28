@@ -39,6 +39,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-11-28: filed f17 (Homebrew rust 1.100 shadows the 1.94.1 pin, so clippy fails on `posix_signal.rs`), f18 (`tree_gates` load flakes, names unknown), f19 (the promote off switch's docs, unset and error text), f20 (the heartbeat live row's wait bounds) and f21 (the heartbeat's pilot and tests), from host-slot-admission t15, t20 and t23.
 
+2026-11-28 (later): filed f22 (the `slot_run` promote test flakes on CI, two runs), from the host-slot-admission drive's inbox.
+
 ## Not yet specified
 
 ## Out of scope

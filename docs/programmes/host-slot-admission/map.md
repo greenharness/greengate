@@ -63,40 +63,46 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 
 ## Handoff
 
-2026-11-28, boundary: the t15 phases 1–2 and t23 PRs are merged, and t20 is closed.
+2026-11-28, wave boundary (driver perso-f7): t19, t21, t24 and the t23 close-out are merged.
 
 Merged this wave:
 
-- t15 phases 1–2: greengate #536, #537 (release 5.4.0, installed), #542, #544, #545; relais #642, #647 (v0.94.0), #649, #651 (v0.96.0, installed 2026-11-28 10:54 CET).
-- t23 (off switch): #541.
-- t20 (heartbeat ceiling): #547, closed.
-- The gate race fix: #546, test-only, for f15.
+- t19 (journal count after 5.1.1): #550, held, no rollback. Its measures carry into t08.
+- t21 (`slot run` waits to `--max-wait`): #553 (1b2b79ac), not released yet (t25).
+- t24 (a relais job belongs to its session): relais #653 (1fd3d34f), greengate #554 (b73675de).
+- t23 close-out: #552. The switch is live-checked on 6.0.0 for env and key; the t13 plan's rollback line points at it.
 
 Live state:
 
-- greengate on this machine is still 5.4.0. #541, #542, #544, #546 and #547 are unreleased; they ship in greengate 6.0.0, which the topo-spotter-rename t28 session (perso-1e) is cutting with its breaking #543. The drive's own 5.6.0 release branch (worktree amont-wt-rel-560) is to be dropped once v6.0.0 is tagged.
-- t15's phase-3 gate opens 24 h after the later of the relais 0.96.0 install and the greengate 6.0.0 install, with 20 accepted `held:<lease>` markers. The floor is 2026-11-29 10:54 CET.
+- greengate 6.0.0 is installed here (perso-1e's release, tag on 1eb9b1c3). t21's change is on main, unreleased: it ships with t25.
+- relais 0.96.0 is installed. perso-db is releasing v0.96.1, which includes #653, and will message the driver once it is installed. t27 waits on that.
+- The drive's 5.6.0 release branch and worktree are deleted (v6.0.0 superseded it).
+- t15's phase-3 gate opens 24 h after the later of the relais 0.96.0 and greengate 6.0.0 installs, so not before 2026-11-29 ~16:00 CET, and needs 20 accepted `held:<lease>` markers.
+- `waits.jsonl` holds three t23 live-check rows for id `"999999"`. t22 filters them (`select(.id != "999999")`, in the t23 plan's Measure).
 
-Held: t23 is held for the 6.0.0 release (not ours). After it: install, live check, point the t13 plan's rollback line (`docs/plans/2026-11-26-agent-moves-own-job-ahead.md`) at the switch, and correct t23's ticket. Its ticket says `status = "closed"`, but its Resolution says the release is still to do. If the person or the next session finds it closed too early, set `status` back to `"open"`.
+Held: none.
 
 Next, in order:
 
-1. t19 (overdue since 2026-11-27; its count window should now account for the 6.0.0 install).
-2. t24.
-3. t23's close-out after 6.0.0.
-4. t15 phase 3, when due.
+1. t25, release greengate with t21 (due today), then t26, its 24 h count.
+2. t27, the relais live check, once `relais --version` prints 0.96.1.
+3. t28 (a land rehearsal's bootstrap outside the queue) and t29 (the switch as a crate API argument). Both are research, so they can run in parallel.
+4. t15 phase 3, from 2026-11-29. t16 from 2026-12-02. t22 on 2026-12-03.
 
 Accepted gaps:
 
-- t15's missing round-1 plan-review ledger rows.
+- t15's missing round-1 plan-review ledger rows, and t24's panel ledger rows (`plan-review record` could not find the agent's transcript).
 - #546 fixes the race by fault injection, but does not explain why only the real gate failed 4 of 4.
+- t19's 5.1.1-only window had rotated out of the journal; it was counted over 5.2.0 and 5.4.0, which share the hook path.
 
 Lessons:
 
-- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with `run_in_background`. On greengate 6.0.0 and earlier, also prefix `GREENHARNESS_SLOT_STALL_S=3000`, or the wait ends after 300 s of a full line (t21). From the release after 6.0.0, `--max-wait` alone is enough.
-- Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`: Homebrew rust 1.100 shadows the pinned 1.94.1 and breaks clippy in the gate.
+- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with `run_in_background`. Until t25 installs, also prefix `GREENHARNESS_SLOT_STALL_S=3000`, or the wait ends after 300 s of a full line.
+- Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`: Homebrew rust 1.100 shadows the pinned 1.94.1. A land refuses that prefix, so run `PATH=… amont rehearse --wait` first, then land bare.
 - A subagent cannot `gh pr merge` (the publish-without-skill hook), so the driver merges.
-- Another session's unqueued test loop pushed the host to load 370; ask that session to queue it.
+- Load outside the queue starves every agent. This wave saw an unqueued test loop (load 370) and a land rehearsal building Redis from source (load 450, t28). Find the process tree with `ps`, message its session, never kill it.
+- A release from another session can collide with the drive's. Before cutting one, check `greenbelay board`, and hold the drive's merges while it runs (perso-1e asked this wave).
+- A branch that edits a plan carries that plan's `## Code review` profiles to the push, even for docs only. Keep a close-out off another plan's file when it can be.
 - A full disk (ENOSPC) stops every agent; sweep worktrees between waves.
 
 Steps left to the person: none.
