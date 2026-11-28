@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 due = "2026-11-28"
 blocked_by = []
 repos = ["amont"]
@@ -36,3 +36,13 @@ version moves, install it here, and live-check it. Then the
   staged safely, record the `--help` text and the test name.
 - The map's Lessons line on `GREENHARNESS_SLOT_STALL_S` removed. The install
   time recorded for [t26](t26-count-slot-run-after-install.md).
+
+## Resolution
+
+Closed on `docs/hsa-t25`.
+
+- Released as greengate 6.1.0: #557 (merge f384b3c8), tag `v6.1.0` on that commit, Release run 46178866170 concluded success with 14 assets. crates.io carries `greenharness-slots`, `greengate-runtime` and `greenharness-quiet` 6.1.0.
+- Installed here with `brew upgrade fredericrous/tap/greengate` at 2026-11-28T20:05 +0100; `greengate --version` prints 6.1.0. [t26](t26-count-slot-run-after-install.md) counts 24 h from that time.
+- Live check not staged: filling all three host slots to wait past 300 s would hold the line for every agent on a loaded host. Recorded instead: `greengate slot run --help` on 6.1.0 says it "exits 75 without running it when --max-wait runs out" and names no stall; the test is `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall`.
+- CI note: the first run of #557 failed `hooks (macos-latest)` on one unit test, `git::probe_tests::a_stdout_held_open_after_the_child_exits_is_a_failure_not_an_empty_answer`, on a change that touches no code; a rerun of the failed job passed.
+- The `GREENHARNESS_SLOT_STALL_S=3000` lesson is removed from the map's Handoff.
