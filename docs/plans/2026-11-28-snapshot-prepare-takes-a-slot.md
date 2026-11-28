@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: fix/hsa-t30
 repos: [amont]
 adrs: [ADR-0014, ADR-0018, ADR-0022]
@@ -156,6 +156,9 @@ specified) stays as reviewed.
 
 ## Implementation review
 
-(to fill)
+- implementation-review, opus: approve on the binding pass (tree 50723cac); round 1 approve-with-changes (blocking flag argument, separator, test gate) fixed; delta 1 approve-with-changes (slot I/O failure worded as a busy host) fixed; no rework anywhere.
+- code-review-backend, opus: approve-with-changes, then approve on the binding pass; medium fixed (`WaitEnd::Ceiling` only means busy), low tests added (`a_failed_prepare_names_its_cause`).
+- code-review-language (rust), opus: approve-with-changes on the binding pass; low deliberate: test imports in `mod tests` (`use super::*` at top), filed in the inbox for a follow-up.
+- Tokens and seconds: in the review ledger, not here.
 
 <!-- panel: repos=amont reviewers=backend,lang:rust,tui,unix body-sha=3538f409a306 -->
