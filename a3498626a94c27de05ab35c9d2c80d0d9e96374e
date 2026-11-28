@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit a3498626a94c27de05ab35c9d2c80d0d9e96374e
+tree 83ea28cf70758ef3c5dbe387c8f9b41b35feacec
+canon 054afce3e0d4452e67ecad63c292b8cf222aa139
+patch 0f7287c7881ebe993791831a781c1a2a60cdbd6b
+plan docs/plans/2026-11-28-snapshot-prepare-takes-a-slot.md 030147eafff1bc6f70fffb829c620eca2fd19d7dd6684ab553e83d2283079374
+review reviewed 45978b4882fd7ec91dc51f6b7fb32d4093e3bd5dd6fa0a41c405d684cc7c798a
+code-review backend reviewed 45978b4882fd7ec91dc51f6b7fb32d4093e3bd5dd6fa0a41c405d684cc7c798a
+code-review lang:rust reviewed 45978b4882fd7ec91dc51f6b7fb32d4093e3bd5dd6fa0a41c405d684cc7c798a
+preview not-required
+producer greenbelay 6.18.4
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABApm0SCcFkL4+qmTlhJTTtT0F98q8dsRvUVQL4W97n84
+XRsU0N5+o6qMRXJKzWiMUO16pl+7eF4yY2pjLJlEexAw==
+-----END SSH SIGNATURE-----
