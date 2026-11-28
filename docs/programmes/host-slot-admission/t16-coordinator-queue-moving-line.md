@@ -22,6 +22,9 @@ do, should that queue take the same stall rule?
 
 ## Look at
 
+- t27's probe run run-6615b3d77a443-1201 (2026-11-28 ~20:40 CET, relais
+  0.96.1): `blocked (admission_wait_exhausted)`, "the host slot line made no
+  progress for 300 s at position 1", right after it was promoted to the head.
 - `crates/relais/src/runner/launch.rs` (the `gate.admit` loop) and
   `crates/relais/src/verify/heavy.rs` (`Queue::charging`, the coordinator
   lease).

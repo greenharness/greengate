@@ -41,6 +41,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-11-28 (later): filed f22 (the `slot_run` promote test flakes on CI, two runs), from the host-slot-admission drive's inbox.
 
+2026-11-28 (wave t25–t31): filed f23 (a `git::probe_tests` flake on release PR #557), f24 (29 private doc-link errors block `cargo doc -D warnings`) and f25 (t30's test-import tidy, from the inbox), from host-slot-admission t25, t31 and t30.
+
 ## Not yet specified
 
 ## Out of scope

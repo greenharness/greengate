@@ -65,46 +65,49 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [Release: `slot run` waits to its `--max-wait`](t25-release-after-6-0-0.md): greengate 6.1.0 (#557, tag on f384b3c8), installed here 2026-11-28 20:05 +0100; the live check was not staged (a full line would starve the host), the `--help` text and the `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` test stand in. t26 counts from the install.
 - [Build: a rehearsal's snapshot prepare takes a host slot](t30-build-snapshot-prepare-slot.md): one heavy `snapshot-prepare` job around the worker's prepare, released before the gates; it waits as the gates do, so `defer` and `now` do not reach it, and only `greengate.timeout` ends it with a busy-host error. A prepare with nothing to install files no row. Ships after 6.1.0.
 - [The caller's duty is written where the caller reads it](t31-promote-caller-duty-doc.md): docs only (greenharness-slots 6.0.0 `promote_in*` and `promote_off`, and the `slot_cmd.rs:71` comment); no release.
+- [Live-check that a relais job belongs to its session after v0.96.1](t27-relais-session-live-check.md): yes on relais 0.96.1 and greengate 6.1.0: the waiting relais row carried this session's id, a foreign session was refused `own-session`, this one moved it to the head (`promoted`). The probe run then ended `admission_wait_exhausted` after a 300 s stall, evidence for t16.
 
 ## Handoff
 
-2026-11-28, wave boundary (driver perso-f7): t19, t21, t24 and the t23 close-out are merged.
+2026-11-28, wave boundary (driver 67a4f29b): t25, t27, t28, t29, t30 and t31 are closed.
 
 Merged this wave:
 
-- t19 (journal count after 5.1.1): #550, held, no rollback. Its measures carry into t08.
-- t21 (`slot run` waits to `--max-wait`): #553 (1b2b79ac), not released yet (t25).
-- t24 (a relais job belongs to its session): relais #653 (1fd3d34f), greengate #554 (b73675de).
-- t23 close-out: #552. The switch is live-checked on 6.0.0 for env and key; the t13 plan's rollback line points at it.
+- t25 (release with t21): greengate 6.1.0, #557 (f384b3c8) and close-out #558. Installed here 2026-11-28 20:05 CET; crates.io carries `greenharness-slots` 6.1.0.
+- t28 and t29 (research): #556. t28: the rehearsal worker's dependency install ran with no slot; t29: the switch stays the caller's duty until the next major.
+- t30 (snapshot prepare takes a slot): #560 (10aa3696), unreleased: ships with the next greengate release.
+- t31 (the promote switch is the caller's duty, docs only): #559.
+- t27 (relais session live check): this PR.
 
 Live state:
 
-- greengate 6.0.0 is installed here (perso-1e's release, tag on 1eb9b1c3). t21's change is on main, unreleased: it ships with t25.
-- relais 0.96.0 is installed. perso-db is releasing v0.96.1, which includes #653, and will message the driver once it is installed. t27 waits on that.
-- The drive's 5.6.0 release branch and worktree are deleted (v6.0.0 superseded it).
+- greengate 6.1.0 and relais 0.96.1 are installed. `slot run` no longer ends on a stall; relais's own host-slot wait still does, at 300 s (t27, t16).
+- t30 is on main and unreleased. No release ticket is filed for it: it ships with the next greengate release, whoever cuts it.
+- t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29 after 20:05 CET.
 - t15's phase-3 gate opens 24 h after the later of the relais 0.96.0 and greengate 6.0.0 installs, so not before 2026-11-29 ~16:00 CET, and needs 20 accepted `held:<lease>` markers.
-- `waits.jsonl` holds three t23 live-check rows for id `"999999"`. t22 filters them (`select(.id != "999999")`, in the t23 plan's Measure).
+- `waits.jsonl` holds three t23 live-check rows for id `"999999"` (t22 filters them), and two t27 rows for id `4609-0` (one `promote_refused` from session `00000000-…`, one `promoted`): t22 should drop both.
 
 Held: none.
 
 Next, in order:
 
-1. t25, release greengate with t21 (due today), then t26, its 24 h count.
-2. t27, the relais live check, once `relais --version` prints 0.96.1.
-3. t30 (build: a rehearsal's snapshot prepare takes a host slot) and t31 (docs: the promote switch is the caller's duty), from t28 and t29; they can run in parallel.
-4. t15 phase 3, from 2026-11-29. t16 from 2026-12-02. t22 on 2026-12-03.
+1. t15 phase 3 and t26, from 2026-11-29.
+2. t16 from 2026-12-02 (now with t27's 300 s stall as evidence). t22 on 2026-12-03.
 
 Accepted gaps:
 
 - t15's missing round-1 plan-review ledger rows, and t24's panel ledger rows (`plan-review record` could not find the agent's transcript).
 - #546 fixes the race by fault injection, but does not explain why only the real gate failed 4 of 4.
 - t19's 5.1.1-only window had rotated out of the journal; it was counted over 5.2.0 and 5.4.0, which share the hook path.
+- t25's live check was not staged (filling three slots for 300 s+ would starve the host); the `--help` text and the test `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` stand in.
+- t27 did not exercise an unattributed run or a `/clear` that starts a new session.
 
 Lessons:
 
 - Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with `run_in_background`.
 - Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`: Homebrew rust 1.100 shadows the pinned 1.94.1. A land refuses that prefix, so run `PATH=… amont rehearse --wait` first, then land bare.
 - A subagent cannot `gh pr merge` (the publish-without-skill hook), so the driver merges.
+- A ticket branch rebased after its first land needs `amont land --force` (a plain land refuses the non-fast-forward) and a delta review on the rebased tree; map.md Decisions conflicts between siblings are routine.
 - Load outside the queue starves every agent. This wave saw an unqueued test loop (load 370) and a land rehearsal building Redis from source (load 450, t28). Find the process tree with `ps`, message its session, never kill it.
 - A release from another session can collide with the drive's. Before cutting one, check `greenbelay board`, and hold the drive's merges while it runs (perso-1e asked this wave).
 - A branch that edits a plan carries that plan's `## Code review` profiles to the push, even for docs only. Keep a close-out off another plan's file when it can be.
