@@ -253,6 +253,11 @@ fn trust_and_install(r: &Repo) {
 /// `node_modules` in its cwd, `origin/main` at the base, and one commit to
 /// push. `layout` stages the package files into the base commit.
 fn js_repo(layout: impl FnOnce(&Repo)) -> (Repo, String) {
+    js_repo_with(layout, "pre-push    suite  *.txt  block  node gate.js\n")
+}
+
+/// [`js_repo`] with the repository's own `amont.conf` gate line.
+fn js_repo_with(layout: impl FnOnce(&Repo), gate_line: &str) -> (Repo, String) {
     let r = Repo::new();
     install_stubs(&r);
     let log = r.dir.join("gate.log").display().to_string();
@@ -270,10 +275,7 @@ fn js_repo(layout: impl FnOnce(&Repo)) -> (Repo, String) {
     layout(&r);
     r.commit("chore: base");
     let base = head(&r);
-    r.stage(
-        "amont.conf",
-        "pre-push    suite  *.txt  block  node gate.js\n",
-    );
+    r.stage("amont.conf", gate_line);
     r.commit("chore: the gate");
     trust_and_install(&r);
     // A rehearsal now runs the dependency audits too (ADR-0018); these tests
@@ -1872,4 +1874,146 @@ fn real_pnpm_accepts_a_matching_clone_and_refuses_a_mismatch() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("pnpm did not accept the clone"), "{out}");
     assert!(out.contains("pnpm install failed"), "{out}");
+}
+
+/// `rehearse --wait` on a one-slot scratch directory, the real queue and not
+/// the test process's off switch. `env` goes last, so it can set a policy.
+fn rehearse_slotted(r: &Repo, slots: &Path, env: &[(&str, &str)]) -> (i32, String) {
+    let dir = slots.display().to_string();
+    let mut all = vec![
+        ("GREENHARNESS_SLOT_DIR", dir.as_str()),
+        ("GREENGATE_HOST_SLOTS", "1"),
+        ("GREENGATE_IDLE_LOAD_SCALE", "1"),
+        ("GREENHARNESS_HOST_SLOT", ""),
+        ("GREENGATE_ON_BUSY", ""),
+    ];
+    all.extend_from_slice(env);
+    let bin = stubs_dir(r).join("bin");
+    amont_env(r, &["rehearse", "--wait"], Some(bin.as_path()), &all)
+}
+
+fn prepare_rows(slots: &Path) -> Vec<serde_json::Value> {
+    crate::busy_defers::waits(slots)
+        .into_iter()
+        .filter(|line| line["name"] == "snapshot-prepare")
+        .collect()
+}
+
+/// The install holds one heavy slot, journalled `snapshot-prepare`, and gives
+/// it back before the gates: with one slot, a heavy gate that follows would
+/// wait forever behind a guard held across the gates.
+#[test]
+fn the_install_takes_a_slot_and_gives_it_back_before_the_gates() {
+    if missing("node") {
+        return;
+    }
+    let slots = crate::busy_defers::slot_dir("prepare-free");
+    let (r, _) = js_repo_with(
+        npm_root,
+        "pre-push  suite  *.txt  block  heavy node gate.js\n",
+    );
+    let (code, out) = rehearse_slotted(&r, &slots, &[]);
+    assert_eq!(code, 0, "{out}\n{}", stub_log(&r));
+    let rows = prepare_rows(&slots);
+    assert_eq!(rows.len(), 1, "{:?}", crate::busy_defers::journal(&slots));
+    assert_eq!(rows[0]["outcome"], "admitted", "{rows:?}");
+    assert_eq!(rows[0]["rehearsal"], true, "{rows:?}");
+    let journal = crate::busy_defers::journal(&slots);
+    let at = |pred: &dyn Fn(&serde_json::Value) -> bool| journal.iter().position(pred);
+    let released = at(&|l| l["outcome"] == "released" && l["pid"] == rows[0]["pid"])
+        .unwrap_or_else(|| panic!("no released line for the prepare: {journal:?}"));
+    let gate = at(&|l| l["name"] == "suite" && l["outcome"] == "admitted")
+        .unwrap_or_else(|| panic!("the gate took no slot: {journal:?}"));
+    // The cost of giving the slot back before the gates (t28 option 1): how
+    // long the prepare held it, and how long the gate then waited.
+    eprintln!(
+        "snapshot-prepare held_ms={} gate waited_ms={}",
+        journal[released]["held_ms"], journal[gate]["waited_ms"]
+    );
+    assert!(
+        released < gate,
+        "the slot was not back before the gate: {journal:?}"
+    );
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
+}
+
+/// A busy host makes the prepare wait in line, by default and under
+/// `onBusy defer` in both the environment and git config: the rehearsal's
+/// gates wait too (`rehearsal.rs` forces `wait` on its child), and land
+/// always waits (ADR-0018).
+#[test]
+fn a_busy_host_makes_the_prepare_wait_whatever_onbusy_says() {
+    if missing("node") || missing("perl") {
+        return;
+    }
+    for defer in [false, true] {
+        let slots = crate::busy_defers::slot_dir(if defer {
+            "prepare-defer"
+        } else {
+            "prepare-wait"
+        });
+        let (r, _) = js_repo(npm_root);
+        let env: &[(&str, &str)] = if defer {
+            r.git(&["config", "greengate.onBusy", "defer"]);
+            r.git(&["config", "greengate.slotWait", "1"]);
+            &[("GREENGATE_ON_BUSY", "defer")]
+        } else {
+            &[]
+        };
+        let holder = crate::busy_defers::Holder::hold(&slots.join("slot-0"));
+        let releaser = crate::busy_defers::release_after(holder, &slots, 1);
+        let (code, out) = rehearse_slotted(&r, &slots, env);
+        releaser.join().unwrap();
+        assert_eq!(code, 0, "defer={defer}: {out}\n{}", stub_log(&r));
+        let rows = prepare_rows(&slots);
+        assert_eq!(rows.len(), 1, "defer={defer}: {rows:?}");
+        assert_eq!(rows[0]["outcome"], "admitted", "{rows:?}");
+        assert!(rows[0]["waited_ms"].as_u64() >= Some(2500), "{rows:?}");
+        assert!(!out.contains("deferred to CI"), "{out}");
+        assert!(out.contains("before preparing the snapshot"), "{out}");
+        let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
+    }
+}
+
+/// A wait that reaches `greengate.timeout` fails the prepare and says the
+/// host was busy, not that the install broke; the journal says `deferred`.
+/// The timeout is 2 s: 0 would read as 3600.
+#[test]
+fn a_prepare_that_reaches_the_ceiling_names_the_busy_host() {
+    if missing("node") || missing("perl") {
+        return;
+    }
+    let slots = crate::busy_defers::slot_dir("prepare-ceiling");
+    let (r, _) = js_repo(npm_root);
+    r.git(&["config", "greengate.timeout", "2"]);
+    let _holder = crate::busy_defers::Holder::hold(&slots.join("slot-0"));
+    let (code, out) = rehearse_slotted(&r, &slots, &[]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("could not prepare the snapshot"), "{out}");
+    assert!(out.contains("the host stayed busy"), "{out}");
+    assert!(out.contains("greengate.timeout"), "{out}");
+    assert!(!out.contains("deferred to CI"), "{out}");
+    assert!(!logged(&r, "npm ci"), "{}", stub_log(&r));
+    let rows = prepare_rows(&slots);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["outcome"], "deferred", "{rows:?}");
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
+}
+
+/// A prepare with nothing to run spawns nothing, so it waits for nothing and
+/// leaves no row: the slot is taken at the first spawn, not eagerly.
+#[test]
+fn a_prepare_with_nothing_to_run_files_no_row() {
+    if missing("node") {
+        return;
+    }
+    let slots = crate::busy_defers::slot_dir("prepare-none");
+    // A gate that needs no node_modules: the install is the only thing here
+    // that could take a slot, and there is none to install.
+    let (r, _) = js_repo_with(|_| {}, "pre-push  suite  *.txt  block  sh -c true\n");
+    let (code, out) = rehearse_slotted(&r, &slots, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(prepare_rows(&slots).is_empty(), "{out}");
+    assert!(!logged(&r, "npm"), "{}", stub_log(&r));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }

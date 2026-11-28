@@ -8,6 +8,20 @@ missing here.
 
 ## Unreleased
 
+A rehearsal's snapshot prepare now takes a host slot (programme
+host-slot-admission t30, from t28). The rehearsal worker ran the dependency
+install (`npm ci`, pnpm, yarn) and `greengate.snapshotPrepare` with no slot
+and no journal row: on 2026-11-28 a land rehearsal building Redis from source
+drove the load to 450 while the three slots sat idle. The prepare is now one
+heavy job named `snapshot-prepare` in `waits.jsonl` (`rehearsal:true`, plus
+`prestage:true` for land's pre-stage), taken at the first tool it spawns and
+given back before tree lint and the first gate, which queue for their own.
+Carry and the clone stay unqueued. It waits as the rehearsal's gates do:
+`onBusy defer` and `GREENGATE_ON_BUSY=defer` or `now` do not reach it (land
+always waits), and it ends at `greengate.timeout` with `could not prepare the
+snapshot: the host stayed busy`. A prepare with nothing to install files no
+row. Ships in the release after 6.1.0.
+
 ## v6.1.0
 
 `greengate slot run` no longer ends a wait on a stalled line (ADR-0022,
