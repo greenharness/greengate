@@ -976,10 +976,21 @@ pub enum Completion {
     /// does not refuse a gate the jammed host could not run, and CI runs it;
     /// never a stamp or an attestation.
     Deferred,
+    /// The gate passed while its severity was `warn` (f129). Not a stamp: a
+    /// stamp is keyed by tree, and a warn gate's verdict may read more than
+    /// the tree (the decisions `follow-ups` gate reads `origin/main`), so a
+    /// stamp would reuse a stale pass for as long as the tree stands. Answers
+    /// for an hour, and only while the gate is still `warn`, so land's push
+    /// after its own rehearsal does not run it again.
+    PassedUnderWarn,
 }
 
-/// How long an `Unavailable` or `Deferred` completion answers for.
+/// How long an `Unavailable`, `Deferred` or `PassedUnderWarn` completion
+/// answers for.
 const UNAVAILABLE_FOR_SECS: u64 = 60 * 60;
+
+/// How far ahead of the clock a dated completion may be and still answer.
+const CLOCK_SKEW_SECS: u64 = 60;
 
 /// The record word for `token` completed as `how`, at `now`.
 fn completion_word(how: Completion, token: &str, now: u64) -> String {
@@ -988,6 +999,7 @@ fn completion_word(how: Completion, token: &str, now: u64) -> String {
         Completion::FailedUnderWarn => format!("failed-under-warn:{token}"),
         Completion::Unavailable => format!("unavailable:{now}:{token}"),
         Completion::Deferred => format!("deferred:{now}:{token}"),
+        Completion::PassedUnderWarn => format!("passed-under-warn:{now}:{token}"),
     }
 }
 
@@ -999,15 +1011,25 @@ fn completion_answers(word: &str, token: &str, severity: crate::check::Severity,
     if word.strip_prefix("failed-under-warn:") == Some(token) {
         return severity == crate::check::Severity::Warn;
     }
+    if let Some(rest) = word.strip_prefix("passed-under-warn:") {
+        // Only while the gate is still `warn`: set back to `block`, it runs.
+        return severity == crate::check::Severity::Warn && dated_answers(rest, token, now);
+    }
     word.strip_prefix("unavailable:")
         .or_else(|| word.strip_prefix("deferred:"))
-        .and_then(|rest| rest.split_once(':'))
-        .is_some_and(|(at, tok)| {
-            tok == token
-                && at
-                    .parse::<u64>()
-                    .is_ok_and(|at| now.saturating_sub(at) <= UNAVAILABLE_FOR_SECS)
-        })
+        .is_some_and(|rest| dated_answers(rest, token, now))
+}
+
+/// Does `<epoch>:<token>` name `token` and date from the last hour?
+fn dated_answers(rest: &str, token: &str, now: u64) -> bool {
+    rest.split_once(':').is_some_and(|(at, tok)| {
+        tok == token
+            && at.parse::<u64>().is_ok_and(|at| {
+                // A word dated well ahead of the clock (it was stepped back)
+                // would otherwise answer for far longer than an hour.
+                at <= now + CLOCK_SKEW_SECS && now.saturating_sub(at) <= UNAVAILABLE_FOR_SECS
+            })
+    })
 }
 
 fn now_secs() -> u64 {
@@ -1031,6 +1053,7 @@ pub fn record_done(tree: &str, tokens: &[String], how: Completion) -> Result<(),
     let dated = match how {
         Completion::Unavailable => Some("unavailable:"),
         Completion::Deferred => Some("deferred:"),
+        Completion::PassedUnderWarn => Some("passed-under-warn:"),
         Completion::Warned | Completion::FailedUnderWarn => None,
     };
     if let Some(prefix) = dated {
@@ -1300,6 +1323,15 @@ mod tests {
             now + 3601
         ));
         assert!(!completion_answers(&deferred, "other-tok", Warn, now));
+        // A pass under `warn` answers for an hour, and only while still warn.
+        let passed = word(Completion::PassedUnderWarn);
+        assert!(passed.starts_with("passed-under-warn:"), "{passed}");
+        assert!(completion_answers(&passed, "gate-tok", Warn, now + 3600));
+        assert!(!completion_answers(&passed, "gate-tok", Warn, now + 3601));
+        assert!(!completion_answers(&passed, "gate-tok", Block, now));
+        assert!(!completion_answers(&passed, "other-tok", Warn, now));
+        let ahead = completion_word(Completion::PassedUnderWarn, "gate-tok", now + 120);
+        assert!(!completion_answers(&ahead, "gate-tok", Warn, now));
         assert!(!completion_answers(
             &word(Completion::Warned),
             "other-tok",

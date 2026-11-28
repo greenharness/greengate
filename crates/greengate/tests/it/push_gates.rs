@@ -305,6 +305,85 @@ fn a_warning_gate_rehearsed_earlier_is_not_asked_for_again_and_is_not_a_pass() {
     );
 }
 
+/// f129: a gate that PASSES under `warn` earns no tree stamp (its verdict may
+/// read more than the tree), only an hour-long completion, so the push right
+/// after its own rehearsal still does not run it twice.
+#[test]
+fn a_gate_that_passes_under_warn_is_completed_for_an_hour_never_stamped() {
+    if missing("node") {
+        return;
+    }
+    let (r, base, log) = gated("warn", 0);
+    let out = common::amont_cmd()
+        .args(["rehearse", "--wait"])
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("amont rehearse");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        !stdout.contains("stamped pre-push-suite"),
+        "a warn pass is not announced as stamped: {stdout}"
+    );
+    let after_rehearsal = runs(&log);
+    assert_eq!(after_rehearsal, 1, "the rehearsal ran the gate once");
+    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    assert_eq!(code, 0, "{so}{se}");
+    assert_eq!(
+        runs(&log),
+        after_rehearsal,
+        "the push does not run it again"
+    );
+    let tree = String::from_utf8_lossy(&r.git(&["rev-parse", "HEAD^{tree}"]).stdout)
+        .trim()
+        .to_string();
+    let stamp = r.git(&["notes", "--ref", "greengate-gate", "show", &tree]);
+    let body = String::from_utf8_lossy(&stamp.stdout).into_owned();
+    assert!(
+        !body.lines().next().unwrap_or("").contains("pre-push-suite"),
+        "no stamp for a warn pass: {body}"
+    );
+    let done = r.git(&["notes", "--ref", "greengate-gate-done", "show", &tree]);
+    let done = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(
+        done.contains("passed-under-warn:") && done.contains("pre-push-suite"),
+        "the pass is a completion: {done}"
+    );
+}
+
+/// f129: a stamp written while the gate blocked does not skip it once it is
+/// `warn` (a stamp from an older greengate, or a gate downgraded since).
+#[test]
+fn a_stamp_written_under_block_does_not_skip_a_gate_now_warn() {
+    if missing("node") {
+        return;
+    }
+    let (r, base, log) = gated("block", 0);
+    let out = common::amont_cmd()
+        .args(["rehearse", "--wait"])
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("amont rehearse");
+    assert!(out.status.success(), "rehearse");
+    assert_eq!(runs(&log), 1);
+    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    assert_eq!(code, 0, "stamped under block: skipped: {so}{se}");
+    assert_eq!(runs(&log), 1);
+    r.git(&["config", "greengate.severity.pre-push-suite", "warn"]);
+    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    assert!(
+        runs(&log) > 1 || code != 0,
+        "the old stamp skipped a warn gate: {so}{se}"
+    );
+}
+
 /// A land fixture: a branch whose push owes the `*.txt` gate, hooks installed.
 fn land_fixture(exit: i32) -> (crate::land::Fx, std::path::PathBuf) {
     let fx = crate::land::fixture("feat/gated");

@@ -39,8 +39,9 @@ use crate::ui::{highlight, valid_sign, warning_sign};
 pub const EXIT_STAMPED: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_REFUSED: i32 = 2;
-/// A gate was deferred, could not run, or had nothing to judge: no token was
-/// written for it, and nothing failed.
+/// A gate was deferred, could not run, had nothing to judge, or passed under
+/// `warn` (a warn pass is not stamped): no token was written for it, and
+/// nothing failed.
 pub const EXIT_UNSTAMPED: i32 = 4;
 
 /// What became of one gate in a `run --stamp`.
@@ -353,6 +354,25 @@ fn finish(
     write: impl FnOnce(String) -> bool,
 ) -> Ended {
     match outcome {
+        // Not a stamp (f129): a warn gate's verdict is advisory and may read
+        // more than the tree, so a pass keyed by tree could go stale.
+        Outcome::Passed
+            if check.stage() == Stage::PrePush
+                && crate::registry::severity_of(settings, check) == Severity::Warn =>
+        {
+            // The same one-hour word the push hook writes, so a land within
+            // the hour skips the gate.
+            if let Some(tok) = token_for(settings, manifest, check) {
+                if let Err(why) = crate::gate_stamp::record_done(
+                    tree,
+                    &[tok],
+                    crate::gate_stamp::Completion::PassedUnderWarn,
+                ) {
+                    eprintln!("{BIN}: {why}");
+                }
+            }
+            Ended::NotStamped("passed under warn")
+        }
         // The cluster recorded it in its own ref (ADR-0016); a local token
         // here would claim a run this machine never made.
         Outcome::Passed if crate::cluster::proved(check.name(), tree) => Ended::Stamped,
