@@ -56,7 +56,7 @@ The probe run itself (run-6615b3d77a443-1201) then ended `blocked
 (admission_wait_exhausted)`: "the host slot line made no progress for 300 s
 at position 1", 0 files changed. relais 0.96.1 still ends its host-slot wait
 on a 300 s stall, where greengate 6.1.0's `slot run` waits to `--max-wait`
-(t21). Evidence for [t16](t16-coordinator-queue-moving-line.md).
+(t21). Filed as [t32](t32-relais-host-slot-wait-stall.md).
 
 Not exercised: an unattributed run (no Claude session) keeping its run id,
 and a `/clear` that starts a new session (t24 names both as limits).

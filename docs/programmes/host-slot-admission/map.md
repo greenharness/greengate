@@ -65,7 +65,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [Release: `slot run` waits to its `--max-wait`](t25-release-after-6-0-0.md): greengate 6.1.0 (#557, tag on f384b3c8), installed here 2026-11-28 20:05 +0100; the live check was not staged (a full line would starve the host), the `--help` text and the `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` test stand in. t26 counts from the install.
 - [Build: a rehearsal's snapshot prepare takes a host slot](t30-build-snapshot-prepare-slot.md): one heavy `snapshot-prepare` job around the worker's prepare, released before the gates; it waits as the gates do, so `defer` and `now` do not reach it, and only `greengate.timeout` ends it with a busy-host error. A prepare with nothing to install files no row. Ships after 6.1.0.
 - [The caller's duty is written where the caller reads it](t31-promote-caller-duty-doc.md): docs only (greenharness-slots 6.0.0 `promote_in*` and `promote_off`, and the `slot_cmd.rs:71` comment); no release.
-- [Live-check that a relais job belongs to its session after v0.96.1](t27-relais-session-live-check.md): yes on relais 0.96.1 and greengate 6.1.0: the waiting relais row carried this session's id, a foreign session was refused `own-session`, this one moved it to the head (`promoted`). The probe run then ended `admission_wait_exhausted` after a 300 s stall, evidence for t16.
+- [Live-check that a relais job belongs to its session after v0.96.1](t27-relais-session-live-check.md): yes on relais 0.96.1 and greengate 6.1.0: the waiting relais row carried this session's id, a foreign session was refused `own-session`, this one moved it to the head (`promoted`). The probe run then ended `admission_wait_exhausted` after a 300 s host-slot stall: t32.
 
 ## Handoff
 
@@ -81,18 +81,19 @@ Merged this wave:
 
 Live state:
 
-- greengate 6.1.0 and relais 0.96.1 are installed. `slot run` no longer ends on a stall; relais's own host-slot wait still does, at 300 s (t27, t16).
+- greengate 6.1.0 and relais 0.96.1 are installed. `slot run` no longer ends on a stall; relais's own host-slot wait still does, at 300 s (t27, t32).
 - t30 is on main and unreleased. No release ticket is filed for it: it ships with the next greengate release, whoever cuts it.
 - t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29 after 20:05 CET.
-- t15's phase-3 gate opens 24 h after the later of the relais 0.96.0 and greengate 6.0.0 installs, so not before 2026-11-29 ~16:00 CET, and needs 20 accepted `held:<lease>` markers.
-- `waits.jsonl` holds three t23 live-check rows for id `"999999"` (t22 filters them), and two t27 rows for id `4609-0` (one `promote_refused` from session `00000000-…`, one `promoted`): t22 should drop both.
+- t15's phase-3 gate opens 24 h after the later of the relais 0.96.0 and greengate 6.0.0 installs, whose install time was not recorded (it was in place by 18:40 CET on 2026-11-28), so take 2026-11-29 18:40 CET as the floor; it needs 20 accepted `held:<lease>` markers.
+- `waits.jsonl` holds three t23 live-check rows for id `"999999"` and two t27 rows for id `4609-0` (one `promote_refused` from session `00000000-…`, one `promoted`). t22's Look at now filters both.
 
 Held: none.
 
 Next, in order:
 
 1. t15 phase 3 and t26, from 2026-11-29.
-2. t16 from 2026-12-02 (now with t27's 300 s stall as evidence). t22 on 2026-12-03.
+2. t32 (relais's host-slot wait still ends on a 300 s stall), research, ready now.
+3. t16 from 2026-12-02. t22 on 2026-12-03.
 
 Accepted gaps:
 

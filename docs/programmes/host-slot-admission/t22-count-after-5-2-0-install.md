@@ -23,7 +23,9 @@ value?
 ## Look at
 
 - `/tmp/greenharness-slots-501/waits.jsonl`: `promoted` and `promote_refused`
-  rows from the install; wait rows (`has("waited_ms")`) for p95.
+  rows from the install; wait rows (`has("waited_ms")`) for p95. Drop the
+  live-check rows first: `select(.id != "999999" and .id != "4609-0")`
+  (t23's three, t27's two).
 - [t14](t14-journal-measure-after-install.md)'s baseline and the plan
   `docs/plans/2026-11-26-agent-moves-own-job-ahead.md`, its `## Measure`.
 

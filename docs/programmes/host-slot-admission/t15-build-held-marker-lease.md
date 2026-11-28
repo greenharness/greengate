@@ -44,7 +44,7 @@ machine. Then a check on the installed binaries:
 ## Resolution
 
 In progress. Phases 1 and 2 are built, merged and released; phase 3 (bare
-`held` refused) runs from the day the phase-3 gate opens: 24 h after the later of the relais v0.96.0 and greengate 5.6.0 installs, and 20 accepted `held:<lease>` markers. `due` (2026-11-29) is the floor, the relais install plus 24 h. Plan:
+`held` refused) runs from the day the phase-3 gate opens: 24 h after the later of the relais v0.96.0 and greengate 6.0.0 (which superseded 5.6.0) installs, and 20 accepted `held:<lease>` markers. `due` (2026-11-29) is the floor, the relais install plus 24 h. Plan:
 `docs/plans/2026-11-26-held-marker-names-live-lease.md` (relais pointer plan
 of the same name).
 
@@ -62,7 +62,7 @@ of the same name).
   (#651; Release run 46131285780, every job success, brew install job included), installed with brew at 2026-11-28 10:54 CET (`at_ms` about 1795859670000) with the idle coordinator stopped first; `relais --version` reads 0.96.0. relais v0.95.0 (#650, a greentopo
   rename) sat between the two relais releases and carries none of t15.
 - **Phase 3 gate.** It opens no earlier than 24 h and 20 accepted
-  `held:<lease>` markers after the later of the relais v0.96.0 and greengate 5.6.0 installs, so
+  `held:<lease>` markers after the later of the relais v0.96.0 and greengate 6.0.0 installs (6.0.0 was in place by 18:40 CET on 2026-11-28; its install time was not recorded), so
   not before 2026-11-29 10:54 CET; then zero `marker_bare` rows and zero `marker_refused` rows with
   reason `dead_pid` or `slot_free` (this plan's own probes excepted), and no
   holder older than that install in `greengate slots --json`. The
