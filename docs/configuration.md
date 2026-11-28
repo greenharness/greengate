@@ -1083,6 +1083,11 @@ finished into cluster tokens, and the push skips those gates and signs the
 `x86_64-linux` attestation as it does for a Job-lane pass
 (`greengate cluster collect` does it on demand, so does `greengate stamps`).
 
+`greengate land`'s pre-stage never goes detached, whatever this key says: its
+push follows at once and would find no collected pass. It runs every gate
+itself, a cluster gate on the Job lane, which waits for the pass, and it does
+not skip a gate a Workflow is still running for on this tree.
+
 The code goes in one of two ways:
 
 - **A snapshot.** A commit of HEAD's tree with HEAD as its parent, dated now,

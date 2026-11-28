@@ -22,6 +22,15 @@ always waits), and it ends at `greengate.timeout` with `could not prepare the
 snapshot: the host stayed busy`. A prepare with nothing to install files no
 row. Ships in the release after 6.1.0.
 
+`greengate land` no longer ends `evidence-missing` on a repository whose
+cluster gate goes detached (relais follow-up f35). With
+`greengate.rehearse.cluster true`, land's pre-stage handed the gate to an Argo
+Workflow and returned, so land's own push found no collected pass, every time.
+A Workflow an earlier rehearsal left running on the tree made the pre-stage
+skip the gate the same way. The pre-stage now never submits or rides a
+Workflow: it runs the gate on the Job lane and waits for its pass. The
+post-commit rehearsal and `rehearse --cluster` go detached as before.
+
 ## v6.1.0
 
 `greengate slot run` no longer ends a wait on a stalled line (ADR-0022,

@@ -1000,8 +1000,16 @@ pub fn worker(
         return Err("other rehearsals kept starting in this worktree; try again".to_string());
     }
     // Gates the cluster may take go there (ADR-0017); the snapshot below runs
-    // the rest, and its pre-push is told which gates not to repeat.
-    let on_cluster = planned.detach(ask);
+    // the rest, and its pre-push is told which gates not to repeat. Never from
+    // land's pre-stage (f35): its push follows at once and judges the evidence
+    // then, and a Workflow's pass only counts once a later hook collects it.
+    // So the pre-stage neither submits nor rides a Workflow already running:
+    // its snapshot runs every gate, a cluster gate on the Job lane (ADR-0016),
+    // which waits for the pass.
+    let on_cluster = match Origin::of(prestage) {
+        Origin::Prestage => Vec::new(),
+        Origin::Push => planned.detach(ask),
+    };
     let Plan {
         push_ref,
         manifest,
