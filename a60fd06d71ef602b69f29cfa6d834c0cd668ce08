@@ -1,0 +1,17 @@
+greengate-provenance-v1
+commit e2a1522b9890ee94d852b418e0018b58ef565adc
+tree a60fd06d71ef602b69f29cfa6d834c0cd668ce08
+canon 3dc85dc8ac340bc1419f8d31b09344dcee58769b
+patch 07560fb9d983f6e69a1628acd23a0eb554f77800
+plan docs/plans/2026-11-28-promote-caller-duty-doc.md 20f3af888a62c44faf87053af8da87856c264e8140cf328642dc864d07917b30
+review reviewed 11673c70e053d3bb26dd7cb50fd555f7b171f44b5c641b6d85a24bb3471ee117
+code-review lang:rust reviewed 11673c70e053d3bb26dd7cb50fd555f7b171f44b5c641b6d85a24bb3471ee117
+preview not-required
+producer greenbelay 6.18.4
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAic2TOsLXOwiHuFdJXLm3d3fJFAMxcEDiKs2AVv7VjU
+tNGID83sQ/rZbvPXlxYUE5FGvwuvUGa4OQBEmijAu2Cw==
+-----END SSH SIGNATURE-----
