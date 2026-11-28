@@ -363,6 +363,14 @@ impl std::error::Error for PromoteError {
 }
 
 /// [`promote_in_waiting`] in [`super::dir`], without a note on the lock wait.
+///
+/// The caller resolves the switch first, with [`super::host::resolve_promote`]
+/// (or [`super::host::promote_from_host`] for a client with no rows of its
+/// own). It returns `(off, warnings)`: the caller prints the warnings, and
+/// calls [`promote_off`] when `off` is `Some(by)`, promotion being off. This
+/// function does not check the switch. A witness argument that makes a skipped
+/// switch fail to compile is planned for the next workspace major, or when
+/// relais moves its pin to 6.x, whichever comes first (t29).
 pub fn promote_in(
     dir: &Path,
     request: &Promote<'_>,
@@ -379,6 +387,14 @@ pub type PromoteAnswer = Result<Result<Moved, Refused>, PromoteError>;
 /// at. The clock is read under the admission lock, after any wait for it,
 /// so a job that crosses the age floor while the call waits is not passed.
 /// `on_lock_wait` runs once, when the lock is not free at the first try.
+///
+/// The caller resolves the switch first, with [`super::host::resolve_promote`]
+/// (or [`super::host::promote_from_host`] for a client with no rows of its
+/// own). It returns `(off, warnings)`: the caller prints the warnings, and
+/// calls [`promote_off`] when `off` is `Some(by)`, promotion being off. This
+/// function does not check the switch. A witness argument that makes a skipped
+/// switch fail to compile is planned for the next workspace major, or when
+/// relais moves its pin to 6.x, whichever comes first (t29).
 pub fn promote_in_waiting(
     dir: &Path,
     request: &Promote<'_>,
@@ -448,8 +464,8 @@ fn promote_with(
     }))
 }
 
-/// Refuse a move because promotion is off ([`super::host::resolve_promote`]
-/// said so, read by the caller: this crate reads no environment). It comes
+/// Refuse a move because promotion is off: the caller's resolver returned
+/// `Some(by)` (see [`super::host::resolve_promote`]). It comes
 /// before every other check and creates nothing; the `promote_refused` row
 /// (`"limit":"off"`, with the `source`) is written when the slot directory
 /// already exists and is private. A caller checks the switch before

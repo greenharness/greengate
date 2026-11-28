@@ -68,7 +68,9 @@ fn promote(own: &[OsString], operands: &[OsString]) -> i32 {
         eprintln!("{BIN}: host slots are off here, so no job waits to be moved");
         return 1;
     }
-    // Read at the binary's edge: the crate reads no environment for it.
+    // Read here, at the binary's edge: `Promote` takes the session as an
+    // argument, so the promote functions read no environment. `session_id()`
+    // reads the session variables; the switch is resolved just below.
     let session = greenharness_slots::session_id();
     let request = greenharness_slots::Promote {
         id: &id,
