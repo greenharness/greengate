@@ -44,7 +44,7 @@ machine. Then a check on the installed binaries:
 ## Resolution
 
 In progress. Phases 1 and 2 are built, merged and released; phase 3 (bare
-`held` refused) runs from the day the phase-3 gate opens: 24 h after the later of the relais v0.96.0 and greengate 6.0.0 (which superseded 5.6.0) installs, and 20 accepted `held:<lease>` markers. `due` (2026-11-29) is the floor, the relais install plus 24 h. Plan:
+`held` refused) runs from the day the phase-3 gate opens: 24 h after the later of the relais v0.96.0 and greengate 6.0.0 (which superseded 5.6.0) installs, and 20 accepted `held:<lease>` markers. The floor is the greengate 6.0.0 install plus 24 h: 6.0.0 was in place by 18:40 CET on 2026-11-28 (the drive's first `greengate --version` that day), so 2026-11-29 18:40 CET. Plan:
 `docs/plans/2026-11-26-held-marker-names-live-lease.md` (relais pointer plan
 of the same name).
 
@@ -63,14 +63,15 @@ of the same name).
   rename) sat between the two relais releases and carries none of t15.
 - **Phase 3 gate.** It opens no earlier than 24 h and 20 accepted
   `held:<lease>` markers after the later of the relais v0.96.0 and greengate 6.0.0 installs (6.0.0 was in place by 18:40 CET on 2026-11-28; its install time was not recorded), so
-  not before 2026-11-29 10:54 CET; then zero `marker_bare` rows and zero `marker_refused` rows with
+  not before 2026-11-29 18:40 CET; then zero `marker_bare` rows and zero `marker_refused` rows with
   reason `dead_pid` or `slot_free` (this plan's own probes excepted), and no
   holder older than that install in `greengate slots --json`. The
-  plan anchored the gate on the relais install alone, but only greengate 5.6
+  plan anchored the gate on the relais install alone, but only greengate 6.0
   writes `held:<lease>` from greengate holders and journals `marker_bare`
-  (relais stays on crate 5.5), so until 5.6.0 is installed the zero
-  `marker_bare` condition counts nothing. If 5.6.0 is installed after
-  2026-11-28 10:54 CET, `due` moves to that install plus 24 h.
+  (relais stays on crate 5.5), so before 6.0.0 was installed the zero
+  `marker_bare` condition counted nothing. 6.0.0 (which superseded 5.6.0) was
+  installed after 2026-11-28 10:54 CET, so the floor has moved to that install
+  plus 24 h (18:40, above).
 - **Accepted gap.** The plan's round-1 panel rows are missing from the
   plan-review ledger: `plan-review record` found no transcript, so round 1's
   findings were applied by hand. The final-body approve (round 2) is
