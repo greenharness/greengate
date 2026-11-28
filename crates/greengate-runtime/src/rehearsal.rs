@@ -905,6 +905,20 @@ fn vouched_by(
             .is_some_and(|e| crate::cluster::vouched_on_every(settings, e, &tips))
 }
 
+/// Why a snapshot prepare failed. A wait that ended in line refused the
+/// install, so its cause is the reason, not the install's own error; only the
+/// ceiling means a busy host. `busy` is the guard's `deferred_end`.
+fn prepare_failure(busy: Option<(greenharness_slots::WaitEnd, String)>, why: String) -> String {
+    match busy {
+        Some((greenharness_slots::WaitEnd::Ceiling, cause)) => format!(
+            "the host stayed busy: {cause}; raise greengate.timeout or rehearse \
+             again when the host is quieter"
+        ),
+        Some((_, cause)) => cause,
+        None => why,
+    }
+}
+
 /// THE worker. Runs in the foreground of whoever called it — the detached
 /// process `spawn_detached` started, or `amont rehearse --wait` when nothing
 /// was running — and returns only when the verdict is in.
@@ -1019,7 +1033,7 @@ pub fn worker(
         started: now(),
         snapshot: snapshot.path().to_path_buf(),
         phase: Phase::Running,
-        step: Some("preparing".to_string()),
+        step: Some("preparing (may queue for a host slot)".to_string()),
         reason: None,
         prestage: prestage.is_some(),
         signal: None,
@@ -1038,7 +1052,33 @@ pub fn worker(
         cancel(&other, repo);
     }
     write(&me);
-    if let Err(why) = snapshot.prepare(&settings) {
+    // The install takes one heavy host slot (t30, ADR-0014), here and not in
+    // `PushedTree::prepare`: its other caller runs under a check's own guard,
+    // and a second one would clear that check's lease. The guard lives for
+    // the prepare alone, so the slot is back before tree lint and the gates,
+    // which queue for their own.
+    let (prepared, queued, busy) = {
+        let guard =
+            crate::host_slots::enter_check("snapshot-prepare", crate::host_slots::Weight::Heavy);
+        let place = if prestage.is_some() {
+            greenharness_slots::WaitPlace::Prestage
+        } else {
+            greenharness_slots::WaitPlace::Rehearsal
+        };
+        crate::host_slots::rehearsal_place(place);
+        let prepared = snapshot.prepare(&settings);
+        (prepared, guard.queued(), guard.deferred_end())
+    };
+    // Said whenever the prepare ran after its wait, failed or not; a wait
+    // that ended in line never ran it.
+    if busy.is_none() && queued >= Duration::from_secs(1) {
+        eprintln!(
+            "waited {} for a host slot before preparing the snapshot",
+            human_secs(queued.as_secs())
+        );
+    }
+    if let Err(why) = prepared {
+        let why = prepare_failure(busy, why);
         write(&State {
             phase: Phase::Failed,
             step: None,
@@ -1520,6 +1560,41 @@ fn show_log_tail() {
 
 #[cfg(test)]
 mod tests {
+    use super::prepare_failure;
+    use greenharness_slots::WaitEnd;
+
+    /// A busy host is named only for a ceiling; a failed queue keeps its own
+    /// cause; a prepare that did not defer keeps the install's error. None
+    /// carries the hook path's "deferred to CI".
+    #[test]
+    fn a_failed_prepare_names_its_cause() {
+        let ceiling = prepare_failure(
+            Some((
+                WaitEnd::Ceiling,
+                "no host slot within 2s (greengate.timeout)".to_string(),
+            )),
+            "npm ci failed in root".to_string(),
+        );
+        assert!(
+            ceiling.starts_with("the host stayed busy: no host slot within 2s"),
+            "{ceiling}"
+        );
+        assert!(ceiling.contains("raise greengate.timeout"), "{ceiling}");
+        let failed = prepare_failure(
+            Some((
+                WaitEnd::IoError,
+                "the host slot files failed: busy disk".to_string(),
+            )),
+            "npm ci failed in root".to_string(),
+        );
+        assert_eq!(failed, "the host slot files failed: busy disk");
+        let broke = prepare_failure(None, "npm ci failed in root".to_string());
+        assert_eq!(broke, "npm ci failed in root");
+        for text in [ceiling, failed, broke] {
+            assert!(!text.contains("deferred to CI"), "{text}");
+        }
+    }
+
     use super::*;
 
     fn sample() -> State {

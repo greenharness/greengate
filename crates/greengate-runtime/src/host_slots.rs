@@ -258,8 +258,11 @@ struct Current {
     /// handling turns the refused spawn into `Unavailable` or `Failed` still
     /// ends Deferred.
     deferred: Option<Duration>,
-    /// Why it deferred, for the refused spawn's error.
+    /// Why it deferred, for the refused spawn's error, without the
+    /// "deferred to CI" that [`refusal`] puts in front of it.
     deferred_cause: String,
+    /// How the wait in line ended, when the check deferred on it.
+    deferred_end: Option<greenharness_slots::WaitEnd>,
     /// How many jobs this heavy check's tools may run
     /// (`greenharness_slots::parallelism`), held or unqueued; `None` when slots are
     /// off, unsupported, or nested under a holder whose bounds it inherits.
@@ -269,6 +272,10 @@ struct Current {
     sized: Option<(u32, u32)>,
     /// How this check waits for a slot.
     slot_wait: SlotWait,
+    /// Where the check's journal row says it ran, when the thread is not
+    /// inside a snapshot but works for one: the rehearsal worker's prepare.
+    /// `None` reads the environment ([`record_acquisition`]).
+    place: Option<greenharness_slots::WaitPlace>,
 }
 
 /// How a heavy check waits for a slot.
@@ -287,6 +294,11 @@ enum SlotWait {
     /// at most `greengate.warnSlotWait`, then defers (ADR-0022). Set by
     /// [`wait_bounded_for_warn`].
     BoundedForWarn,
+    /// The rehearsal worker's own prepare: it waits, with no stall end, up to
+    /// `greengate.timeout`, whatever `onBusy` or `GREENGATE_ON_BUSY` say, as
+    /// the child pre-push it spawns does (`rehearsal::worker`). Set by
+    /// [`rehearsal_place`].
+    Waits,
 }
 
 /// A slot kept between two heavy gates of one rehearsal pre-push (ADR-0014):
@@ -388,6 +400,16 @@ impl CheckGuard {
     pub fn deferred(&self) -> Option<Duration> {
         CURRENT.with(|c| c.borrow().deferred)
     }
+
+    /// How the wait in line ended and why, when the check deferred on it:
+    /// a caller that is not a hook check (the rehearsal worker) words its own
+    /// error from it. Read before the guard drops.
+    pub fn deferred_end(&self) -> Option<(greenharness_slots::WaitEnd, String)> {
+        CURRENT.with(|c| {
+            let c = c.borrow();
+            c.deferred_end.map(|end| (end, c.deferred_cause.clone()))
+        })
+    }
 }
 
 /// Whether the check running on this thread was deferred by the busy
@@ -404,11 +426,12 @@ fn refusal() -> std::io::Error {
     std::io::Error::other(if cause.is_empty() {
         "deferred to CI: the host is busy".to_string()
     } else {
-        cause
+        format!("deferred to CI: {cause}")
     })
 }
 
-/// Why a wait that ended in line defers, as the refused spawn says it.
+/// Why a wait that ended in line defers: the refused spawn says it after
+/// "deferred to CI: " ([`refusal`]).
 fn defer_cause(
     end: &greenharness_slots::LineEnd,
     policy: BusyPolicy,
@@ -420,16 +443,16 @@ fn defer_cause(
         // The hook path sets no stall window, so this arm fires only if a
         // caller passes one.
         LineEnd::Stalled { window, position } => format!(
-            "deferred to CI: the host slot line made no progress for {} (position {})",
+            "the host slot line made no progress for {} (position {})",
             human(*window),
             position + 1
         ),
         LineEnd::PollFailed { error } => {
-            format!("deferred to CI: the host slot files failed: {error}")
+            format!("the host slot files failed: {error}")
         }
         LineEnd::Ceiling { waited } => match policy {
             BusyPolicy::Defer { .. } => format!(
-                "deferred to CI: no host slot freed in {} (greengate.onBusy defer)",
+                "no host slot freed in {} (greengate.onBusy defer)",
                 human(*waited)
             ),
             BusyPolicy::Wait | BusyPolicy::Now => {
@@ -437,12 +460,11 @@ fn defer_cause(
                 // match covers every case.
                 let setting = match slot_wait {
                     SlotWait::BoundedForWarn => "greengate.warnSlotWait",
-                    SlotWait::Policy | SlotWait::NeverWaits => "greengate.timeout",
+                    SlotWait::Policy | SlotWait::NeverWaits | SlotWait::Waits => {
+                        "greengate.timeout"
+                    }
                 };
-                format!(
-                    "deferred to CI: no host slot within {} ({setting})",
-                    human(*waited)
-                )
+                format!("no host slot within {} ({setting})", human(*waited))
             }
         },
     }
@@ -482,6 +504,9 @@ fn wait_plan(
     let queue =
         |window, ceiling| WaitPlan::Queue(greenharness_slots::WaitBounds { window, ceiling });
     match (slot_wait, policy) {
+        // The rehearsal worker's prepare: every busy policy, `now` included,
+        // waits in line to the ceiling (`_` covers any future policy too).
+        (SlotWait::Waits, _) => queue(None, ceiling),
         (_, BusyPolicy::Now) => WaitPlan::Now,
         (SlotWait::NeverWaits, _) => queue(None, Duration::ZERO),
         (SlotWait::BoundedForWarn, _) => queue(None, warn_wait.min(ceiling)),
@@ -574,6 +599,19 @@ pub fn never_waits() {
 /// either busy policy, with no stall end, then defers (ADR-0022).
 pub fn wait_bounded_for_warn() {
     CURRENT.with(|current| current.borrow_mut().slot_wait = SlotWait::BoundedForWarn);
+}
+
+/// The check running on this thread is the rehearsal worker's snapshot
+/// prepare (`place`: land's pre-stage, else a background rehearsal). It
+/// waits as the rehearsal's gates do, with no `onBusy` or `now` to skip the
+/// line (land always waits, ADR-0018), and its journal row says where it ran:
+/// the worker is the snapshot's parent, so the environment says neither.
+pub fn rehearsal_place(place: greenharness_slots::WaitPlace) {
+    CURRENT.with(|current| {
+        let mut current = current.borrow_mut();
+        current.slot_wait = SlotWait::Waits;
+        current.place = Some(place);
+    });
 }
 
 /// `greengate.warnSlotWait`: how long a heavy `warn` check of land's pre-stage
@@ -689,7 +727,7 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
             SlotWait::NeverWaits => BusyPolicy::Defer {
                 slot_wait: Duration::ZERO,
             },
-            SlotWait::BoundedForWarn => BusyPolicy::Wait,
+            SlotWait::BoundedForWarn | SlotWait::Waits => BusyPolicy::Wait,
             SlotWait::Policy => busy_policy(settings),
         };
         let ceiling = Duration::from_secs(wait_ceiling_secs(crate::hooks::common::check_timeout(
@@ -820,6 +858,7 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
             if defer {
                 c.deferred = Some(waited);
                 c.deferred_cause = cause;
+                c.deferred_end = end;
             }
         });
         if defer {
@@ -877,12 +916,15 @@ fn record_acquisition(
     end: Option<greenharness_slots::WaitEnd>,
 ) {
     let short = crate::short_name(name);
+    let own_place = CURRENT.with(|c| c.borrow().place);
     greenharness_slots::record_wait_named(
         &greenharness_slots::dir(),
         crate::names::SLOT_HOLDER,
         greenharness_slots::WaitContext {
             name: Some(short),
-            place: if crate::rehearsal::in_prestage() {
+            place: if let Some(place) = own_place {
+                place
+            } else if crate::rehearsal::in_prestage() {
                 greenharness_slots::WaitPlace::Prestage
             } else if crate::rehearsal::in_snapshot() {
                 greenharness_slots::WaitPlace::Rehearsal
@@ -1093,6 +1135,35 @@ mod tests {
             row(SlotWait::Policy, BusyPolicy::Now, ceiling, HostSeen::NotYet),
             WaitPlan::Now
         );
+        // The rehearsal worker's prepare waits to the ceiling whatever the
+        // policy says, `defer` and `now` included.
+        for policy in [BusyPolicy::Wait, defer, BusyPolicy::Now] {
+            assert_eq!(
+                row(SlotWait::Waits, policy, ceiling, HostSeen::Busy),
+                queue(None, ceiling)
+            );
+        }
+    }
+
+    /// The rehearsal worker's prepare sets the wait mode and the journal
+    /// place of its own heavy check; the wait rows are pinned above.
+    #[test]
+    fn rehearsal_place_sets_the_wait_mode_and_the_place() {
+        let _g = enter_check("snapshot-prepare", Weight::Heavy);
+        rehearsal_place(greenharness_slots::WaitPlace::Prestage);
+        CURRENT.with(|c| {
+            let c = c.borrow();
+            assert!(c.heavy);
+            assert_eq!(c.slot_wait, SlotWait::Waits);
+            assert_eq!(c.place, Some(greenharness_slots::WaitPlace::Prestage));
+        });
+        rehearsal_place(greenharness_slots::WaitPlace::Rehearsal);
+        CURRENT.with(|c| {
+            assert_eq!(
+                c.borrow().place,
+                Some(greenharness_slots::WaitPlace::Rehearsal)
+            );
+        });
     }
 
     /// The sibling-holder extension: with a sibling of this process holding
@@ -1170,6 +1241,10 @@ mod tests {
             SlotWait::Policy,
         );
         assert!(failed.contains("busy disk"), "{failed}");
+        // The cause is bare; the refused spawn alone says "deferred to CI".
+        for cause in [&cause, &slot_wait, &ceiling, &warn, &failed] {
+            assert!(!cause.contains("deferred to CI"), "{cause}");
+        }
     }
 
     /// Every end of a wait in line defers; only failing to join the queue

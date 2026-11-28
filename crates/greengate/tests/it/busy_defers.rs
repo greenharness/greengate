@@ -1027,7 +1027,7 @@ fn handoff_repo(conf: &str, gate_script: &str) -> (Repo, String) {
 
 /// The parsed wait lines of `waits.jsonl`, in order: the release lines
 /// (no `waited_ms`) left out.
-fn waits(slots: &Path) -> Vec<serde_json::Value> {
+pub(crate) fn waits(slots: &Path) -> Vec<serde_json::Value> {
     journal(slots)
         .into_iter()
         .filter(|line| line.get("waited_ms").is_some())
@@ -1035,7 +1035,7 @@ fn waits(slots: &Path) -> Vec<serde_json::Value> {
 }
 
 /// Every parsed line of `waits.jsonl`, release lines included.
-fn journal(slots: &Path) -> Vec<serde_json::Value> {
+pub(crate) fn journal(slots: &Path) -> Vec<serde_json::Value> {
     std::fs::read_to_string(slots.join("waits.jsonl"))
         .unwrap_or_default()
         .lines()

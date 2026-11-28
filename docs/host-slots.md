@@ -231,6 +231,34 @@ slot when it ends, however it ends. While a slot is parked, a light check's
 tools run under it, width-bound, and a child `greengate slot run` does not queue. A gate that runs on the cluster executor releases the parked slot first.
 A plain push and a commit release their slot after each check.
 
+## Snapshot prepare
+
+A rehearsal's worker (land's pre-stage and `greengate rehearse`) installs the
+snapshot's dependencies, or runs `greengate.snapshotPrepare`, before any gate
+runs. That install is heavy, so it takes one host slot, journalled
+`snapshot-prepare` with `"rehearsal":true` (and `"prestage":true` for land's
+pre-stage), and gives it back before tree lint and the first gate, which
+queue for their own. The slot is taken at the first tool the prepare spawns,
+so a prepare with nothing to run (no JS unit, no `snapshotPrepare`) takes none
+and files no row.
+
+What queues and what does not: carry, the `git` calls that list the files and
+the push range, and the copy-on-write clone run unqueued. The vouch that
+accepts a clone (`npm ls`, `npm install --dry-run`, `pnpm install --offline`)
+and the install itself queue, and the first of them takes the slot.
+
+The prepare waits as the rehearsal's gates do: `onBusy`, `GREENGATE_ON_BUSY`
+(`defer` and `now` included) do not reach it, because land always waits
+(ADR-0018). Its wait has no stall end and ends at `greengate.timeout`, and the install
+then runs under its own `greengate.timeout` bound, so the prepare can take up
+to twice that; there
+the rehearsal fails with `could not prepare the snapshot: the host stayed
+busy: no host slot within <t> (greengate.timeout); raise greengate.timeout or
+rehearse again when the host is quieter`. A queue that fails (the slot files
+cannot be read) says so instead: `the host slot files failed: <error>`. `rehearse --status` shows the step `preparing (may queue for a
+host slot)`, and a wait of a second or more prints
+`waited <t> for a host slot before preparing the snapshot` on stderr.
+
 ## When a wait ends
 
 A hook check's wait ends, from 5.1.1, at its ceiling and nowhere before: it has no
@@ -251,7 +279,7 @@ it:
 
 | Caller | Stall window | Ceiling | At the end |
 |---|---|---|---|
-| hook check, `onBusy wait` (and every rehearsal) | none | `greengate.timeout` (3600 s when 0) | defers to CI |
+| hook check, `onBusy wait` (and every rehearsal, its snapshot prepare included) | none | `greengate.timeout` (3600 s when 0) | defers to CI |
 | heavy `warn` check of land's pre-stage | none | `greengate.warnSlotWait` (600 s, never above the timeout) | defers |
 | hook check, `onBusy defer` | none | `slotWait` (60 s) | defers |
 | `greengate slot run` | none | `--max-wait` (90 s) | exits 75 (74 when the queue failed) |

@@ -95,7 +95,7 @@ count it with rehearsals. `enter_check`'s reset clears it.
 
 ## Phases
 
-- [ ] Phase 1. `crates/greengate-runtime/src/host_slots.rs`: an optional `place` on `Current`, set by
+- [x] Phase 1. `crates/greengate-runtime/src/host_slots.rs`: an optional `place` on `Current`, set by
   `rehearsal_place(prestage: bool)`, read by `record_acquisition` before the
   environment. `crates/greengate-runtime/src/rehearsal.rs` (`worker`): a block around `snapshot.prepare` holding
   the guard, with the place set; a comment on why the guard lives here and not
@@ -135,7 +135,24 @@ Plus the existing `host_slots` unit tests and the whole `snapshot_deps` and
 
 ## Outcome
 
-(to fill)
+Verification, observed 2026-11-28 on the worktree, every heavy run through
+`greengate slot run`:
+
+| Check | Actual |
+|---|---|
+| a free slot admits the prepare | pass: one `admitted` `snapshot-prepare` row, `rehearsal:true`; its `released` line precedes the heavy gate's `admitted` row |
+| the cost of the release before the gates | `held_ms=78` for the stub install, then the gate `waited_ms=2`: no contention measured, not proof the release is free on a busy host |
+| a busy host waits by default, and under `defer` (env and git config) | pass, both: `admitted`, `waited_ms` ≥ 2500, no `deferred` row, stderr has `before preparing the snapshot`, no `deferred to CI` |
+| a ceiling defers with the cause named | pass: `greengate.timeout 2`, nonzero exit, `could not prepare the snapshot: the host stayed busy`, names `greengate.timeout`, no `npm ci` spawned, one `deferred` row |
+| nothing to prepare, no row | pass: no `snapshot-prepare` row, no manager spawned |
+| unit tests | `host_slots` 13 passed (new `wait_plan` rows for `SlotWait::Waits` under wait, defer and now; `a_rehearsal_place_waits_and_labels_its_row`) |
+| suites | `snapshot_deps` + `busy_defers`: 83 passed; `cargo clippy -p greengate-runtime -p greengate --tests -D warnings` clean |
+
+Carried from the panel, done: Phase 1 named `SlotWait::Waits`, its
+`wait_plan` arm is `queue(None, ceiling)` with a unit row; the ceiling test
+uses `greengate.timeout 2`; the ceiling error names `greengate.timeout` and
+the way out. The Code review line's wording (two new messages, both
+specified) stays as reviewed.
 
 ## Implementation review
 

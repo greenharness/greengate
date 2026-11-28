@@ -63,6 +63,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [A land rehearsal's dependency install takes a host slot](t28-rehearsal-bootstrap-queued.md): yes, as one heavy `snapshot-prepare` job in greengate's rehearsal worker, which today runs the install with no slot (`rehearsal.rs:1041`); the first gate re-queues after it. Build: t30.
 - [The promote switch is an argument of the crate's promote](t29-promote-switch-in-crate-api.md): not before the next major; relais pins crate 5.5 and no other caller promotes, so the caller's duty stays with a doc line (t31). The witness argument comes with the workspace's next major.
 - [Release: `slot run` waits to its `--max-wait`](t25-release-after-6-0-0.md): greengate 6.1.0 (#557, tag on f384b3c8), installed here 2026-11-28 20:05 +0100; the live check was not staged (a full line would starve the host), the `--help` text and the `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` test stand in. t26 counts from the install.
+- [Build: a rehearsal's snapshot prepare takes a host slot](t30-build-snapshot-prepare-slot.md): one heavy `snapshot-prepare` job around the worker's prepare, released before the gates; it waits as the gates do, so `defer` and `now` do not reach it, and only `greengate.timeout` ends it with a busy-host error. A prepare with nothing to install files no row. Ships after 6.1.0.
 
 ## Handoff
 
