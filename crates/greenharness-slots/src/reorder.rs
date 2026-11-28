@@ -363,14 +363,7 @@ impl std::error::Error for PromoteError {
 }
 
 /// [`promote_in_waiting`] in [`super::dir`], without a note on the lock wait.
-///
-/// The caller resolves the switch first, with [`super::host::resolve_promote`]
-/// (or [`super::host::promote_from_host`] for a client with no rows of its
-/// own). It returns `(off, warnings)`: the caller prints the warnings, and
-/// calls [`promote_off`] when `off` is `Some(by)`, promotion being off. This
-/// function does not check the switch. A witness argument that makes a skipped
-/// switch fail to compile is planned for the next workspace major, or when
-/// relais moves its pin to 6.x, whichever comes first (t29).
+/// The caller checks the switch first, as [`promote_in_waiting`] describes.
 pub fn promote_in(
     dir: &Path,
     request: &Promote<'_>,
@@ -390,11 +383,12 @@ pub type PromoteAnswer = Result<Result<Moved, Refused>, PromoteError>;
 ///
 /// The caller resolves the switch first, with [`super::host::resolve_promote`]
 /// (or [`super::host::promote_from_host`] for a client with no rows of its
-/// own). It returns `(off, warnings)`: the caller prints the warnings, and
-/// calls [`promote_off`] when `off` is `Some(by)`, promotion being off. This
-/// function does not check the switch. A witness argument that makes a skipped
+/// own). Either resolver returns `(off, warnings)`: the caller prints the
+/// warnings, and calls [`promote_off`] when `off` is `Some(by)`, promotion
+/// being off. This function does not check the switch. A witness argument that makes a skipped
 /// switch fail to compile is planned for the next workspace major, or when
-/// relais moves its pin to 6.x, whichever comes first (t29).
+/// relais moves its pin to 6.x, whichever comes first (t29); then
+/// [`promote_off`] goes internal.
 pub fn promote_in_waiting(
     dir: &Path,
     request: &Promote<'_>,
