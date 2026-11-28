@@ -8,6 +8,8 @@ missing here.
 
 ## Unreleased
 
+## v6.1.0
+
 `greengate slot run` no longer ends a wait on a stalled line (ADR-0022,
 amended 2026-11-28; programme host-slot-admission t21). It waits in line to
 `--max-wait` and exits 75 there, so `slot run --max-wait 3000 -- <cmd>` in
