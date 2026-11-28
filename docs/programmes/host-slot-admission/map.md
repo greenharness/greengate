@@ -62,6 +62,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [Build: the held marker names a live lease](t15-build-held-marker-lease.md) (in progress): readers accept `held:<lease>` and bare `held` (greengate 5.4.0, relais v0.94.0); writers emit `held:<lease>` (relais v0.96.0 installed 2026-11-28, greengate 6.0.0, installed 2026-11-28). Phase 3, bare `held` refused, runs 24 h after the later of those two installs and 20 accepted markers; not before 2026-11-29.
 - [A land rehearsal's dependency install takes a host slot](t28-rehearsal-bootstrap-queued.md): yes, as one heavy `snapshot-prepare` job in greengate's rehearsal worker, which today runs the install with no slot (`rehearsal.rs:1041`); the first gate re-queues after it. Build: t30.
 - [The promote switch is an argument of the crate's promote](t29-promote-switch-in-crate-api.md): not before the next major; relais pins crate 5.5 and no other caller promotes, so the caller's duty stays with a doc line (t31). The witness argument comes with the workspace's next major.
+- [Release: `slot run` waits to its `--max-wait`](t25-release-after-6-0-0.md): greengate 6.1.0 (#557, tag on f384b3c8), installed here 2026-11-28 20:05 +0100; the live check was not staged (a full line would starve the host), the `--help` text and the `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` test stand in. t26 counts from the install.
 
 ## Handoff
 
@@ -99,7 +100,7 @@ Accepted gaps:
 
 Lessons:
 
-- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with `run_in_background`. Until t25 installs, also prefix `GREENHARNESS_SLOT_STALL_S=3000`, or the wait ends after 300 s of a full line.
+- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with `run_in_background`.
 - Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`: Homebrew rust 1.100 shadows the pinned 1.94.1. A land refuses that prefix, so run `PATH=… amont rehearse --wait` first, then land bare.
 - A subagent cannot `gh pr merge` (the publish-without-skill hook), so the driver merges.
 - Load outside the queue starves every agent. This wave saw an unqueued test loop (load 370) and a land rehearsal building Redis from source (load 450, t28). Find the process tree with `ps`, message its session, never kill it.
