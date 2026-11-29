@@ -738,6 +738,70 @@ esac"#,
     assert!(!out.contains("could not complete"), "{out}");
 }
 
+/// f140: a tools module (a `tool` directive, no package) answered "no
+/// packages matched" to `./...`, so audit-go never completed in the four
+/// operators and cluster-vision. Its tools are audited through the `tool`
+/// pattern, and since tools do not ship, their findings are dev-only: a
+/// `v*` tag goes through them, never through the root's.
+#[test]
+fn audit_go_audits_a_tools_module_through_the_tool_pattern() {
+    let r = bare_repo();
+    r.stage("go.mod", "module op\n\ngo 1.27\ntoolchain go1.27.4\n");
+    r.stage("go.sum", "# fixture\n");
+    r.stage("main.go", "package main\n");
+    r.stage(
+        "tools/go.mod",
+        "module tools\n\ngo 1.27\n\ntool golang.org/x/tools/gopls\n",
+    );
+    r.stage("tools/go.sum", "# fixture\n");
+    r.commit("chore: a module and its tools module");
+    let log = r.path(".git/govulncheck.log");
+    let body = |root_finds: bool| {
+        let root = if root_finds {
+            "echo 'Vulnerability #1: GO-2025-0002'; echo 'Your code is affected by 1 vulnerability'; exit 3"
+        } else {
+            "echo 'No vulnerabilities found.'; exit 0"
+        };
+        format!(
+            r#"echo "${{PWD##*/}} $*" >> '{log}'
+case "$PWD:$*" in
+  */tools:tool) echo 'Vulnerability #1: GO-2025-0001'; echo 'Your code is affected by 1 vulnerability'; exit 3 ;;
+  */tools:*) echo 'govulncheck: no packages matched the provided patterns' >&2; exit 1 ;;
+  *:./...) {root} ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac"#,
+            log = log.display()
+        )
+    };
+    shim(&r, "govulncheck", &body(false));
+    let (code, out) = push_check(&r, "pre-push-audit-go", "refs/tags/v1.0.0");
+    assert_eq!(code, 0, "a tool's finding must not stop a release: {out}");
+    assert!(!out.contains("could not complete"), "{out}");
+    assert!(
+        out.contains("dev-only") && out.contains("tools (govulncheck tool): GO-2025-0001"),
+        "{out}"
+    );
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert!(ran.lines().any(|l| l == "tools tool"), "{ran}");
+    assert!(
+        ran.lines()
+            .any(|l| l.ends_with(" ./...") && !l.starts_with("tools ")),
+        "{ran}"
+    );
+
+    shim(&r, "govulncheck", &body(true));
+    let (code, out) = push_check(&r, "pre-push-audit-go", "refs/tags/v1.0.0");
+    assert_ne!(
+        code, 0,
+        "the root's finding still blocks the release: {out}"
+    );
+    assert!(out.contains("GO-2025-0002"), "{out}");
+    assert!(
+        out.contains("tools (govulncheck tool): GO-2025-0001"),
+        "{out}"
+    );
+}
+
 /// "Could not complete" says why: the tool's own last error line.
 #[test]
 fn an_audit_that_cannot_answer_names_the_tools_error() {

@@ -563,9 +563,25 @@ pub fn builtin_drift_texts(workflows: &[(String, String)]) -> Vec<Problem> {
                 let inherited: Vec<(usize, Inherited)> =
                     wf.inherits.iter().chain(&job.inherits).copied().collect();
                 if let Some((l, _)) = inherited.iter().find(|(_, k)| *k == Inherited::Other) {
+                    // Who skips is the step's own `if:`, not greengate; what
+                    // it inherits, and from where, is the line to fix (f140).
+                    let key = text
+                        .lines()
+                        .nth(l - 1)
+                        .and_then(|line| key_of(line.trim()))
+                        .map_or("env", |(k, _)| k);
+                    let if_line = step
+                        .keys
+                        .iter()
+                        .find(|(k, _, _)| k == "if")
+                        .map_or(step.line, |(_, _, l)| *l);
                     problems.push(at(
-                        *l,
-                        "is skipped in a job that inherits `env:` or `defaults:`".into(),
+                        if_line,
+                        format!(
+                            "is skipped by this step's `if:`, but the step inherits \
+                             `{key}:` from line {l} (move it onto the other steps \
+                             that need it, or drop the `if:`)"
+                        ),
                     ));
                     continue;
                 }
@@ -697,6 +713,42 @@ mod tests {
             "name: ci\non:\n  push:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - if: ${{{{ !contains(fromJSON(steps.attest.outputs.gates || '[]'), 'pre-push-cargo-test') }}}}\n        {step_run}\n"
         );
         builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)])
+    }
+
+    /// f140: an inherited `env:` is reported at each gated step's line,
+    /// naming who skips (the step's `if:`), the key and the line it comes
+    /// from — not twice at the `env:` line, as if greengate skipped tests.
+    #[test]
+    fn an_inherited_env_is_reported_at_each_gated_step() {
+        let gate = "if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') }}";
+        let text = format!(
+            "name: ci\non:\n  push:\nenv:\n  REGISTRY: ghcr.io\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - name: unit\n        {gate}\n        run: go test ./...\n      - name: again\n        {gate}\n        run: go test ./...\n"
+        );
+        let p = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
+        assert_eq!(
+            p.iter().map(|p| p.line).collect::<Vec<_>>(),
+            [13, 16],
+            "{p:?}"
+        );
+        for one in &p {
+            assert!(
+                one.what.contains(
+                    "`pre-push-go-test` is skipped by this step's `if:`, but the step inherits `env:` from line 4 (move it onto the other steps that need it, or drop the `if:`)"
+                ),
+                "{p:?}"
+            );
+        }
+
+        let text = format!(
+            "name: ci\non:\n  push:\njobs:\n  web:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: web\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - {gate}\n        run: go test ./...\n"
+        );
+        let p = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].line, 13, "{p:?}");
+        assert!(
+            p[0].what.contains("inherits `defaults:` from line 7"),
+            "{p:?}"
+        );
     }
 
     /// #288: a step skipped on a built-in test gate must run that gate's

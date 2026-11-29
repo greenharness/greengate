@@ -83,7 +83,7 @@ fn module_roots<'a>(root: &str, files: impl Iterator<Item = &'a str>) -> Vec<Pat
 /// and `go vet ./...` / `go test ./...` exit 1 there with "matched no
 /// packages". The walk skips what `./...` skips: nested modules, `vendor/`,
 /// `testdata/` and directories starting with `.` or `_`.
-fn has_go_package(dir: &Path) -> bool {
+pub(super) fn has_go_package(dir: &Path) -> bool {
     fn walk(dir: &Path, top: bool) -> bool {
         if !top && dir.join("go.mod").is_file() {
             return false;
@@ -111,6 +111,20 @@ fn has_go_package(dir: &Path) -> bool {
         subdirs.iter().any(|d| walk(d, false))
     }
     walk(dir, true)
+}
+
+/// Does the `go.mod` at `dir` declare a tool (`tool <path>`, or a `tool (`
+/// block)? Such a module's tools are what the `tool` package pattern
+/// (Go 1.24) names.
+pub(super) fn declares_tool(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("go.mod")) else {
+        return false;
+    };
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        l.strip_prefix("tool")
+            .is_some_and(|rest| rest.starts_with([' ', '\t', '(']))
+    })
 }
 
 /// The module roots `go vet` / `go test` can run in: those with a package.
@@ -405,6 +419,30 @@ mod tests {
         w("tools/gen/main.go", "package main\n");
         assert_eq!(package_roots(&root, files.into_iter()).len(), 2);
         let _ = std::fs::remove_dir_all(&scratch_dir); // best-effort: a scratch path; absent or left behind is harmless
+    }
+
+    /// f140: only a `tool` directive makes a module's tools auditable by the
+    /// `tool` pattern; `toolchain` and a commented line do not.
+    #[test]
+    fn a_tool_directive_is_the_tool_token_alone() {
+        let scratch_dir =
+            std::env::temp_dir().join(format!("greengate-go-declares-tool-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch_dir).unwrap();
+        let declares = |go_mod: &str| {
+            std::fs::write(scratch_dir.join("go.mod"), go_mod).unwrap();
+            declares_tool(&scratch_dir)
+        };
+        assert!(!declares("module m\n\ngo 1.27\ntoolchain go1.27.4\n"));
+        assert!(!declares("module m\n// tool golang.org/x/tools/gopls\n"));
+        assert!(declares("module m\n\ntool golang.org/x/tools/gopls\n"));
+        assert!(declares(
+            "module m\n\ntool (\n\tgolang.org/x/tools/gopls\n)\n"
+        ));
+        assert!(declares(
+            "module m\n\ntool(\n\tgolang.org/x/tools/gopls\n)\n"
+        ));
+        let _ = std::fs::remove_dir_all(&scratch_dir); // best-effort: a scratch path; absent or left behind is harmless
+        assert!(!declares_tool(&scratch_dir), "no go.mod declares nothing");
     }
 
     #[test]

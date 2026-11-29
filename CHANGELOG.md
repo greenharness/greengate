@@ -8,6 +8,20 @@ missing here.
 
 ## Unreleased
 
+`pre-push-audit-go` completes in a repository with a tools module (follow-up
+f140). A `tools/go.mod` holding only a `tool` directive has no package, so
+`govulncheck ./...` there answered "no packages matched" and the gate ended
+"could not complete" in the four operators and cluster-vision. Such a module
+(no package, a `tool` line; never `toolchain`) is now audited with
+`govulncheck tool`, and because tools do not ship, its findings are dev-only:
+one `audit-go: dev-only … tools (govulncheck tool): GO-…` warning, never a
+refusal, on a branch or a `v*` tag. A module with both packages and tools is
+still audited with `./...` alone. The #288 drift warning for a step that
+inherits `env:` or `defaults:` now says who skips it (the step's `if:`, not
+greengate), names the key and its line, and is reported at each gated step's
+`if:` line with the fix: move the key onto the other steps that need it, or
+drop the `if:`.
+
 A rehearsal's snapshot prepare now takes a host slot (programme
 host-slot-admission t30, from t28). The rehearsal worker ran the dependency
 install (`npm ci`, pnpm, yarn) and `greengate.snapshotPrepare` with no slot
