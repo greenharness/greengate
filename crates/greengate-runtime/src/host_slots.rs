@@ -639,10 +639,10 @@ fn marker(settings: &crate::config::Settings) -> &greenharness_slots::Marker {
 }
 
 /// Whether an ancestor holds a slot for this run: its `GREENHARNESS_HOST_SLOT`
-/// names a live lease (`greenharness_slots::held_marker`). An accepted bare
-/// `held` leaves one `marker_bare` row, once per run, whether or not slots
-/// are on here: the phase-3 gate of t15 counts the holders still writing it,
-/// and its writer is the ancestor, whatever this run's sizing.
+/// names a live lease (`greenharness_slots::held_marker`). A bare `held` is
+/// refused (t15 phase 3), so the `marker_bare` branch below no longer fires
+/// from the shipped reader; it stays while `Marker::Held` keeps its `bare`
+/// field.
 pub(crate) fn nested(settings: &crate::config::Settings) -> bool {
     let marker = marker(settings);
     if matches!(marker, greenharness_slots::Marker::Held { bare: true }) {

@@ -28,26 +28,13 @@ pub const MARKER_PREFIX: &str = "held:";
 /// The marker a crate before [`LEASE_WRITER_SINCE`] exports: no lease named.
 const BARE: &str = "held";
 
-/// The first greengate and relais release whose writers export
-/// `held:<lease>`. Before it, a holder exports bare `held`, which the reader
-/// accepts until [`ACCEPT_BARE`] is switched off.
+/// The first greengate release whose holders export `held:<lease>`. Before
+/// it, a greengate holder exports bare `held`, which the reader refuses (t15
+/// phase 3).
 pub(crate) const LEASE_WRITER_SINCE: &str = "5.6";
 
-/// Whether a bare `held` is still accepted: `Accept` for the rollout's first
-/// two steps (every reader accepts both forms, then every writer emits the
-/// new one); `Refuse` once both tools are installed with the new writer (t15
-/// phase 3).
-const ACCEPT_BARE: BarePolicy = BarePolicy::Accept;
-
-/// What the reader does with the bare `held`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BarePolicy {
-    Accept,
-    /// The phase-3 policy. Test-only until the switch, which removes the
-    /// `cfg`.
-    #[cfg(test)]
-    Refuse,
-}
+/// The first relais release whose holders export `held:<lease>`.
+pub(crate) const RELAIS_LEASE_WRITER_SINCE: &str = "0.96";
 
 /// How much of a marker value a line or a row repeats.
 const SHOWN_CHARS: usize = 64;
@@ -58,8 +45,10 @@ const SHOWN_CHARS: usize = 64;
 pub enum Marker {
     /// Unset or empty: this process holds nothing, and queues.
     Absent,
-    /// An ancestor holds a slot: no second queue. `bare` when the value was
-    /// the old bare `held`, accepted during the rollout.
+    /// An ancestor holds a slot: no second queue. The reader always answers
+    /// `bare: false`, since the old bare `held` is refused
+    /// ([`Refusal::Bare`]); the field stays until the next major so that no
+    /// caller's match breaks.
     Held { bare: bool },
     /// Set, but naming no live lease: this process queues.
     Refused { given: String, reason: Refusal },
@@ -76,7 +65,7 @@ impl Marker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
-    /// The bare `held`, once it is no longer accepted.
+    /// The bare `held` a holder before [`LEASE_WRITER_SINCE`] exports.
     Bare,
     /// Neither `held` nor `held:<pid>-<seq>`: `1`, a path, any other text.
     Malformed,
@@ -126,12 +115,6 @@ pub fn held_marker() -> Marker {
 
 /// [`held_marker`] for a given directory and value: the seam tests use.
 pub fn held_marker_in(dir: &Path, given: Option<&OsStr>) -> Marker {
-    read_marker(dir, given, ACCEPT_BARE)
-}
-
-/// The reader, with the bare-marker policy as a parameter so tests cover
-/// both steps of the rollout.
-fn read_marker(dir: &Path, given: Option<&OsStr>, bare: BarePolicy) -> Marker {
     let Some(given) = given.filter(|v| !v.is_empty()) else {
         return Marker::Absent;
     };
@@ -141,11 +124,7 @@ fn read_marker(dir: &Path, given: Option<&OsStr>, bare: BarePolicy) -> Marker {
         reason,
     };
     if text == BARE {
-        return if bare == BarePolicy::Accept {
-            Marker::Held { bare: true }
-        } else {
-            refuse(Refusal::Bare)
-        };
+        return refuse(Refusal::Bare);
     }
     let Some(id) = text.strip_prefix(MARKER_PREFIX).filter(|id| lease_id(id)) else {
         return refuse(Refusal::Malformed);
@@ -281,9 +260,9 @@ impl MarkerLog {
     /// Append the row `marker` leaves in `dir`'s `waits.jsonl`, the first
     /// time only; `true` when this call wrote it, so the caller prints its
     /// line then. A refused marker writes `marker_refused` with its `reason`;
-    /// an accepted bare `held` writes `marker_bare` with none (from 5.6: the
-    /// phase-3 gate of t15 counts the writers still bare, and
-    /// [`refused_line`] has no line for it); any other marker writes
+    /// a `Held { bare: true }`, which the reader no longer returns, writes
+    /// `marker_bare` with none (5.6 to 6.1 wrote it for t15's phase-3 gate,
+    /// and [`refused_line`] has no line for it); any other marker writes
     /// nothing. Best-effort, as every journal row.
     ///
     /// The row has no `waited_ms` (wait readers select `has("waited_ms")`,
@@ -366,7 +345,10 @@ pub fn refused_line(bin: &str, marker: &Marker) -> Option<String> {
     }
     let hint = match reason {
         Refusal::Bare => {
-            format!("bare held is refused; its holder must be {LEASE_WRITER_SINCE} or later")
+            format!(
+                "bare held is refused; its holder predates greengate \
+                 {LEASE_WRITER_SINCE} or relais {RELAIS_LEASE_WRITER_SINCE}"
+            )
         }
         Refusal::DeadPid | Refusal::SlotFree => {
             format!("its holder has ended; see: {bin} slots")
@@ -503,11 +485,25 @@ mod tests {
     }
 
     #[test]
-    fn bare_held_is_accepted_until_the_rollout_refuses_it() {
+    fn bare_held_is_refused() {
         let dir = scratch("bare");
-        assert_eq!(read(&dir, "held"), Marker::Held { bare: true });
-        let bare = read_marker(&dir, Some(OsStr::new("held")), BarePolicy::Refuse);
+        let bare = read(&dir, "held");
         assert!(refused(Refusal::Bare)(&bare));
+        let line = refused_line("greengate", &bare).unwrap();
+        assert!(
+            line.contains("greengate 5.6") && line.contains("relais 0.96"),
+            "{line}"
+        );
+        let log = MarkerLog::new();
+        assert!(log.record(&dir, "greengate", &bare));
+        assert!(!log.record(&dir, "greengate", &bare));
+        let journal = fs::read_to_string(dir.join("waits.jsonl")).unwrap();
+        assert_eq!(journal.lines().count(), 1, "{journal}");
+        assert!(journal.contains("\"reason\":\"bare\""), "{journal}");
+        assert!(
+            journal.contains("\"outcome\":\"marker_refused\""),
+            "{journal}"
+        );
         let _ = fs::remove_dir_all(&dir); // best-effort: scratch
     }
 
@@ -562,10 +558,9 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_bare_marker_is_journalled_once_per_log() {
+    fn a_held_bare_marker_is_journalled_once_per_log() {
         let dir = scratch("bare-row");
-        let bare = read(&dir, "held");
-        assert_eq!(bare, Marker::Held { bare: true });
+        let bare = Marker::Held { bare: true };
         let log = MarkerLog::new();
         assert!(log.record(&dir, "greengate", &bare));
         assert!(!log.record(&dir, "greengate", &bare));

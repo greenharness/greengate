@@ -368,28 +368,38 @@ fn a_nested_wrapper_runs_at_once_and_flags_after_dashes_pass_through() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 
-/// An accepted bare `held` (an older holder) runs at once, says nothing,
-/// and leaves one `marker_bare` row with no `waited_ms` and no `reason`, so
-/// the phase-3 gate of t15 can count the writers still bare.
+/// A bare `held` (a holder older than the lease writers) is refused (t15
+/// phase 3): one refusal line naming both writers, one `marker_refused` row
+/// with reason `bare`, then it queues and is admitted; no `marker_bare` row.
 #[test]
-fn a_bare_marker_runs_at_once_and_is_counted_once() {
+fn a_bare_marker_is_refused_and_queues() {
     let slots = slot_dir("bare");
     let out = amont(&slots, &["slot", "run", "--", "true"])
         .env("GREENHARNESS_HOST_SLOT", "held")
         .output()
         .expect("bare");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert!(
-        !text(&out).contains("GREENHARNESS_HOST_SLOT"),
-        "{}",
-        text(&out)
+    let said = text(&out);
+    assert_eq!(
+        said.matches("GREENHARNESS_HOST_SLOT=held names no live lease (bare); queueing")
+            .count(),
+        1,
+        "{said}"
     );
+    assert!(said.contains("greengate 5.6 or relais 0.96"), "{said}");
     let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
-    let rows: Vec<&str> = waits.lines().collect();
-    assert_eq!(rows.len(), 1, "{waits}");
-    assert!(rows[0].ends_with("\"outcome\":\"marker_bare\"}"), "{waits}");
-    assert!(!rows[0].contains("waited_ms"), "{waits}");
-    assert!(!rows[0].contains("\"reason\""), "{waits}");
+    assert_eq!(
+        waits.matches("\"outcome\":\"marker_refused\"").count(),
+        1,
+        "{waits}"
+    );
+    assert!(waits.contains("\"reason\":\"bare\""), "{waits}");
+    assert!(!waits.contains("marker_bare"), "{waits}");
+    assert_eq!(
+        waits.matches("\"outcome\":\"admitted\"").count(),
+        1,
+        "{waits}"
+    );
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 

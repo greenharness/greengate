@@ -251,6 +251,26 @@ the crate on crates.io.
   therefore gated on the soak count below.
 - 2026-11-26 — the relais lock jump to crate 5.3 carries crate 5.2's ticket
   records into relais; t24 is told in the Resolution.
+- 2026-11-30 — phase-3 gate read at 00:24 CET (floor 2026-11-29 18:40).
+  `waits.jsonl` since 2026-11-28 18:40 CET: 475 `admitted` rows (greengate
+  128 plain and 103 rehearsal, `greengate slot run` 181, relais 63), zero
+  `marker_bare`, zero `marker_refused`. The only `marker_bare` rows in the
+  file (3, session 8dbf2446) predate the relais install. `greengate slots
+  --json` showed one holder, relais, started minutes earlier. Accepted gap:
+  the reader's acceptance path writes no row (`MarkerLog::record` journals
+  only refused and bare markers), so the "20 accepted `held:<id>`" count
+  cannot be read. It stands on the window's 475 admissions, each of which
+  would have journalled a bad or bare marker read by a child, plus one live
+  probe: `greengate slot run -- sh -c '…'` exported `held:27402-0`, and its
+  nested `greengate slot run -- true` added no second `admitted` row.
+- 2026-11-30 — phase 3 refuses bare unconditionally and drops `BarePolicy`.
+  `Marker::Held` keeps its `bare` field (always `false`) rather than
+  splitting into two variants, which the lang:rust seat carried. Once bare is
+  refused there is one held state, and changing the variant's shape breaks
+  semver, which would make greengate's next release a major. The field goes
+  at the next major. The parked-slot hook fixture the backend seat carried
+  already exists (`busy_defers::a_nested_slot_run_under_a_parked_slot_does_not_queue`).
+  The bare hint names both writers (greengate 5.6, relais 0.96).
 
 ## Verification
 - Phase 1, unit (crate): a scratch dir with a held slot and a record with

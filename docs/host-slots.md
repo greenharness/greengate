@@ -214,10 +214,11 @@ greengate: GREENHARNESS_HOST_SLOT=1 names no live lease (malformed); queueing
   unset it; only a slot holder sets it
 ```
 
-The bare `held` older binaries export is accepted until both tools write
-the new form (greengate 5.6, relais's t15 phase-2 release), then refused
-(`bare`). Meanwhile an accepted bare `held` leaves one `marker_bare` row
-(no `reason`) per process, so the holders still writing it can be counted.
+The bare `held` older binaries export (before greengate 5.6 and relais
+0.96) is refused (`bare`) from greengate 6.2: its command queues like any
+other refused marker. From 5.4 to 6.1 it was accepted, and from 5.6 it left
+one `marker_bare` row (no `reason`) per process, so the holders still
+writing it could be counted before the switch (t15's phase-3 gate).
 Tests escape the real queue with slots off (`GREENGATE_HOST_SLOTS=0`), never
 with a marker.
 
