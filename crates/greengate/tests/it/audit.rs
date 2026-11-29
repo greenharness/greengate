@@ -516,6 +516,54 @@ fn a_timed_out_directory_does_not_drop_another_directorys_findings() {
     );
 }
 
+/// The "K skipped" count is per pin: numpy pinned at two versions with only
+/// 2.1.0 skipped is one skipped pin, not two (decisions f143).
+#[test]
+fn a_name_pinned_twice_with_one_version_skipped_counts_one() {
+    let r = repo();
+    std::fs::write(r.path("requirements.txt"), MARKED).expect("write");
+    shim(
+        &r,
+        "pip-audit",
+        r#"prev=; rf=
+for a in "$@"; do [ "$prev" = -r ] && rf=$a; prev=$a; done
+if grep -q '^numpy==2.1.0$' "$rf"; then
+  echo 'No known vulnerabilities found'
+  echo 'Name  Skip Reason'
+  echo '----- -----------'
+  echo 'numpy Dependency not found on PyPI and could not be audited: numpy (2.1.0)'
+  exit 0
+fi
+echo 'No known vulnerabilities found'
+exit 0"#,
+    );
+    let (_, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
+    assert!(
+        out.contains("audit-python: audited requirements.txt (2 package versions, 1 skipped)"),
+        "{out}"
+    );
+}
+
+/// Every marked directory draws on one time budget: a directory reached
+/// after it is spent is named NOT checked, and its tool never runs.
+#[test]
+fn directories_share_one_budget_and_the_unreached_one_is_named() {
+    let r = repo();
+    r.stage("sub/requirements.txt", "six==1.16.0\n");
+    r.commit("chore: a second requirements file");
+    r.git(&["config", "greengate.timeout", "2"]);
+    std::fs::write(r.path("requirements.txt"), MARKED).expect("write");
+    // The root's last batch sleeps past the budget; `sub` would resolve, and
+    // the shim would sleep on that too, so a started `sub` reads "timed out".
+    marked_pip_audit(&r, "numpy==2.1.0", "");
+    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("sub (out of time)"), "{out}");
+    assert!(!out.contains("sub (timed out)"), "{out}");
+    assert!(out.contains("NOT checked there"), "{out}");
+    assert!(!recorded(&r).contains("six"), "sub was never started");
+}
+
 /// A temp directory that cannot be written leaves the marked file
 /// unaudited, and says why and what to do.
 #[test]

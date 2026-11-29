@@ -1381,8 +1381,11 @@ fn python_run(ctx: &crate::registry::Ctx) -> Ran {
             &|var| std::env::var_os(var).map(|value| value.to_string_lossy().into_owned()),
             &read_config,
         );
-        let answer_in =
-            |dir: &std::path::Path| requirements_answer(settings, dir, &rel_of(dir), &host);
+        // One time budget for the whole run, shared by every directory.
+        let budget = Budget::new(settings);
+        let answer_in = |dir: &std::path::Path| {
+            requirements_answer(settings, dir, &rel_of(dir), &host, &budget)
+        };
         let merged = audit_each_dir_answered(
             "audit-python",
             "requirements.txt",
@@ -1470,6 +1473,7 @@ fn requirements_answer(
     dir: &std::path::Path,
     rel: &str,
     host: &[IndexSource],
+    budget: &Budget,
 ) -> DirAnswer {
     let prefix = requirements_prefix(rel);
     let say = |message: &str| common::warn(&format!("audit-python: {prefix}{message}"));
@@ -1479,6 +1483,14 @@ fn requirements_answer(
         full: String::new(),
         gap: Some(why.to_string()),
     };
+    // One budget for every directory: a directory reached after it is spent
+    // is named NOT checked, never started.
+    if budget.spent() {
+        say(&format!(
+            "out of time before this directory was reached — NOT checked\n  {TIMEOUT_NEXT}"
+        ));
+        return held_back("out of time");
+    }
     let path = dir.join("requirements.txt");
     let text = std::fs::read_to_string(&path).ok();
     let mut sources = match text.as_deref() {
@@ -1530,7 +1542,7 @@ fn requirements_answer(
             if sources.is_empty() && held.private.is_empty() {
                 let names = pins.names();
                 let answer = if pins.marked {
-                    audit_hashed_pins(settings, dir, rel, pins.pairs, 0)
+                    audit_hashed_pins(settings, dir, rel, pins.pairs, 0, budget)
                 } else {
                     audit_closed_file()
                 };
@@ -1574,7 +1586,7 @@ fn requirements_answer(
                 // file itself, its index lines and held names, never reach
                 // pip-audit.
                 SentAnswer {
-                    answer: audit_hashed_pins(settings, dir, rel, held.sent, held_count),
+                    answer: audit_hashed_pins(settings, dir, rel, held.sent, held_count, budget),
                     sent_names: Some(sent_names),
                     private: held.private,
                     unproven: !held.unproven.is_empty(),
@@ -1790,7 +1802,7 @@ impl Drop for PrivateDir {
 }
 
 /// One time budget for a run of several pip-audit calls: the whole lock
-/// route, or one marked requirements file's batches.
+/// route, or every requirements file of the run.
 struct Budget {
     started: std::time::Instant,
     /// None: `greengate.timeout 0` disables the ceiling.
@@ -2005,6 +2017,7 @@ fn audit_hashed_pins(
     rel: &str,
     pairs: std::collections::BTreeSet<(String, String)>,
     held: usize,
+    budget: &Budget,
 ) -> DirAnswer {
     let prefix = requirements_prefix(rel);
     let say = |message: &str| common::warn(&format!("audit-python: {prefix}{message}"));
@@ -2014,7 +2027,6 @@ fn audit_hashed_pins(
         full: String::new(),
         gap: Some(why.to_string()),
     };
-    let budget = Budget::new(settings);
     let private = match PrivateDir::create() {
         Ok(private) => private,
         Err(why) => {
@@ -2030,7 +2042,10 @@ fn audit_hashed_pins(
     let scrub = |text: &str| scrub_private(text, private.path(), canonical.as_deref());
     let (mut vulnerabilities, mut out, mut full) = (Vec::new(), String::new(), String::new());
     let mut gap: Option<String> = None;
-    let mut answered: Vec<&str> = Vec::new();
+    // Pins (a name at one version) a batch answered, and of those the ones
+    // pip-audit skipped: counted per batch, so a name pinned twice with one
+    // version skipped counts one.
+    let (mut answered, mut skipped_pins) = (0usize, 0usize);
     let batches = batches_of(pairs);
     for (index, batch) in batches.iter().enumerate() {
         if budget.spent() {
@@ -2059,7 +2074,7 @@ fn audit_hashed_pins(
         ];
         // A timeout is said by `audited_in` itself.
         let Some((exit_ok, batch_out)) = audited_in(settings, &argv, dir) else {
-            if answered.is_empty() && gap.is_none() {
+            if answered == 0 && gap.is_none() {
                 return DirAnswer::TimedOut;
             }
             // `audited_in` named the knob: the run's own or its silence budget.
@@ -2072,11 +2087,13 @@ fn audit_hashed_pins(
             Report::Vulnerabilities(found) => {
                 vulnerabilities.extend(found);
                 full.push_str(&batch_out);
-                answered.extend(batch.keys().map(String::as_str));
+                answered += batch.len();
+                skipped_pins += skipped_in(batch, &batch_out);
             }
             // pip-audit has no advisory class: read_pip_audit never says it.
             Report::Clean | Report::Advisories(_) => {
-                answered.extend(batch.keys().map(String::as_str));
+                answered += batch.len();
+                skipped_pins += skipped_in(batch, &batch_out);
             }
             Report::CouldNotCheck => {
                 let why = failure_line(&batch_out).unwrap_or_else(|| "(no output)".to_string());
@@ -2090,11 +2107,7 @@ fn audit_hashed_pins(
         }
         out.push_str(&batch_out);
     }
-    let skipped = pip_skipped_names(&out);
-    let audited = answered
-        .iter()
-        .filter(|name| !skipped.iter().any(|s| s == *name))
-        .count();
+    let audited = answered - skipped_pins;
     if audited > 0 {
         common::ok(
             settings,
@@ -2102,7 +2115,7 @@ fn audit_hashed_pins(
                 "audit-python: audited {} ({}, {} skipped)",
                 requirements_path(rel),
                 plural(audited, "package version"),
-                answered.len() - audited + held
+                skipped_pins + held
             ),
         );
     }
@@ -2119,6 +2132,14 @@ fn audit_hashed_pins(
         full,
         gap,
     }
+}
+
+/// How many pins of one batch pip-audit skipped. A batch holds one version
+/// per name, so a skipped name is one skipped pin: the same name at another
+/// version, in another batch, is counted by that batch's own answer.
+fn skipped_in(batch: &std::collections::BTreeMap<String, String>, batch_out: &str) -> usize {
+    let skipped = pip_skipped_names(batch_out);
+    batch.keys().filter(|name| skipped.contains(name)).count()
 }
 
 /// The pins of a fully hashed requirements.txt.

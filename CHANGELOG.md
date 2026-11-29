@@ -8,6 +8,14 @@ missing here.
 
 ## Unreleased
 
+The batched audit of a hashed `requirements.txt` with markers counts what it
+skipped per pin, not per name: `numpy` pinned at two versions with only one
+skipped reads "1 skipped", not two. Its time budget is now shared by every
+`requirements.txt` directory of the run, so a repository with many of them
+no longer runs far past the gate's wall time; a directory reached after the
+budget is spent is named NOT checked and its tool never starts (decisions
+follow-up f143).
+
 A branch push of `pre-push-audit-js` now judges what a `v*` tag would
 (decisions follow-up f189). Its findings are audited again with `--prod` /
 `--omit=dev`, as on a tag, so a branch run that finds only dev-only ids, or
