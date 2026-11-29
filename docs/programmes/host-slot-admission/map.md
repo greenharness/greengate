@@ -67,6 +67,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [The caller's duty is written where the caller reads it](t31-promote-caller-duty-doc.md): docs only (greenharness-slots 6.0.0 `promote_in*` and `promote_off`, and the `slot_cmd.rs:71` comment); no release.
 - [Live-check that a relais job belongs to its session after v0.96.1](t27-relais-session-live-check.md): yes on relais 0.96.1 and greengate 6.1.0: the waiting relais row carried this session's id, a foreign session was refused `own-session`, this one moved it to the head (`promoted`). The probe run then ended `admission_wait_exhausted` after a 300 s host-slot stall: t32.
 - [Does relais's host-slot wait still end on a 300 s stall?](t32-relais-host-slot-wait-stall.md): yes; 30 of 78 `admission_wait_exhausted` blocks in 7 days were host-slot stalls, 20 at the head, the line moving again in a median of about 8.5 min. Decided: stall at `admission_wait_seconds`, not 300 s (t33). "Position 1" is 0-based; the probe's promote and stall were two leases 45 min apart.
+- [relais's host-slot wait stalls at `admission_wait_seconds`, not 300 s](t33-relais-stall-at-admission-budget.md): built; the stall window is the run's admission budget (1800 s, at least 300 s), `GREENHARNESS_SLOT_STALL_S` still overrides; ships with relais's next release.
 
 ## Handoff
 

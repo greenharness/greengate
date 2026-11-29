@@ -264,11 +264,14 @@ host slot)`, and a wait of a second or more prints
 A hook check's wait ends, from 5.1.1, at its ceiling and nowhere before: it has no
 stall window (ADR-0022, amended). `greengate slot run` has none either, from the
 release after 6.0.0 (amended 2026-11-28): it waits to `--max-wait`. Only relais
-keeps the stall rule. A line has **stalled** when no
+keeps the stall rule, and from relais's release after 0.96.1 its window is the
+run's `admission_wait_seconds` (1800 s by default, at least 300 s; a wait with no run around it keeps 300 s), not 300 s
+(relais ADR-0015, amended 2026-11-28). A line has **stalled** when no
 admission anywhere (the `admitted-at` stamp) and no change of the waiter's
-place for 300 s. The waiter's own marks run on a monotonic clock, so a
+place for the window. The waiter's own marks run on a monotonic clock, so a
 laptop's sleep cannot stall a moving line; a stamp ahead of now counts as just
-now. `GREENHARNESS_SLOT_STALL_S` overrides the window. It is a test seam beside
+now. `GREENHARNESS_SLOT_STALL_S` overrides the window as given (whole seconds
+from 1, no floor). It is a test seam beside
 `GREENHARNESS_SLOT_DIR`, read at its edge by relais only; `slot run` ignores it. A wait also ends at
 its caller's hard **ceiling**, or when three polls in a row fail after the
 queue was joined. One loop in the crate, `wait_in_line`, applies the rule for
@@ -283,7 +286,7 @@ it:
 | heavy `warn` check of land's pre-stage | none | `greengate.warnSlotWait` (600 s, never above the timeout) | defers |
 | hook check, `onBusy defer` | none | `slotWait` (60 s) | defers |
 | `greengate slot run` | none | `--max-wait` (90 s) | exits 75 (74 when the queue failed) |
-| relais verification command | 300 s | the run's total budget | blocks `admission_wait_exhausted` |
+| relais verification command | `admission_wait_seconds`, at least 300 s (300 s up to relais 0.96.1) | the run's total budget | blocks `admission_wait_exhausted` |
 
 A gate that defers inside a rehearsal or land's pre-stage (only there) writes a
 `deferred` completion record for the tree (ADR-0018's `refs/notes/amont-gate-done`),
