@@ -1252,6 +1252,10 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
 /// Go needs no production filter: modules have no dev-dependency set, and
 /// `govulncheck ./...` without `-test` reports only vulnerabilities the
 /// module's non-test code can reach — what ships, already.
+///
+/// A tools module (a `go.mod` with a `tool` directive and no package) has
+/// nothing `./...` matches, and govulncheck answers "no packages matched";
+/// its tools are audited through the `tool` pattern instead.
 fn go_run(ctx: &crate::registry::Ctx) -> Ran {
     let settings = ctx.settings;
     if !has_lockfile("go.sum") {
@@ -1264,15 +1268,49 @@ fn go_run(ctx: &crate::registry::Ctx) -> Ran {
         );
         return Ran::Unavailable;
     }
-    let argv = vec![common::program("govulncheck"), "./...".into()];
+    // Which directories are tools modules, worked out once, in `argv_in`,
+    // and read back in `refine`.
+    let tool_dirs = std::cell::RefCell::new(std::collections::HashSet::new());
+    let argv_in = |dir: &std::path::Path| {
+        let tools_only =
+            !super::go_tools::has_go_package(dir) && super::go_tools::declares_tool(dir);
+        if tools_only {
+            tool_dirs.borrow_mut().insert(dir.to_path_buf());
+        }
+        let pattern = if tools_only { "tool" } else { "./..." };
+        Some(vec![common::program("govulncheck"), pattern.into()])
+    };
+    // Tools do not ship: their findings warn and never block, on a branch or
+    // a `v*` tag (ADR-0055, dev-only findings warn).
+    let root = std::path::PathBuf::from(common::repo_root());
+    let mut in_tools = Vec::new();
+    let refine = |dir: &std::path::Path, report: Report, _: &str| match report {
+        Report::Vulnerabilities(ids) if tool_dirs.borrow().contains(dir) => {
+            let label = dir
+                .strip_prefix(&root)
+                .ok()
+                .map(|d| d.display().to_string())
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| ".".into());
+            in_tools.push(format!("{label} (govulncheck tool): {}", ids.join(", ")));
+            Report::Clean
+        }
+        other => other,
+    };
     let merged = audit_each_dir(
         settings,
         "audit-go",
         "go.sum",
-        |_| Some(argv.clone()),
+        argv_in,
         read_govulncheck,
-        |_, report, _| report,
+        refine,
     );
+    if !in_tools.is_empty() {
+        common::warn(&format!(
+            "audit-go: in a tools module, whose tools the release does not ship — not blocking: {}",
+            in_tools.join("; ")
+        ));
+    }
     Ran::Concluded(Concluded {
         tool: "audit-go".to_string(),
         report: merged.report,
