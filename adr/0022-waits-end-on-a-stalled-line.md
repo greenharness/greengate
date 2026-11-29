@@ -171,6 +171,20 @@ minutes whose holder's command never exited. Check 24 h after install:
 `slot run` rows with `"end":"stalled"` are 0, and same-session retries within
 30 minutes of an exit 75 fall from 36.
 
+## Amendment 2026-11-28: relais stalls at its admission budget
+
+Programme `docs/programmes/host-slot-admission`, tickets t32 (decision) and
+t33 (build, relais). It takes effect in relais's release after 0.96.1.
+
+relais keeps the stall rule, but its window is no longer the crate's 300 s:
+it is the run's `admission_wait_seconds` (1800 s by default, at least 300 s; a wait with no run around it keeps 300 s),
+recorded in relais's ADR-0015. In the week to 2026-11-28, 30 relais runs
+blocked on the 300 s stall, 20 at the head of the line, and in 8 of the 12
+cases the journal still held someone was admitted within 10 minutes. relais
+does not take `window: None` as `slot run` did, because its other bound,
+`total_seconds`, is hours long. `GREENHARNESS_SLOT_STALL_S` still overrides
+relais's window. The crate does not change.
+
 ## Consequences
 
 - On a jammed host, a commit's heavy checks, and a land's pre-stage gates,
