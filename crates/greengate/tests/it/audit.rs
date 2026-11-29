@@ -1295,6 +1295,30 @@ fn a_branch_push_judges_the_ids_a_release_ships() {
     assert!(!out.contains("this list is the whole tree"), "{out}");
 }
 
+/// A production report that names no id (npm's summary) says nothing about
+/// which whole-tree ids are dev-only: none is labelled so, and the shipped
+/// finding still blocks.
+#[test]
+fn a_production_report_without_ids_names_no_dev_only_ids() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm workspace");
+    shim(
+        &repo,
+        "pnpm",
+        "case \" $* \" in *' --prod '*)\n\
+           echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1;; esac\n\
+         echo '│ More info │ https://github.com/advisories/GHSA-aaaa-bbbb-cccc │'\n\
+         echo '│ More info │ https://github.com/advisories/GHSA-xxxx-yyyy-zzzz │'\n\
+         echo '2 vulnerabilities found'\necho 'Severity: 2 high'\nexit 1",
+    );
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("only in development dependencies"), "{out}");
+    assert!(!out.contains("GHSA-aaaa-bbbb-cccc"), "{out}");
+    assert!(out.contains("will BLOCK a v* tag push"), "{out}");
+}
+
 /// A branch push names the waiver instead of promising a refusal.
 #[test]
 fn a_branch_push_names_the_waiver() {

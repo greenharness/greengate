@@ -1219,11 +1219,18 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
                     Some((Report::Vulnerabilities(shipped), pout)) => {
                         // The ids the whole tree names and the production
                         // tree does not: dev-only, named beside the verdict.
+                        // Only when the production report names ids at all:
+                        // text with none (npm's summary) says nothing about
+                        // which whole-tree ids are the dev-only ones.
                         let prod_ids = advisory_ids(&pout);
-                        let dev: Vec<String> = advisory_ids(&out)
-                            .into_iter()
-                            .filter(|id| !prod_ids.contains(id))
-                            .collect();
+                        let dev: Vec<String> = if prod_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            advisory_ids(&out)
+                                .into_iter()
+                                .filter(|id| !prod_ids.contains(id))
+                                .collect()
+                        };
                         if !dev.is_empty() {
                             dev_only.push(format!("{label}: {}", dev.join(", ")));
                         }
