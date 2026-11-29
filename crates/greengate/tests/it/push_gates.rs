@@ -1121,8 +1121,8 @@ fn an_unanswered_production_audit_is_not_recorded() {
     let (fx, bin, log) = js_audit_fixture();
     std::fs::write(fx.r.path(".git/PRODFAIL"), "").expect("mark");
     let tip = crate::land::head(&fx);
-    let (code, o, e) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
-    let err = format!("{o}{e}");
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
     assert_eq!(code, 0, "a branch push only warns: {err}");
     assert_eq!(runs(&log), 2, "the whole tree, then --prod: {err}");
     assert!(
@@ -1139,8 +1139,8 @@ fn an_unanswered_production_audit_is_not_recorded() {
         "refs/tags/v1.0.0 {tip} refs/tags/v1.0.0 {}\n",
         "0".repeat(40)
     );
-    let (code, o, e) = hook_in(&fx.r, &tag, &bin, &[]);
-    let err = format!("{o}{e}");
+    let (code, stdout, stderr) = hook_in(&fx.r, &tag, &bin, &[]);
+    let err = format!("{stdout}{stderr}");
     assert_ne!(code, 0, "an unknown is not a pass: {err}");
     assert!(
         err.contains("could not audit production dependencies"),
@@ -1151,8 +1151,8 @@ fn an_unanswered_production_audit_is_not_recorded() {
     // The split answers: the dev-only finding is recorded and replayed.
     std::fs::remove_file(fx.r.path(".git/PRODFAIL")).expect("unmark");
     let before = runs(&log);
-    let (code, o, e) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
-    let err = format!("{o}{e}");
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
     assert_eq!(code, 0, "{err}");
     assert_eq!(runs(&log), before + 2, "{err}");
     assert!(err.contains("only in development dependencies"), "{err}");
@@ -1166,12 +1166,12 @@ fn an_unanswered_production_audit_is_not_recorded() {
 fn a_package_json_change_re_audits_a_branch() {
     let (fx, bin, log) = js_audit_fixture();
     let tip = crate::land::head(&fx);
-    let (code, o, e) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
-    let err = format!("{o}{e}");
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
     assert_eq!(code, 0, "{err}");
     let before = runs(&log);
-    let (code, o, e) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
-    let err = format!("{o}{e}");
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
     assert_eq!(code, 0, "{err}");
     assert_eq!(runs(&log), before, "replayed: {err}");
     assert!(err.contains("replaying the audit recorded"), "{err}");
@@ -1179,8 +1179,8 @@ fn a_package_json_change_re_audits_a_branch() {
     fx.r.stage("package.json", "{\"dependencies\": {\"x\": \"1\"}}\n");
     fx.r.commit("fix: x ships");
     let next = crate::land::head(&fx);
-    let (code, o, e) = hook_in(&fx.r, &push_line(&tip, &next), &bin, &[]);
-    let err = format!("{o}{e}");
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &next), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
     assert_eq!(code, 0, "{err}");
     assert!(runs(&log) > before, "audited again: {err}");
 }

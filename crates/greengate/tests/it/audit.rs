@@ -1253,15 +1253,15 @@ fn a_waiver_does_not_cover_an_unchecked_project() {
 /// tag would pass instead of "will BLOCK"; the dev-only line comes first.
 #[test]
 fn a_branch_push_judges_the_ids_a_release_ships() {
-    let r = bare_repo();
-    r.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
-    r.stage(
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.stage(
         ".greengate-audit-waivers",
         &format!("GHSA-3gc7-fjrx-p6mg {} braces; no patch\n", date_in(30)),
     );
-    r.commit("chore: a pnpm workspace");
+    repo.commit("chore: a pnpm workspace");
     shim(
-        &r,
+        &repo,
         "pnpm",
         "case \" $* \" in *' --prod '*)\n\
            echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
@@ -1270,7 +1270,7 @@ fn a_branch_push_judges_the_ids_a_release_ships() {
          echo '│ More info │ https://github.com/advisories/GHSA-xxxx-yyyy-zzzz │'\n\
          echo '2 vulnerabilities found'\necho 'Severity: 2 high'\nexit 1",
     );
-    let (code, out) = push_check(&r, "pre-push-audit-js", "refs/heads/feat/x");
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/heads/feat/x");
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("will BLOCK"), "{out}");
     let pass = out
@@ -1281,15 +1281,15 @@ fn a_branch_push_judges_the_ids_a_release_ships() {
         .unwrap_or_else(|| panic!("{out}"));
     assert!(dev < pass, "dev-only first, the verdict last: {out}");
 
-    let (code, out) = push_check(&r, "pre-push-audit-js", "refs/tags/v1.0.0");
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/tags/v1.0.0");
     assert_eq!(code, 0, "the tag agrees: {out}");
     assert!(out.contains("under a reviewed waiver"), "{out}");
 
     // A shipped id not waived still warns that it will block.
-    std::fs::write(r.path(".greengate-audit-waivers"), "").expect("clear");
-    r.stage(".greengate-audit-waivers", "");
-    r.commit("chore: no waivers");
-    let (code, out) = push_check(&r, "pre-push-audit-js", "refs/heads/feat/x");
+    std::fs::write(repo.path(".greengate-audit-waivers"), "").expect("clear");
+    repo.stage(".greengate-audit-waivers", "");
+    repo.commit("chore: no waivers");
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/heads/feat/x");
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("will BLOCK a v* tag push"), "{out}");
     assert!(!out.contains("this list is the whole tree"), "{out}");
