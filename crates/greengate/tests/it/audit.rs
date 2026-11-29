@@ -33,6 +33,17 @@ fn push_check_in(
     remote_ref: &str,
     scratch_dir: Option<&std::path::Path>,
 ) -> (i32, String) {
+    push_check_with(r, check, remote_ref, scratch_dir, &[])
+}
+
+/// As [`push_check_in`], with extra environment variables set last.
+fn push_check_with(
+    r: &Repo,
+    check: &str,
+    remote_ref: &str,
+    scratch_dir: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+) -> (i32, String) {
     let oid = "a".repeat(40);
     let line = format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40));
     let path = format!(
@@ -43,6 +54,9 @@ fn push_check_in(
     let mut command = crate::common::amont_cmd();
     if let Some(scratch_dir) = scratch_dir {
         command.env("TMPDIR", scratch_dir);
+    }
+    for (var, value) in envs {
+        command.env(var, value);
     }
     let mut child = command
         .arg("--hooks-dir")
@@ -1635,4 +1649,174 @@ fn a_batch_that_could_not_answer_never_reads_as_a_clean_pass() {
     assert_eq!(code, 0, "unavailable never blocks: {out}");
     assert!(out.contains("NOT fully checked"), "{out}");
     assert!(out.contains("(no output)"), "{out}");
+}
+
+/// A fake pip-audit that records every argv and every `-r` input it is
+/// given, and answers clean (decisions f142).
+fn recording_pip_audit(r: &Repo) {
+    let record = r.path(".git/recorded");
+    let _ = std::fs::remove_file(&record); // best effort: no record yet is the usual case
+    shim(
+        r,
+        "pip-audit",
+        &format!(
+            r#"echo "ARGV $*" >> {record}
+prev=
+for a in "$@"; do
+  [ "$prev" = -r ] && cat "$a" >> {record}
+  prev=$a
+done
+echo 'No known vulnerabilities found'
+exit 0"#,
+            record = record.display()
+        ),
+    );
+}
+
+/// What f142 holds back, end to end: a name uv annotated with another
+/// index, and an unannotated one while a private index is configured,
+/// reach no argv and no input pip-audit reads; the index's credential is
+/// in no output; the branch push still exits 0.
+#[test]
+fn a_name_that_cannot_be_shown_public_is_never_sent() {
+    let r = repo();
+    std::fs::write(
+        r.path("requirements.txt"),
+        "six==1.16.0 \\\n    --hash=sha256:aaaa\n    # from https://pypi.org/simple\n\
+         torch==2.14.0+cpu \\\n    --hash=sha256:bbbb\n    # from https://download.pytorch.org/whl/cpu\n\
+         internal-lib==1.0 \\\n    --hash=sha256:cccc\n",
+    )
+    .expect("write");
+    recording_pip_audit(&r);
+    let private = [("PIP_EXTRA_INDEX_URL", "https://u:tok@pkgs.example/simple")];
+    let (code, out) = push_check_with(
+        &r,
+        "pre-push-audit-python",
+        "refs/heads/feat/x",
+        None,
+        &private,
+    );
+    assert_eq!(code, 0, "a gap never blocks a branch push: {out}");
+    let sent = recorded(&r);
+    assert!(sent.contains("six==1.16.0"), "{sent}");
+    assert!(!sent.contains("torch"), "{sent}");
+    assert!(!sent.contains("internal-lib"), "{sent}");
+    assert!(!sent.contains("pkgs.example"), "{sent}");
+    assert!(
+        out.contains("1 private/non-PyPI package skipped (torch)"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "1 package not sent (internal-lib): no index shown for them, and \
+             pkgs.example (PIP_EXTRA_INDEX_URL) is not PyPI — NOT fully checked"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "Next: `uv pip compile --generate-hashes --emit-index-annotation` \
+             (so each pin names its index)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("NOT checked"), "{out}");
+    assert!(!out.contains("tok"), "{out}");
+
+    // Without the private index only torch, annotated elsewhere, is held.
+    recording_pip_audit(&r);
+    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    let sent = recorded(&r);
+    assert!(sent.contains("internal-lib==1.0"), "{sent}");
+    assert!(!sent.contains("torch"), "{sent}");
+    assert!(
+        out.contains("audit-python: audited requirements.txt (2 package versions, 1 skipped)"),
+        "{out}"
+    );
+    assert!(out.contains("no known vulnerabilities"), "{out}");
+
+    // Every name held: nothing to send, the audit did NOT run.
+    std::fs::write(
+        r.path("requirements.txt"),
+        "torch==2.14.0+cpu \\\n    --hash=sha256:bbbb\n    # from https://download.pytorch.org/whl/cpu\n",
+    )
+    .expect("write");
+    recording_pip_audit(&r);
+    let (_, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert!(recorded(&r).is_empty(), "{out}");
+    assert!(
+        out.contains("no PyPI package to audit — the audit did NOT run"),
+        "{out}"
+    );
+}
+
+/// An unhashed file resolves, and a resolve sends every dependency's name:
+/// with a non-PyPI source in sight (an index, a direct reference), nothing
+/// is sent and the directory is named NOT checked.
+#[test]
+fn an_unhashed_file_beside_a_private_index_is_not_sent() {
+    let r = repo();
+    std::fs::write(r.path("requirements.txt"), "six==1.16.0\n").expect("write");
+    recording_pip_audit(&r);
+    let private = [("PIP_INDEX_URL", "https://u:tok@pkgs.example/simple")];
+    let (code, out) = push_check_with(
+        &r,
+        "pre-push-audit-python",
+        "refs/heads/feat/x",
+        None,
+        &private,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(recorded(&r).is_empty(), "pip-audit must not run: {out}");
+    assert!(
+        out.contains(
+            "not sent: pkgs.example (PIP_INDEX_URL) is not PyPI, and a resolve \
+             sends every dependency — did NOT run"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("tok"), "{out}");
+
+    // A pip config file that names one (PIP_CONFIG_FILE adds to the rest).
+    let conf = r.path(".git/pip.conf");
+    std::fs::write(
+        &conf,
+        "[global]\nextra-index-url = https://conf.example/simple\n",
+    )
+    .expect("write");
+    let home = r.path(".git/home");
+    std::fs::create_dir_all(&home).expect("mkdir");
+    let named = [
+        ("PIP_CONFIG_FILE", conf.to_str().expect("utf-8")),
+        ("HOME", home.to_str().expect("utf-8")),
+        ("XDG_CONFIG_DIRS", home.to_str().expect("utf-8")),
+    ];
+    let (_, out) = push_check_with(
+        &r,
+        "pre-push-audit-python",
+        "refs/heads/feat/x",
+        None,
+        &named,
+    );
+    assert!(recorded(&r).is_empty(), "{out}");
+    assert!(out.contains("conf.example ("), "{out}");
+
+    // A direct reference needs no index to be private.
+    std::fs::write(r.path("requirements.txt"), "-e .\nsix==1.16.0\n").expect("write");
+    let (_, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert!(recorded(&r).is_empty(), "{out}");
+    assert!(
+        out.contains("a direct reference (requirements.txt line 1)"),
+        "{out}"
+    );
+
+    // No source at all: today's resolve, argv unchanged.
+    std::fs::write(r.path("requirements.txt"), "six==1.16.0\n").expect("write");
+    let (_, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert!(
+        recorded(&r).starts_with("ARGV -r requirements.txt\n"),
+        "{}\n{out}",
+        recorded(&r)
+    );
 }
