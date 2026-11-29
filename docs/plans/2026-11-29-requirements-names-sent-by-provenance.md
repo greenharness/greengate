@@ -285,6 +285,10 @@ Observed (before the push, on 17006b9b):
   `hooks::common::tests::no_hook_spawns_a_bare_program_name`, picked by a
   second filter), `cargo test -p greengate --test it -- audit::` → 48
   passed, clippy `-D warnings` clean.
+- PR #578 CI on aec41dfb: every job green but `windows`, which failed
+  `the_environment_and_config_files_are_sources` alone (866 passed, 1
+  failed): its config-path labels are Unix paths. Fixed in 1da60c86 (test
+  `#[cfg(unix)]`); the unit test passes here.
 
 ## Implementation review
 
@@ -292,6 +296,7 @@ Observed (before the push, on 17006b9b):
 - backend (sonnet): round 1 approve-with-changes (glued options, unreadable file, config parent, Next line, depth test) fixed; Delta 2 low untested branches deliberate: covered by the pilot and the unit cases around them. 65k+38k.
 - lang:rust (sonnet): round 1 approve-with-changes (6) fixed; Delta 2 low deliberate: an unsearchable config parent reads Absent because pip, run as the same user, cannot read it either; `to_string` is not a lint this repo enables. 51k+38k.
 - Rebase Delta (tree d5e99f3410b2): implementation-review, backend, lang:rust, unix all approve; the interdiff moves offsets and CHANGELOG context only.
+- CI fix Delta (tree 3fd626d2186f): Windows CI failed the config-path test (Unix labels); it is `#[cfg(unix)]` and the doc names Windows' unread `pip.ini`. All four approve; implementation-review's low (split the test so its path-free half runs on Windows) deliberate: the fleet pushes from Unix.
 - unix (sonnet): round 1 approve-with-changes (glued options, prefixes) fixed; Delta approve (same config-parent low, deliberate as above; a FIFO requirements.txt predates this change, filed). 44k+38k.
 
 <!-- panel: repos=amont,decisions reviewers=backend,lang:rust,tui,unix,codex body-sha=c20aacb584a2 -->
