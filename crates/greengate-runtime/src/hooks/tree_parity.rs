@@ -72,8 +72,24 @@ struct Step {
 enum Inherited {
     /// `defaults:` holding exactly `run:` → `shell: bash`.
     ShellBash,
-    /// Any `env:`, or any other `defaults:`.
-    Other,
+    /// Any `env:`, or any other `defaults:`, by its key.
+    Other(InheritKey),
+}
+
+/// The key a job or a workflow hands down through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InheritKey {
+    Env,
+    Defaults,
+}
+
+impl InheritKey {
+    fn as_str(self) -> &'static str {
+        match self {
+            InheritKey::Env => "env",
+            InheritKey::Defaults => "defaults",
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -115,7 +131,7 @@ fn mentions_tree(line: &str) -> bool {
 fn classify(lines: &[&str], idx: usize) -> Inherited {
     let key_line = lines[idx];
     if key_of(key_line.trim()).map(|(k, _)| k) != Some("defaults") {
-        return Inherited::Other;
+        return Inherited::Other(InheritKey::Env);
     }
     let level = indent_of(key_line);
     let body: Vec<&str> = lines[idx + 1..]
@@ -128,7 +144,7 @@ fn classify(lines: &[&str], idx: usize) -> Inherited {
     let bash = ["shell: bash", "shell: 'bash'", "shell: \"bash\""];
     match body.as_slice() {
         ["run:", shell] if bash.contains(shell) => Inherited::ShellBash,
-        _ => Inherited::Other,
+        _ => Inherited::Other(InheritKey::Defaults),
     }
 }
 
@@ -355,7 +371,10 @@ pub fn check_texts(
                 seen.push(&gate.name);
                 let inherited: Vec<(usize, Inherited)> =
                     wf.inherits.iter().chain(&job.inherits).copied().collect();
-                if let Some((l, _)) = inherited.iter().find(|(_, k)| *k == Inherited::Other) {
+                if let Some((l, _)) = inherited
+                    .iter()
+                    .find(|(_, k)| matches!(k, Inherited::Other(_)))
+                {
                     problems.push(Problem {
                         file: file.clone(),
                         line: *l,
@@ -562,14 +581,12 @@ pub fn builtin_drift_texts(workflows: &[(String, String)]) -> Vec<Problem> {
                 };
                 let inherited: Vec<(usize, Inherited)> =
                     wf.inherits.iter().chain(&job.inherits).copied().collect();
-                if let Some((l, _)) = inherited.iter().find(|(_, k)| *k == Inherited::Other) {
+                if let Some((l, key)) = inherited.iter().find_map(|(l, k)| match k {
+                    Inherited::Other(key) => Some((l, key.as_str())),
+                    Inherited::ShellBash => None,
+                }) {
                     // Who skips is the step's own `if:`, not greengate; what
                     // it inherits, and from where, is the line to fix (f140).
-                    let key = text
-                        .lines()
-                        .nth(l - 1)
-                        .and_then(|line| key_of(line.trim()))
-                        .map_or("env", |(k, _)| k);
                     let if_line = step
                         .keys
                         .iter()
@@ -724,30 +741,35 @@ mod tests {
         let text = format!(
             "name: ci\non:\n  push:\nenv:\n  REGISTRY: ghcr.io\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - name: unit\n        {gate}\n        run: go test ./...\n      - name: again\n        {gate}\n        run: go test ./...\n"
         );
-        let p = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
+        let problems = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
         assert_eq!(
-            p.iter().map(|p| p.line).collect::<Vec<_>>(),
+            problems
+                .iter()
+                .map(|problem| problem.line)
+                .collect::<Vec<_>>(),
             [13, 16],
-            "{p:?}"
+            "{problems:?}"
         );
-        for one in &p {
+        for one in &problems {
             assert!(
                 one.what.contains(
                     "`pre-push-go-test` is skipped by this step's `if:`, but the step inherits `env:` from line 4 (move it onto the other steps that need it, or drop the `if:`)"
                 ),
-                "{p:?}"
+                "{problems:?}"
             );
         }
 
         let text = format!(
             "name: ci\non:\n  push:\njobs:\n  web:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: web\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - {gate}\n        run: go test ./...\n"
         );
-        let p = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert_eq!(p[0].line, 13, "{p:?}");
+        let problems = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].line, 13, "{problems:?}");
         assert!(
-            p[0].what.contains("inherits `defaults:` from line 7"),
-            "{p:?}"
+            problems[0]
+                .what
+                .contains("inherits `defaults:` from line 7"),
+            "{problems:?}"
         );
     }
 

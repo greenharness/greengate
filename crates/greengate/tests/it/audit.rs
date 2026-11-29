@@ -756,12 +756,10 @@ fn audit_go_audits_a_tools_module_through_the_tool_pattern() {
     r.stage("tools/go.sum", "# fixture\n");
     r.commit("chore: a module and its tools module");
     let log = r.path(".git/govulncheck.log");
-    let body = |root_finds: bool| {
-        let root = if root_finds {
-            "echo 'Vulnerability #1: GO-2025-0002'; echo 'Your code is affected by 1 vulnerability'; exit 3"
-        } else {
-            "echo 'No vulnerabilities found.'; exit 0"
-        };
+    const ROOT_CLEAN: &str = "echo 'No vulnerabilities found.'; exit 0";
+    const ROOT_AFFECTED: &str =
+        "echo 'Vulnerability #1: GO-2025-0002'; echo 'Your code is affected by 1 vulnerability'; exit 3";
+    let body = |root: &str| {
         format!(
             r#"echo "${{PWD##*/}} $*" >> '{log}'
 case "$PWD:$*" in
@@ -773,12 +771,12 @@ esac"#,
             log = log.display()
         )
     };
-    shim(&r, "govulncheck", &body(false));
+    shim(&r, "govulncheck", &body(ROOT_CLEAN));
     let (code, out) = push_check(&r, "pre-push-audit-go", "refs/tags/v1.0.0");
     assert_eq!(code, 0, "a tool's finding must not stop a release: {out}");
     assert!(!out.contains("could not complete"), "{out}");
     assert!(
-        out.contains("dev-only") && out.contains("tools (govulncheck tool): GO-2025-0001"),
+        out.contains("does not ship — not blocking: tools (govulncheck tool): GO-2025-0001"),
         "{out}"
     );
     let ran = std::fs::read_to_string(&log).unwrap();
@@ -789,7 +787,16 @@ esac"#,
         "{ran}"
     );
 
-    shim(&r, "govulncheck", &body(true));
+    // A branch push: the same warning, and nothing more.
+    let (code, out) = push_check(&r, "pre-push-audit-go", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("tools (govulncheck tool): GO-2025-0001"),
+        "{out}"
+    );
+    assert!(!out.contains("could not complete"), "{out}");
+
+    shim(&r, "govulncheck", &body(ROOT_AFFECTED));
     let (code, out) = push_check(&r, "pre-push-audit-go", "refs/tags/v1.0.0");
     assert_ne!(
         code, 0,

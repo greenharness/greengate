@@ -13,9 +13,10 @@ f140). A `tools/go.mod` holding only a `tool` directive has no package, so
 `govulncheck ./...` there answered "no packages matched" and the gate ended
 "could not complete" in the four operators and cluster-vision. Such a module
 (no package, a `tool` line; never `toolchain`) is now audited with
-`govulncheck tool`, and because tools do not ship, its findings are dev-only:
-one `audit-go: dev-only … tools (govulncheck tool): GO-…` warning, never a
-refusal, on a branch or a `v*` tag. A module with both packages and tools is
+`govulncheck tool`, and because tools do not ship, its findings only warn:
+one `audit-go: in a tools module, whose tools the release does not ship — not
+blocking: tools (govulncheck tool): GO-…` line, never a refusal, on a branch
+or a `v*` tag. A module with both packages and tools is
 still audited with `./...` alone. The #288 drift warning for a step that
 inherits `env:` or `defaults:` now says who skips it (the step's `if:`, not
 greengate), names the key and its line, and is reported at each gated step's

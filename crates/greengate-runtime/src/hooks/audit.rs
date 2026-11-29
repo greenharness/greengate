@@ -1268,26 +1268,31 @@ fn go_run(ctx: &crate::registry::Ctx) -> Ran {
         );
         return Ran::Unavailable;
     }
-    let tools_only = |dir: &std::path::Path| {
-        !super::go_tools::has_go_package(dir) && super::go_tools::declares_tool(dir)
-    };
+    // Which directories are tools modules, worked out once, in `argv_in`,
+    // and read back in `refine`.
+    let tool_dirs = std::cell::RefCell::new(std::collections::HashSet::new());
     let argv_in = |dir: &std::path::Path| {
-        let pattern = if tools_only(dir) { "tool" } else { "./..." };
+        let tools_only =
+            !super::go_tools::has_go_package(dir) && super::go_tools::declares_tool(dir);
+        if tools_only {
+            tool_dirs.borrow_mut().insert(dir.to_path_buf());
+        }
+        let pattern = if tools_only { "tool" } else { "./..." };
         Some(vec![common::program("govulncheck"), pattern.into()])
     };
-    // Tools do not ship: their findings are dev-only, warned, never blocking
-    // (ADR-0055).
+    // Tools do not ship: their findings warn and never block, on a branch or
+    // a `v*` tag (ADR-0055, dev-only findings warn).
     let root = std::path::PathBuf::from(common::repo_root());
-    let mut dev_only = Vec::new();
+    let mut in_tools = Vec::new();
     let refine = |dir: &std::path::Path, report: Report, _: &str| match report {
-        Report::Vulnerabilities(ids) if tools_only(dir) => {
+        Report::Vulnerabilities(ids) if tool_dirs.borrow().contains(dir) => {
             let label = dir
                 .strip_prefix(&root)
                 .ok()
                 .map(|d| d.display().to_string())
                 .filter(|d| !d.is_empty())
                 .unwrap_or_else(|| ".".into());
-            dev_only.push(format!("{label} (govulncheck tool): {}", ids.join(", ")));
+            in_tools.push(format!("{label} (govulncheck tool): {}", ids.join(", ")));
             Report::Clean
         }
         other => other,
@@ -1300,7 +1305,12 @@ fn go_run(ctx: &crate::registry::Ctx) -> Ran {
         read_govulncheck,
         refine,
     );
-    warn_dev_only("audit-go", &dev_only);
+    if !in_tools.is_empty() {
+        common::warn(&format!(
+            "audit-go: in a tools module, whose tools the release does not ship — not blocking: {}",
+            in_tools.join("; ")
+        ));
+    }
     Ran::Concluded(Concluded {
         tool: "audit-go".to_string(),
         report: merged.report,
