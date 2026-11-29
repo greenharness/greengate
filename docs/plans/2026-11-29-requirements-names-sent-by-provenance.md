@@ -279,12 +279,19 @@ Observed (before the push, on 17006b9b):
   (PIP_EXTRA_INDEX_URL) is not PyPI … did NOT run`), laya-decisions still
   audited (every pin annotated), `tok` in neither stream, exit 0. No
   advisory was reported in either run (the f109 findings are fixed there).
+- After the rebase onto 938aa9a9 (f189; only CHANGELOG.md conflicted, both
+  Unreleased entries kept): `cargo test -p greengate-runtime --lib --
+  audit::` → 42 passed (the 43 above also counted
+  `hooks::common::tests::no_hook_spawns_a_bare_program_name`, picked by a
+  second filter), `cargo test -p greengate --test it -- audit::` → 48
+  passed, clippy `-D warnings` clean.
 
 ## Implementation review
 
 - implementation-review (opus): round 1 approve-with-changes (4 rule violations, plan records, tests) all fixed; Delta approve-with-changes, 2 low: plan line fixed; `unread include` wording for requirements.txt deliberate: one hostless phrase per unknown. 113k+75k, 150+158 s.
 - backend (sonnet): round 1 approve-with-changes (glued options, unreadable file, config parent, Next line, depth test) fixed; Delta 2 low untested branches deliberate: covered by the pilot and the unit cases around them. 65k+38k.
 - lang:rust (sonnet): round 1 approve-with-changes (6) fixed; Delta 2 low deliberate: an unsearchable config parent reads Absent because pip, run as the same user, cannot read it either; `to_string` is not a lint this repo enables. 51k+38k.
+- Rebase Delta (tree d5e99f3410b2): implementation-review, backend, lang:rust, unix all approve; the interdiff moves offsets and CHANGELOG context only.
 - unix (sonnet): round 1 approve-with-changes (glued options, prefixes) fixed; Delta approve (same config-parent low, deliberate as above; a FIFO requirements.txt predates this change, filed). 44k+38k.
 
 <!-- panel: repos=amont,decisions reviewers=backend,lang:rust,tui,unix,codex body-sha=c20aacb584a2 -->
