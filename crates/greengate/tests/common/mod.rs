@@ -154,6 +154,19 @@ impl Repo {
         // or every captured output would be painted. A test about colour sets
         // it itself.
         cmd.env_remove("FORCE_COLOR");
+        // audit-python holds back requirements names when pip could take
+        // them from a non-PyPI index (decisions f142): the developer's pip
+        // config and PIP_* variables must not decide what a fixture sends.
+        // A test about them sets its own.
+        cmd.env("PIP_CONFIG_FILE", "/dev/null");
+        for var in [
+            "PIP_INDEX_URL",
+            "PIP_EXTRA_INDEX_URL",
+            "PIP_FIND_LINKS",
+            "PIP_NO_INDEX",
+        ] {
+            cmd.env_remove(var);
+        }
     }
 
     /// Run a SUBCOMMAND — `amont list`, `amont setup` — from this repo.

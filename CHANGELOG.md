@@ -20,6 +20,21 @@ a branch or a tag, so the next push asks again. The audit-js record keys gain
 audits once more. `audit-rust` and `audit-python` still judge the whole tree
 on a branch, and now say so on a second line.
 
+audit-python sends pip-audit a `requirements.txt` name only when it can show
+the name is public (ADR-0055; decisions follow-up f142). It reads the file's
+index lines and includes, the `PIP_*` index variables and pip's config files.
+A hashed pin that uv annotated with another index (`# from <url>`, from
+`--emit-index-annotation`) is held back and named as skipped: homelab's
+laya-decisions no longer sends `torch`. When a non-PyPI index is set, an
+unannotated hashed pin is held back and the directory reads NOT fully checked.
+An unhashed file is not sent at all and reads NOT checked, because a resolve
+sends every dependency's name. A direct reference (`-e .`, `lib @ git+…`, a
+path) holds its file the same way, even with no index set, so such a directory
+now reports "did NOT run" until it is compiled with hashes. With no non-PyPI
+source and no foreign annotation, the run is unchanged. Sources are named by
+label and host only, never by URL. A gap warns and never blocks a push. A
+hashed file with an index option line now skips the resolve as well.
+
 ## v6.1.2
 
 The first published release carrying v6.1.1's change: a pass under a `warn`
