@@ -1811,6 +1811,15 @@ fn an_unhashed_file_beside_a_private_index_is_not_sent() {
         "{out}"
     );
 
+    // A file this route cannot read (not UTF-8) shows nothing public.
+    std::fs::write(r.path("requirements.txt"), b"six==1.16.0\n\xff\xfe\n").expect("write");
+    let (_, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert!(recorded(&r).is_empty(), "{out}");
+    assert!(
+        out.contains("an unread include (requirements.txt)"),
+        "{out}"
+    );
+
     // No source at all: today's resolve, argv unchanged.
     std::fs::write(r.path("requirements.txt"), "six==1.16.0\n").expect("write");
     let (_, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");

@@ -1376,7 +1376,11 @@ fn python_run(ctx: &crate::registry::Ctx) -> Ran {
         };
         // The environment and pip's config files, read once for every
         // directory (decisions f142).
-        let host = host_sources(&|var| std::env::var(var).ok(), &read_config);
+        // A value that is not UTF-8 is read lossily, never as "unset".
+        let host = host_sources(
+            &|var| std::env::var_os(var).map(|value| value.to_string_lossy().into_owned()),
+            &read_config,
+        );
         let answer_in =
             |dir: &std::path::Path| requirements_answer(settings, dir, &rel_of(dir), &host);
         let merged = audit_each_dir_answered(
@@ -1446,6 +1450,18 @@ fn python_run(ctx: &crate::registry::Ctx) -> Ran {
     })
 }
 
+/// What one directory's requirements route sent pip-audit, beside its answer.
+struct SentAnswer {
+    answer: DirAnswer,
+    /// Distinct names sent when the input is a closed set (hashed); None
+    /// for a resolve, whose names are not known here.
+    sent_names: Option<usize>,
+    /// Names held back as another index's: said with pip-audit's skips.
+    private: std::collections::BTreeSet<String>,
+    /// Names held back unproven: the directory is not fully checked.
+    unproven: bool,
+}
+
 /// One directory's requirements.txt audited, sending pip-audit only the
 /// names the route can show public (decisions f142, ADR-0055): with no
 /// non-PyPI source and no pin from another index, the run is today's.
@@ -1463,27 +1479,38 @@ fn requirements_answer(
         full: String::new(),
         gap: Some(why.to_string()),
     };
-    let text = std::fs::read_to_string(dir.join("requirements.txt")).ok();
-    let mut sources = text
-        .as_deref()
-        .map(|text| file_sources(text, "requirements.txt", dir, &read_include))
-        .unwrap_or_default();
+    let path = dir.join("requirements.txt");
+    let text = std::fs::read_to_string(&path).ok();
+    let mut sources = match text.as_deref() {
+        Some(text) => file_sources(text, "requirements.txt", dir, &read_include),
+        // There but unreadable here (not UTF-8, say): pip may still read
+        // it, and nothing in it can be shown public.
+        None if path.exists() => vec![IndexSource::unread_include("requirements.txt")],
+        None => Vec::new(),
+    };
     sources.extend(host.iter().cloned());
-    let whole_file = |no_deps: bool| {
+    let argv_of = |closed: &[&str]| -> Vec<String> {
         let mut argv = vec![
             common::program("pip-audit"),
             "-r".into(),
             "requirements.txt".into(),
         ];
-        // A fully hashed file is a closed set: nothing to resolve, and
-        // resolving it on this host can fail on a pin with no wheel here
-        // (torch 2.14.0+cpu on Intel macOS, decisions f108).
-        if no_deps {
-            argv.extend(["--no-deps".into(), "--disable-pip".into()]);
-        }
-        answer_of(settings, &argv, dir, read_pip_audit)
+        argv.extend(closed.iter().map(|flag| flag.to_string()));
+        argv
     };
-    let (answer, sent_names, private, unproven) = match text.as_deref().and_then(hashed_pins_in) {
+    let resolve_file = || answer_of(settings, &argv_of(&[]), dir, read_pip_audit);
+    // A fully hashed file is a closed set: nothing to resolve, and
+    // resolving it on this host can fail on a pin with no wheel here
+    // (torch 2.14.0+cpu on Intel macOS, decisions f108).
+    let audit_closed_file = || {
+        answer_of(
+            settings,
+            &argv_of(&["--no-deps", "--disable-pip"]),
+            dir,
+            read_pip_audit,
+        )
+    };
+    let sent = match text.as_deref().and_then(hashed_pins_in) {
         // A resolve sends every dependency's name, which no line here shows.
         None if !sources.is_empty() => {
             say(&format!(
@@ -1492,49 +1519,67 @@ fn requirements_answer(
             ));
             return held_back("names not shown public");
         }
-        None => (whole_file(false), None, Vec::new(), false),
-        Some(pins) if sources.is_empty() && provenance(&pins, false).private.is_empty() => {
-            let names = pins.names();
-            let answer = if pins.marked {
-                audit_hashed_pins(settings, dir, rel, pins.pairs, 0)
-            } else {
-                whole_file(true)
-            };
-            (answer, Some(names), Vec::new(), false)
-        }
+        None => SentAnswer {
+            answer: resolve_file(),
+            sent_names: None,
+            private: std::collections::BTreeSet::new(),
+            unproven: false,
+        },
         Some(pins) => {
-            let held = provenance(&pins, !sources.is_empty());
-            if !held.unproven.is_empty() {
-                say(&format!(
-                    "{} not sent {}: no index shown for them, and {} is not PyPI — NOT fully checked\n  {ANNOTATE_NEXT}",
-                    plural(held.unproven.len(), "package"),
-                    names_phrase(&held.unproven),
-                    sources_phrase(&sources)
-                ));
-            }
-            if held.sent.is_empty() {
-                if !held.private.is_empty() {
-                    let names: Vec<String> = held.private.iter().map(|n| printable(n)).collect();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    common::warn(&skipped_line(&prefix, &names));
+            let held = provenance(&pins, &sources);
+            if sources.is_empty() && held.private.is_empty() {
+                let names = pins.names();
+                let answer = if pins.marked {
+                    audit_hashed_pins(settings, dir, rel, pins.pairs, 0)
+                } else {
+                    audit_closed_file()
+                };
+                SentAnswer {
+                    answer,
+                    sent_names: Some(names),
+                    private: held.private,
+                    unproven: false,
                 }
-                say("no PyPI package to audit — the audit did NOT run\n  \
-                     Next: none if every package is private; else check its `# from` lines");
-                return held_back("no PyPI package to audit");
+            } else {
+                if !held.unproven.is_empty() {
+                    say(&format!(
+                        "{} not sent {}: no index shown for them, and {} is not PyPI — NOT fully checked\n  {ANNOTATE_NEXT}",
+                        plural(held.unproven.len(), "package"),
+                        names_phrase(&held.unproven),
+                        sources_phrase(&sources)
+                    ));
+                }
+                if held.sent.is_empty() {
+                    if !held.private.is_empty() {
+                        let names: Vec<String> =
+                            held.private.iter().map(|n| printable(n)).collect();
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        common::warn(&skipped_line(&prefix, &names));
+                    }
+                    if held.unproven.is_empty() {
+                        say(
+                            "no PyPI package to audit — the audit did NOT run\n  \
+                             Next: none if every package is private; else check its `# from` lines",
+                        );
+                    } else {
+                        say("no PyPI package to audit — the audit did NOT run");
+                    }
+                    return held_back("no PyPI package to audit");
+                }
+                let sent: std::collections::BTreeSet<&str> =
+                    held.sent.iter().map(|(name, _)| name.as_str()).collect();
+                let sent_names = sent.len();
+                let held_count = held.private.len() + held.unproven.len();
+                // The kept pins only, written to a private directory: the
+                // file itself, its index lines and held names, never reach
+                // pip-audit.
+                SentAnswer {
+                    answer: audit_hashed_pins(settings, dir, rel, held.sent, held_count),
+                    sent_names: Some(sent_names),
+                    private: held.private,
+                    unproven: !held.unproven.is_empty(),
+                }
             }
-            let sent: std::collections::BTreeSet<&str> =
-                held.sent.iter().map(|(name, _)| name.as_str()).collect();
-            let sent_names = sent.len();
-            let held_count = held.private.len() + held.unproven.len();
-            // The kept pins only, written to a private directory: the file
-            // itself, index lines and held names, is never given to pip-audit.
-            let answer = audit_hashed_pins(settings, dir, rel, held.sent, held_count);
-            (
-                answer,
-                Some(sent_names),
-                held.private,
-                !held.unproven.is_empty(),
-            )
         }
     };
     let DirAnswer::Read {
@@ -1542,14 +1587,14 @@ fn requirements_answer(
         out,
         full,
         gap,
-    } = answer
+    } = sent.answer
     else {
-        return answer;
+        return sent.answer;
     };
     let skipped = pip_skipped_names(&out);
     // Every pin sent was skipped: nothing was audited, which is not clean.
-    let all_skipped = !skipped.is_empty() && sent_names.is_some_and(|n| skipped.len() >= n);
-    let mut named: Vec<String> = private.iter().map(|n| printable(n)).collect();
+    let all_skipped = !skipped.is_empty() && sent.sent_names.is_some_and(|n| skipped.len() >= n);
+    let mut named: Vec<String> = sent.private.iter().map(|n| printable(n)).collect();
     named.extend(skipped);
     named.sort();
     named.dedup();
@@ -1557,16 +1602,19 @@ fn requirements_answer(
         let names: Vec<&str> = named.iter().map(String::as_str).collect();
         common::warn(&skipped_line(&prefix, &names));
     }
-    let gap = if unproven {
+    let gap = if sent.unproven {
         gap.or_else(|| Some("names not shown public".to_string()))
     } else {
         gap
     };
     let report = match report {
         Report::Vulnerabilities(found) => Report::Vulnerabilities(found),
-        _ if all_skipped => Report::CouldNotCheck,
-        Report::Clean | Report::Advisories(_) if gap.is_some() => Report::CouldNotCheck,
-        report => report,
+        Report::CouldNotCheck => Report::CouldNotCheck,
+        Report::Clean | Report::Advisories(_) if all_skipped || gap.is_some() => {
+            Report::CouldNotCheck
+        }
+        Report::Clean => Report::Clean,
+        Report::Advisories(found) => Report::Advisories(found),
     };
     DirAnswer::Read {
         report,
@@ -2100,11 +2148,11 @@ impl HashedPins {
 fn logical_lines(text: &str) -> Vec<(usize, String)> {
     let mut logical = Vec::new();
     let mut current = String::new();
-    let mut first = 1;
+    // A logical line is open from its first physical line to the one that
+    // does not end in `\`, even when the first is a lone `\`.
+    let mut open: Option<usize> = None;
     for (index, line) in text.lines().enumerate() {
-        if current.is_empty() {
-            first = index + 1;
-        }
+        let first = *open.get_or_insert(index + 1);
         match line.strip_suffix('\\') {
             Some(head) => {
                 current.push_str(head);
@@ -2113,10 +2161,11 @@ fn logical_lines(text: &str) -> Vec<(usize, String)> {
             None => {
                 current.push_str(line);
                 logical.push((first, std::mem::take(&mut current)));
+                open = None;
             }
         }
     }
-    if !current.is_empty() {
+    if let Some(first) = open {
         logical.push((first, current));
     }
     logical
@@ -2212,14 +2261,58 @@ enum OptionLine<'a> {
     Other,
 }
 
-/// `--opt value` or `--opt=value`; a missing value reads as empty, which
-/// no later test takes for PyPI.
+/// The long options pip's requirements-file parser knows, for optparse's
+/// unique-prefix matching (`--extra-index` is `--extra-index-url`).
+const PIP_FILE_OPTIONS: &[&str] = &[
+    "--index-url",
+    "--extra-index-url",
+    "--no-index",
+    "--find-links",
+    "--requirement",
+    "--constraint",
+    "--editable",
+    "--trusted-host",
+    "--pre",
+    "--prefer-binary",
+    "--require-hashes",
+    "--only-binary",
+    "--no-binary",
+    "--use-feature",
+    "--hash",
+    "--config-settings",
+    "--global-option",
+];
+
+/// A long option's full name, matched exactly or by unique prefix as
+/// optparse does; the name itself when it matches none or several.
+fn long_option(name: &str) -> &str {
+    if PIP_FILE_OPTIONS.contains(&name) {
+        return name;
+    }
+    let mut matches = PIP_FILE_OPTIONS
+        .iter()
+        .filter(|full| full.starts_with(name));
+    match (matches.next(), matches.next()) {
+        (Some(full), None) => full,
+        _ => name,
+    }
+}
+
+/// `--opt value`, `--opt=value`, or a short option with its value glued
+/// on (`-ihttps://…`, `-rbase.txt`, `-e.`), as optparse reads them. A
+/// missing value reads as empty, which no later test takes for PyPI.
 fn option_line(line: &str) -> OptionLine<'_> {
     let mut words = line.split_whitespace();
     let first = words.next().unwrap_or_default();
-    let (name, glued) = match first.split_once('=') {
-        Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-        _ => (first, None),
+    let (name, glued) = if first.starts_with("--") {
+        match first.split_once('=') {
+            Some((name, value)) => (long_option(name), Some(value)),
+            None => (long_option(first), None),
+        }
+    } else if first.len() > 2 && first.is_char_boundary(2) {
+        (&first[..2], Some(&first[2..]))
+    } else {
+        (first, None)
     };
     let value = glued.or_else(|| words.next()).unwrap_or_default();
     match name {
@@ -2315,16 +2408,15 @@ fn host_of(url: &str) -> String {
 /// `text` with every control character escaped, so a name or a path read
 /// from a file cannot forge an output line or drive the terminal.
 fn printable(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            let escaped: Vec<char> = if c.is_control() {
-                c.escape_default().collect()
-            } else {
-                vec![c]
-            };
-            escaped
-        })
-        .collect()
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
 }
 
 /// How deep `-r`/`-c` includes are followed; a deeper one is unproven.
@@ -2353,67 +2445,56 @@ fn file_sources(
 ) -> Vec<IndexSource> {
     let mut sources = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    file_sources_into(text, label, dir, read, 0, &mut seen, &mut sources);
-    sources
-}
-
-fn file_sources_into(
-    text: &str,
-    label: &str,
-    dir: &std::path::Path,
-    read: &dyn Fn(&std::path::Path) -> Option<String>,
-    depth: usize,
-    seen: &mut std::collections::BTreeSet<std::path::PathBuf>,
-    sources: &mut Vec<IndexSource>,
-) {
-    for (number, raw) in logical_lines(text) {
-        let line = uncommented(&raw);
-        if line.is_empty() {
-            continue;
-        }
-        let at = format!("{label} line {number}");
-        if !line.starts_with('-') {
-            if is_direct_reference(line) {
-                sources.push(IndexSource::direct_reference(&at));
+    // (text, label, its directory, depth): the file, then each include.
+    let mut pending = vec![(text.to_string(), label.to_string(), dir.to_path_buf(), 0)];
+    while let Some((text, label, dir, depth)) = pending.pop() {
+        for (number, raw) in logical_lines(&text) {
+            let line = uncommented(&raw);
+            if line.is_empty() {
+                continue;
             }
-            continue;
-        }
-        match option_line(line) {
-            OptionLine::Index(url) => sources.extend(IndexSource::index(&at, url)),
-            OptionLine::FindLinks(location) => {
-                sources.push(IndexSource::find_links(&at, location));
+            let at = format!("{label} line {number}");
+            if !line.starts_with('-') {
+                if is_direct_reference(line) {
+                    sources.push(IndexSource::direct_reference(&at));
+                }
+                continue;
             }
-            OptionLine::NoIndex => sources.push(IndexSource::no_index(&at)),
-            OptionLine::Include(target) => {
-                if target.is_empty() || target.contains("://") || depth + 1 > INCLUDE_DEPTH {
-                    sources.push(IndexSource::unread_include(&at));
-                    continue;
+            match option_line(line) {
+                OptionLine::Index(url) => sources.extend(IndexSource::index(&at, url)),
+                OptionLine::FindLinks(location) => {
+                    sources.push(IndexSource::find_links(&at, location));
                 }
-                let path = dir.join(target);
-                let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                if !seen.insert(key) {
-                    continue;
-                }
-                match read(&path) {
-                    Some(included) => {
-                        let parent = path.parent().unwrap_or(dir).to_path_buf();
-                        file_sources_into(
-                            &included,
-                            target,
-                            &parent,
-                            read,
-                            depth + 1,
-                            seen,
-                            sources,
-                        );
+                OptionLine::NoIndex => sources.push(IndexSource::no_index(&at)),
+                OptionLine::Include(target) => {
+                    if target.is_empty() || target.contains("://") || depth + 1 > INCLUDE_DEPTH {
+                        sources.push(IndexSource::unread_include(&at));
+                        continue;
                     }
-                    None => sources.push(IndexSource::unread_include(&at)),
+                    let path = dir.join(target);
+                    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    if !seen.insert(key) {
+                        continue;
+                    }
+                    match read(&path) {
+                        Some(included) => {
+                            let parent = path.parent().unwrap_or(&dir).to_path_buf();
+                            pending.push((included, target.to_string(), parent, depth + 1));
+                        }
+                        None => sources.push(IndexSource::unread_include(&at)),
+                    }
                 }
+                OptionLine::Editable => sources.push(IndexSource::direct_reference(&at)),
+                // An option this reader does not know that names a URL may
+                // set an index some way it cannot see: fail closed.
+                OptionLine::Other if line.contains("://") => {
+                    sources.push(IndexSource::new(&at, "an unparsed option"));
+                }
+                OptionLine::TrustedHost | OptionLine::Other => {}
             }
-            OptionLine::Editable => sources.push(IndexSource::direct_reference(&at)),
-            OptionLine::TrustedHost | OptionLine::Other => {}
         }
     }
+    sources
 }
 
 /// pip's reading of a boolean option: `1`, `true`, `yes`, `on`, any case.
@@ -2446,19 +2527,19 @@ fn env_sources(get: &dyn Fn(&str) -> Option<String>) -> Vec<IndexSource> {
 fn config_sources(text: &str, label: &str) -> Vec<IndexSource> {
     let mut sources = Vec::new();
     let mut key: Option<String> = None;
-    let take = |key: &str, value: &str, sources: &mut Vec<IndexSource>| match key {
-        "index-url" | "extra-index-url" => {
-            for url in value.split_whitespace() {
-                sources.extend(IndexSource::index(label, url));
-            }
+    let take = |key: &str, value: &str| -> Vec<IndexSource> {
+        match key {
+            "index-url" | "extra-index-url" => value
+                .split_whitespace()
+                .filter_map(|url| IndexSource::index(label, url))
+                .collect(),
+            "find-links" => value
+                .split_whitespace()
+                .map(|location| IndexSource::find_links(label, location))
+                .collect(),
+            "no-index" if pip_true(value) => vec![IndexSource::no_index(label)],
+            _ => Vec::new(),
         }
-        "find-links" => {
-            for location in value.split_whitespace() {
-                sources.push(IndexSource::find_links(label, location));
-            }
-        }
-        "no-index" if pip_true(value) => sources.push(IndexSource::no_index(label)),
-        _ => {}
     };
     for line in text.lines() {
         let trimmed = line.trim();
@@ -2468,7 +2549,7 @@ fn config_sources(text: &str, label: &str) -> Vec<IndexSource> {
         if line.starts_with([' ', '\t']) {
             // A continuation: more values of the key above.
             if let Some(key) = key.as_deref() {
-                take(key, trimmed, &mut sources);
+                sources.extend(take(key, trimmed));
             }
             continue;
         }
@@ -2481,7 +2562,7 @@ fn config_sources(text: &str, label: &str) -> Vec<IndexSource> {
             continue;
         };
         let name = trimmed[..cut].trim().to_ascii_lowercase().replace('_', "-");
-        take(&name, trimmed[cut + 1..].trim(), &mut sources);
+        sources.extend(take(&name, trimmed[cut + 1..].trim()));
         key = Some(name);
     }
     sources
@@ -2546,8 +2627,12 @@ enum ConfigFile {
 }
 
 fn read_config(path: &std::path::Path) -> ConfigFile {
+    // Why a file is unread only feeds a label, so the io cause is dropped.
+    let parent_is_dir = path.parent().is_some_and(std::path::Path::is_dir);
     match std::fs::metadata(path) {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => ConfigFile::Absent,
+        // `~/.pip` is a file, not a directory: there is no config under it.
+        Err(_) if !parent_is_dir => ConfigFile::Absent,
         Ok(meta) if meta.is_file() => match std::fs::read_to_string(path) {
             Ok(text) => ConfigFile::Text(text),
             Err(_) => ConfigFile::Unread,
@@ -2581,21 +2666,24 @@ struct Provenance {
     /// The pins of names shown public.
     sent: std::collections::BTreeSet<(String, String)>,
     /// Names a pin of which uv annotated with another index.
-    private: Vec<String>,
+    private: std::collections::BTreeSet<String>,
     /// Names with an unannotated pin while a non-PyPI source exists.
-    unproven: Vec<String>,
+    unproven: std::collections::BTreeSet<String>,
 }
 
-fn provenance(pins: &HashedPins, non_pypi_source: bool) -> Provenance {
+/// Each name of `pins` judged against its annotations and the non-PyPI
+/// `sources` in sight: private when a pin came from another index, else
+/// unproven when a pin has no annotation and any source exists.
+fn provenance(pins: &HashedPins, sources: &[IndexSource]) -> Provenance {
     let mut held = Provenance::default();
     for (name, from) in &pins.from {
         if from
             .iter()
             .any(|url| url.as_deref().is_some_and(|url| !is_pypi_url(url)))
         {
-            held.private.push(name.clone());
-        } else if non_pypi_source && from.iter().any(Option::is_none) {
-            held.unproven.push(name.clone());
+            held.private.insert(name.clone());
+        } else if !sources.is_empty() && from.iter().any(Option::is_none) {
+            held.unproven.insert(name.clone());
         }
     }
     held.sent = pins
@@ -2621,7 +2709,8 @@ fn sources_phrase(sources: &[IndexSource]) -> String {
 }
 
 /// "(a, b, c +K more)": as many names as [`NAMES_SHOWN`].
-fn names_phrase(names: &[String]) -> String {
+fn names_phrase<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+    let names: Vec<&String> = names.into_iter().collect();
     let shown: Vec<String> = names
         .iter()
         .take(NAMES_SHOWN)
@@ -4395,9 +4484,10 @@ six==1.16.0
         assert_eq!(
             whats(&sources),
             [
-                ("sub/more.txt line 1", "private.example"),
+                // The file's own lines come first, then each include's.
                 ("requirements.txt line 2", "an unread include"),
                 ("requirements.txt line 3", "an unread include"),
+                ("sub/more.txt line 1", "private.example"),
             ]
             .map(|(l, w)| (l.to_string(), w.to_string()))
         );
@@ -4409,13 +4499,11 @@ six==1.16.0
                 .arg(&fifo)
                 .status()
                 .is_ok_and(|s| s.success());
-            if made {
-                assert_eq!(read_include(&fifo), None);
-                let sources =
-                    file_sources("-r fifo.txt\n", "requirements.txt", &dir, &read_include);
-                assert_eq!(sources.len(), 1);
-                assert_eq!(read_config(&fifo), ConfigFile::Unread);
-            }
+            assert!(made, "mkfifo failed: the FIFO case would go unchecked");
+            assert_eq!(read_include(&fifo), None);
+            let sources = file_sources("-r fifo.txt\n", "requirements.txt", &dir, &read_include);
+            assert_eq!(sources.len(), 1);
+            assert_eq!(read_config(&fifo), ConfigFile::Unread);
         }
         let _ = std::fs::remove_dir_all(&dir); // best effort: a temp dir
     }
@@ -4546,24 +4634,21 @@ internal-lib==1.0 \\
         );
         assert_eq!(pins.from.get("internal-lib"), Some(&vec![None]));
         // No non-PyPI source: torch is held by its annotation alone.
-        let held = provenance(&pins, false);
-        assert_eq!(held.private, ["torch"]);
+        let held = provenance(&pins, &[]);
+        assert_eq!(held.private, set(&["torch"]));
         assert!(held.unproven.is_empty());
         let sent: Vec<&str> = held.sent.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(sent, ["anyio", "internal-lib", "six"]);
         // With one: the unannotated name cannot be shown public.
-        let held = provenance(&pins, true);
+        let held = provenance(&pins, &[IndexSource::no_index("PIP_NO_INDEX")]);
         assert_eq!(
-            (held.private.as_slice(), held.unproven.as_slice()),
-            (
-                &["torch".to_string()][..],
-                &["internal-lib".to_string()][..]
-            )
+            (held.private, held.unproven),
+            (set(&["torch"]), set(&["internal-lib"]))
         );
         // One name pinned twice, one pin from PyPI and one from elsewhere.
         let twice = "numpy==1.26.4 ; python_version == '3.9' \\\n    --hash=sha256:a\n    # from https://pypi.org/simple\nnumpy==2.1.0 ; python_version == '3.12' \\\n    --hash=sha256:b\n    # from https://mirror.example/simple\n";
-        let held = provenance(&hashed_pins_in(twice).expect("hashed"), false);
-        assert_eq!(held.private, ["numpy"]);
+        let held = provenance(&hashed_pins_in(twice).expect("hashed"), &[]);
+        assert_eq!(held.private, set(&["numpy"]));
         assert!(held.sent.is_empty());
     }
 
@@ -4572,6 +4657,7 @@ internal-lib==1.0 \\
         let names: Vec<String> = ["a", "b", "c", "d\u{7}"].map(String::from).into();
         assert_eq!(names_phrase(&names), "(a, b, c +1 more)");
         assert_eq!(names_phrase(&names[3..]), "(d\\u{7})");
+        assert_eq!(names_phrase(&set(&["b", "a"])), "(a, b)");
         let sources = [
             IndexSource::new("PIP_INDEX_URL", "x.example"),
             IndexSource::no_index("pip.conf"),
@@ -4581,5 +4667,118 @@ internal-lib==1.0 \\
             "x.example (PIP_INDEX_URL) +1 more source"
         );
         assert_eq!(sources_phrase(&sources[1..]), "--no-index (pip.conf)");
+    }
+
+    fn set(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// Two blocks of laya-decisions' real requirements.txt (hashes cut to
+    /// two for torch), as `uv pip compile --emit-index-annotation` wrote it.
+    const LAYA_EXCERPT: &str = "\
+# This file was autogenerated by uv via the following command:
+#    ./compile-requirements.sh
+annotated-doc==0.0.5 \\
+    --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101 \\
+    --hash=sha256:c7e58ce09192557605d8bbd92836d7e1d520ac9580096042c0bfd197efacf1bb
+    # via
+    #   fastapi
+    #   typer
+    # from https://pypi.org/simple
+torch==2.14.0+cpu \\
+    --hash=sha256:019463a7566401db8b1ed142026086db8fa680abda49ec41a60a8718d88e891d \\
+    --hash=sha256:ff2e3a049e4c6d406d2f87acad9b2907d5052a3fa6d0e658b5f6e48d46bae11b
+    # via
+    #   laya-decisions (pyproject.toml)
+    #   laya
+    # from https://download.pytorch.org/whl/cpu
+";
+
+    #[test]
+    fn laya_decisions_holds_torch_and_sends_the_rest() {
+        let pins = hashed_pins_in(LAYA_EXCERPT).expect("hashed");
+        for sources in [vec![], vec![IndexSource::no_index("PIP_NO_INDEX")]] {
+            let held = provenance(&pins, &sources);
+            assert_eq!(held.private, set(&["torch"]));
+            assert!(held.unproven.is_empty(), "every pin is annotated");
+            let sent: Vec<&str> = held.sent.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(sent, ["annotated-doc"]);
+        }
+    }
+
+    #[test]
+    fn glued_and_abbreviated_options_are_read_as_pip_reads_them() {
+        assert_eq!(
+            option_line("-ihttps://u:tok@h.example/s"),
+            OptionLine::Index("https://u:tok@h.example/s")
+        );
+        assert_eq!(option_line("-rbase.txt"), OptionLine::Include("base.txt"));
+        assert_eq!(option_line("-fwheels"), OptionLine::FindLinks("wheels"));
+        assert_eq!(option_line("-e."), OptionLine::Editable);
+        assert_eq!(
+            option_line("--extra-index https://x.example/simple"),
+            OptionLine::Index("https://x.example/simple")
+        );
+        assert_eq!(
+            option_line("--extra=https://x.example/simple"),
+            OptionLine::Index("https://x.example/simple")
+        );
+        // Ambiguous (`--no-index`, `--no-binary`): not taken for either.
+        assert_eq!(option_line("--no"), OptionLine::Other);
+        let text = "-ihttps://u:tok@h.example/s\n--mystery-index=https://m.example/simple\n--pre\n";
+        let sources = file_sources(
+            text,
+            "requirements.txt",
+            std::path::Path::new("."),
+            &no_include,
+        );
+        assert_eq!(
+            whats(&sources),
+            [
+                ("requirements.txt line 1", "h.example"),
+                ("requirements.txt line 2", "an unparsed option"),
+            ]
+            .map(|(l, w)| (l.to_string(), w.to_string()))
+        );
+    }
+
+    #[test]
+    fn an_include_chain_past_the_depth_is_unproven_and_its_references_count() {
+        let files: std::collections::BTreeMap<String, String> = (0..=INCLUDE_DEPTH + 1)
+            .map(|n| (format!("r{n}.txt"), format!("-r r{}.txt\n", n + 1)))
+            .chain([(
+                "refs.txt".to_string(),
+                "lib @ git+https://git.example/lib\n".to_string(),
+            )])
+            .collect();
+        let read = |path: &std::path::Path| {
+            let name = path.file_name()?.to_str()?;
+            files.get(name).cloned()
+        };
+        let sources = file_sources(
+            "-r r0.txt\n-r refs.txt\n",
+            "requirements.txt",
+            std::path::Path::new("/x"),
+            &read,
+        );
+        assert_eq!(
+            whats(&sources),
+            [
+                ("refs.txt line 1", "a direct reference"),
+                (
+                    &*format!("r{}.txt line 1", INCLUDE_DEPTH - 1),
+                    "an unread include"
+                ),
+            ]
+            .map(|(l, w)| (l.to_string(), w.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_lone_continuation_keeps_the_next_lines_number() {
+        assert_eq!(
+            logical_lines("\\\nsix==1\nidna==3\n"),
+            [(1, " six==1".to_string()), (3, "idna==3".to_string())]
+        );
     }
 }
