@@ -2570,7 +2570,9 @@ fn config_sources(text: &str, label: &str) -> Vec<IndexSource> {
 
 /// The pip config files that may apply, each with the label it is said
 /// by (`$HOME` written `~`); none when `PIP_CONFIG_FILE` is `/dev/null`,
-/// pip's "no config". A superset of what pip reads on any one platform.
+/// pip's "no config". A superset of what pip reads on Linux and macOS;
+/// Windows' `%APPDATA%\pip\pip.ini` is not read (the fleet pushes from
+/// Unix hosts).
 fn config_paths(get: &dyn Fn(&str) -> Option<String>) -> Vec<(std::path::PathBuf, String)> {
     let named = get("PIP_CONFIG_FILE").filter(|path| !path.is_empty());
     if named.as_deref() == Some("/dev/null") {
@@ -4529,6 +4531,9 @@ six==1.16.0
         assert!(!format!("{sources:?}").contains("git.example"));
     }
 
+    // The config paths are Unix ones (Linux, macOS): on Windows pip reads
+    // `%APPDATA%\pip\pip.ini`, which this route does not know.
+    #[cfg(unix)]
     #[test]
     fn the_environment_and_config_files_are_sources() {
         let env = |vars: &'static [(&'static str, &'static str)]| {
