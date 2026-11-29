@@ -71,49 +71,67 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 
 ## Handoff
 
-2026-11-28, wave boundary (driver 67a4f29b): t25, t27, t28, t29, t30 and t31 are closed.
+2026-11-29, wave boundary (driver f1f8593a): t32 and t33 are closed.
 
 Merged this wave:
 
-- t25 (release with t21): greengate 6.1.0, #557 (f384b3c8) and close-out #558. Installed here 2026-11-28 20:05 CET; crates.io carries `greenharness-slots` 6.1.0.
-- t28 and t29 (research): #556. t28: the rehearsal worker's dependency install ran with no slot; t29: the switch stays the caller's duty until the next major.
-- t30 (snapshot prepare takes a slot): #560 (10aa3696), unreleased: ships with the next greengate release.
-- t31 (the promote switch is the caller's duty, docs only): #559.
-- t27 (relais session live check): this PR.
+- t32 (research, relais's host-slot stall): #563. Decided: relais stalls at
+  `admission_wait_seconds`, not 300 s; "position 1" is 0-based.
+- t33 (the build): relais#657 (2905396dd), unreleased, and #565 here
+  (`docs/host-slots.md`, ADR-0022 amendment, close-out).
 
 Live state:
 
-- greengate 6.1.0 and relais 0.96.1 are installed. `slot run` no longer ends on a stall; relais's own host-slot wait still does, at 300 s (t27, t32).
-- t30 is on main and unreleased. No release ticket is filed for it: it ships with the next greengate release, whoever cuts it.
-- t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29 after 20:05 CET.
-- t15's phase-3 gate opens 24 h after the later of the relais 0.96.0 and greengate 6.0.0 installs, whose install time was not recorded (it was in place by 18:40 CET on 2026-11-28), so take 2026-11-29 18:40 CET as the floor; it needs 20 accepted `held:<lease>` markers.
-- `waits.jsonl` holds three t23 live-check rows for id `"999999"` and two t27 rows for id `4609-0` (one `promote_refused` from session `00000000-…`, one `promoted`). t22's Look at now filters both.
+- greengate 6.1.0 and relais 0.96.1 are installed. relais's installed binary
+  still stalls at 300 s; relais#657 ships with the next relais release,
+  whoever cuts it. No release ticket is filed.
+- t30 is on main and unreleased; it ships with the next greengate release.
+- t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29
+  after 20:05 CET.
+- t15's phase-3 gate opens 2026-11-29 18:40 CET at the earliest; it needs 20
+  accepted `held:<lease>` markers.
+- `waits.jsonl` holds three t23 rows for id `"999999"` and two t27 rows for id
+  `4609-0`; t22's Look at filters both.
 
-Held: none.
+Held:
+
+- t34 (count after the t33 release): until a relais release containing
+  relais#657 is installed.
 
 Next, in order:
 
-1. t15 phase 3 and t26, from 2026-11-29.
-2. t32 (relais's host-slot wait still ends on a 300 s stall), research, ready now.
-3. t16 from 2026-12-02. t22 on 2026-12-03.
+1. t35 (a killed relais waiter leaves no end row), ready now.
+   t36 (relais's stall window: message and setting edges), ready now.
+2. t15 phase 3 and t26, from the evening of 2026-11-29.
+3. t16 from 2026-12-02. t22 on 2026-12-03. t34 after the relais release.
 
 Accepted gaps:
 
-- t15's missing round-1 plan-review ledger rows, and t24's panel ledger rows (`plan-review record` could not find the agent's transcript).
-- #546 fixes the race by fault injection, but does not explain why only the real gate failed 4 of 4.
-- t19's 5.1.1-only window had rotated out of the journal; it was counted over 5.2.0 and 5.4.0, which share the hook path.
-- t25's live check was not staged (filling three slots for 300 s+ would starve the host); the `--help` text and the test `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` stand in.
-- t27 did not exercise an unattributed run or a `/clear` that starts a new session.
+- t15's missing round-1 plan-review ledger rows, and t24's panel ledger rows.
+- #546 fixes the race by fault injection, but does not explain why only the
+  real gate failed 4 of 4.
+- t19 was counted over 5.2.0 and 5.4.0, which share the hook path.
+- t25's live check was not staged; a test and the `--help` text stand in.
+- t27 did not exercise an unattributed run or a `/clear` that starts a new
+  session.
+- t33's live pilot did not run (`relais run` refuses outside the plugin);
+  focused tests, including the engine wiring, stand in. t34 is the live check.
 
 Lessons:
 
-- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with `run_in_background`.
-- Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`: Homebrew rust 1.100 shadows the pinned 1.94.1. A land refuses that prefix, so run `PATH=… amont rehearse --wait` first, then land bare.
-- A subagent cannot `gh pr merge` (the publish-without-skill hook), so the driver merges.
-- A ticket branch rebased after its first land needs `amont land --force` (a plain land refuses the non-fast-forward) and a delta review on the rebased tree; map.md Decisions conflicts between siblings are routine.
-- Load outside the queue starves every agent. This wave saw an unqueued test loop (load 370) and a land rehearsal building Redis from source (load 450, t28). Find the process tree with `ps`, message its session, never kill it.
-- A release from another session can collide with the drive's. Before cutting one, check `greenbelay board`, and hold the drive's merges while it runs (perso-1e asked this wave).
-- A branch that edits a plan carries that plan's `## Code review` profiles to the push, even for docs only. Keep a close-out off another plan's file when it can be.
+- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with
+  `run_in_background`.
+- Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`
+  (Homebrew rust shadows the pin); a land refuses that prefix, so run
+  `PATH=… amont rehearse --wait` first, then land bare.
+- A `prog/` branch is refused by the branch-pattern hook here; use `docs/` or
+  `fix/` names (`docs/hsa-<id>`, `fix/hsa-<id>`). The claim holds the ticket.
+- Load outside the queue starves every agent; find the process tree with `ps`,
+  message its session, never kill it.
+- Before cutting a release, check `greenbelay board` and hold the drive's
+  merges while another session's release runs.
+- A branch that edits a plan carries that plan's `## Code review` profiles to
+  the push, even for docs only.
 - A full disk (ENOSPC) stops every agent; sweep worktrees between waves.
 
 Steps left to the person: none.
