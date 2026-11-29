@@ -243,6 +243,36 @@ fn a_failing_gate_is_not_stamped() {
     assert!(!note(&r, &tree(&r)).contains("check@"));
 }
 
+/// f129: a push gate that passes under `warn` is not stamped (its verdict may
+/// read more than the tree). `run --stamp` says so, exits 4, and records the
+/// one-hour completion instead.
+#[test]
+fn a_warn_pass_is_not_stamped_but_completed() {
+    if common::missing("node") {
+        return;
+    }
+    let (repo, base) = paired_repo("pre-push    advice  *.txt  warn  node gate.js\n");
+    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    let (code, out) = amont(&repo, &["run", "--stamp", "pre-push-advice"], &[], &[]);
+    assert_eq!(code, 4, "{out}");
+    assert_eq!(runs(&repo), 1, "the gate ran: {out}");
+    assert!(out.contains("passed under warn"), "{out}");
+    assert!(
+        !note(&repo, &tree(&repo)).contains("advice@"),
+        "no stamp: {}",
+        note(&repo, &tree(&repo))
+    );
+    let done = repo.git(&[
+        "notes",
+        "--ref",
+        "greengate-gate-done",
+        "show",
+        &tree(&repo),
+    ]);
+    let done = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(done.contains("passed-under-warn:"), "completion: {done}");
+}
+
 /// `--stamp` judges the whole tree and prints its own report, runs the gates
 /// itself and not through hooks: a flag that would change that is refused,
 /// naming it, instead of being accepted and ignored.

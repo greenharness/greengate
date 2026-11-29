@@ -894,6 +894,15 @@ fn vouched_by(
     gate: &str,
 ) -> bool {
     let tips = [head.to_string()];
+    // A stamp or a cluster proof is by tree and the push no longer honours
+    // one for a `warn` gate (f129); only an hour-long completion vouches.
+    if let Some(check) = crate::registry::one_named(gate, manifest) {
+        let severity = crate::registry::severity_of(settings, check);
+        if severity == crate::check::Severity::Warn {
+            return crate::gate_identity::token(&manifest.externals, gate)
+                .is_some_and(|t| crate::gate_stamp::done_on_every(&tips, &t, severity));
+        }
+    }
     let stamped = crate::gate_stamp::stamps_for(&tips);
     let local = crate::gate_identity::token(&manifest.externals, gate)
         .is_some_and(|t| stamped.get(head).is_some_and(|s| s.contains(&t)));

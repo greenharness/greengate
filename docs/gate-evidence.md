@@ -85,7 +85,11 @@ tokens the hooks would:
 It refuses a worktree with tracked changes (exit 2), because the gates would
 judge content no tree holds; untracked artefacts a gate leaves behind do not
 count. A gate that fails (exit 1), is deferred by the busy policy, cannot run
-or judges nothing (exit 4) writes no token. Nothing is signed here: the
+or judges nothing (exit 4) writes no token. A push gate that passes while its
+severity is `warn` is not stamped either (exit 4, "passed under warn"): a warn
+verdict may read more than the tree, so it is recorded as a completion that
+answers for one hour, while the gate stays `warn`, and a stamp written for it
+earlier no longer skips it. Nothing is signed here: the
 pre-push hook signs what it finds stamped, with the key it already uses.
 
 To ask which gates a tree carries a verdict for:

@@ -1487,7 +1487,12 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                 unpaired: None,
             };
         }
+        // A stamp or a cluster proof is by tree, so it answers only for a gate
+        // that blocks: a `warn` gate's verdict may read more than the tree
+        // (f129), and a stamp written before it was `warn`, or by an older
+        // greengate, must not skip it.
         if stamped_push_gate(check)
+            && severities.of(check) == Severity::Block
             && (stamped_on_every_tip(check.name()) || cluster_stamped(check.name()))
         {
             return Decision::Skip(Skip::Stamped);
@@ -1848,7 +1853,22 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                 passed.push(check.name().to_string());
                 // An audit's pass is a record of its report, never a stamp.
                 if stamped_push_gate(*check) {
-                    ran_and_passed.push(check.name().to_string());
+                    // A pass under `warn` is not stamped (f129): a stamp is
+                    // keyed by tree, and an advisory gate may read more than
+                    // the tree. It is an hour-long completion instead.
+                    if severities.of(*check) == Severity::Warn {
+                        println!(
+                            "{} {} passed under warn: not stamped, a land within the hour skips it",
+                            warning_sign(),
+                            highlight(check.name())
+                        );
+                        completed_otherwise.push((
+                            check.name().to_string(),
+                            crate::gate_stamp::Completion::PassedUnderWarn,
+                        ));
+                    } else {
+                        ran_and_passed.push(check.name().to_string());
+                    }
                 }
             }
             // Announced, never fatal: a check that could not run has not

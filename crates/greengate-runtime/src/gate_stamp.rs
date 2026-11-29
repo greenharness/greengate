@@ -976,10 +976,21 @@ pub enum Completion {
     /// does not refuse a gate the jammed host could not run, and CI runs it;
     /// never a stamp or an attestation.
     Deferred,
+    /// The gate passed while its severity was `warn` (f129). Not a stamp: a
+    /// stamp is keyed by tree, and a warn gate's verdict may read more than
+    /// the tree (the decisions `follow-ups` gate reads `origin/main`), so a
+    /// stamp would reuse a stale pass for as long as the tree stands. Answers
+    /// for an hour, and only while the gate is still `warn`, so land's push
+    /// after its own rehearsal does not run it again.
+    PassedUnderWarn,
 }
 
-/// How long an `Unavailable` or `Deferred` completion answers for.
+/// How long an `Unavailable`, `Deferred` or `PassedUnderWarn` completion
+/// answers for.
 const UNAVAILABLE_FOR_SECS: u64 = 60 * 60;
+
+/// How far ahead of the clock a dated completion may be and still answer.
+const CLOCK_SKEW_SECS: u64 = 60;
 
 /// The record word for `token` completed as `how`, at `now`.
 fn completion_word(how: Completion, token: &str, now: u64) -> String {
@@ -988,6 +999,7 @@ fn completion_word(how: Completion, token: &str, now: u64) -> String {
         Completion::FailedUnderWarn => format!("failed-under-warn:{token}"),
         Completion::Unavailable => format!("unavailable:{now}:{token}"),
         Completion::Deferred => format!("deferred:{now}:{token}"),
+        Completion::PassedUnderWarn => format!("passed-under-warn:{now}:{token}"),
     }
 }
 
@@ -999,15 +1011,26 @@ fn completion_answers(word: &str, token: &str, severity: crate::check::Severity,
     if word.strip_prefix("failed-under-warn:") == Some(token) {
         return severity == crate::check::Severity::Warn;
     }
+    if let Some(rest) = word.strip_prefix("passed-under-warn:") {
+        // Only while the gate is still `warn`: set back to `block`, it runs.
+        return severity == crate::check::Severity::Warn && dated_answers(rest, token, now);
+    }
     word.strip_prefix("unavailable:")
         .or_else(|| word.strip_prefix("deferred:"))
-        .and_then(|rest| rest.split_once(':'))
-        .is_some_and(|(at, tok)| {
-            tok == token
-                && at
-                    .parse::<u64>()
-                    .is_ok_and(|at| now.saturating_sub(at) <= UNAVAILABLE_FOR_SECS)
-        })
+        .is_some_and(|rest| dated_answers(rest, token, now))
+}
+
+/// Does `<epoch>:<token>` name `token` and date from the last hour?
+fn dated_answers(rest: &str, token: &str, now: u64) -> bool {
+    rest.split_once(':').is_some_and(|(at, tok)| {
+        tok == token
+            && at.parse::<u64>().is_ok_and(|at| {
+                // A word dated well ahead of the clock (it was stepped back)
+                // would otherwise answer for far longer than an hour.
+                at <= now.saturating_add(CLOCK_SKEW_SECS)
+                    && now.saturating_sub(at) <= UNAVAILABLE_FOR_SECS
+            })
+    })
 }
 
 fn now_secs() -> u64 {
@@ -1017,10 +1040,11 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Record on `tree` that the gates behind `tokens` completed there without
-/// passing, as `how` (ADR-0018). Merged into the note; an `Unavailable` or
-/// `Deferred` record replaces the one of its kind before it for the same
-/// gate, so a tree's note does not grow by a word per run. The error names the tree, for the caller to
+/// Record on `tree` that the gates behind `tokens` completed there without a
+/// stamp, as `how` (ADR-0018): without passing, or, for `PassedUnderWarn`,
+/// passing in a way a stamp may not vouch for. Merged into the note; an
+/// `Unavailable`, `Deferred` or `PassedUnderWarn` record replaces the one of
+/// its kind before it for the same gate, so a tree's note does not grow by a word per run. The error names the tree, for the caller to
 /// say: a record that was not written costs a refused push.
 pub fn record_done(tree: &str, tokens: &[String], how: Completion) -> Result<(), String> {
     if tokens.is_empty() {
@@ -1031,6 +1055,7 @@ pub fn record_done(tree: &str, tokens: &[String], how: Completion) -> Result<(),
     let dated = match how {
         Completion::Unavailable => Some("unavailable:"),
         Completion::Deferred => Some("deferred:"),
+        Completion::PassedUnderWarn => Some("passed-under-warn:"),
         Completion::Warned | Completion::FailedUnderWarn => None,
     };
     if let Some(prefix) = dated {
@@ -1300,6 +1325,15 @@ mod tests {
             now + 3601
         ));
         assert!(!completion_answers(&deferred, "other-tok", Warn, now));
+        // A pass under `warn` answers for an hour, and only while still warn.
+        let passed = word(Completion::PassedUnderWarn);
+        assert!(passed.starts_with("passed-under-warn:"), "{passed}");
+        assert!(completion_answers(&passed, "gate-tok", Warn, now + 3600));
+        assert!(!completion_answers(&passed, "gate-tok", Warn, now + 3601));
+        assert!(!completion_answers(&passed, "gate-tok", Block, now));
+        assert!(!completion_answers(&passed, "other-tok", Warn, now));
+        let ahead = completion_word(Completion::PassedUnderWarn, "gate-tok", now + 120);
+        assert!(!completion_answers(&ahead, "gate-tok", Warn, now));
         assert!(!completion_answers(
             &word(Completion::Warned),
             "other-tok",
@@ -1380,6 +1414,36 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// f129: a pass under `warn` is recorded as a completion that `done_on_every`
+    /// answers for while the gate is `warn`, never when it blocks, and a second
+    /// record for the same gate replaces the first.
+    #[test]
+    fn a_warn_pass_is_completed_once_and_answers_only_under_warn() {
+        use crate::check::Severity::{Block, Warn};
+        let dir = repo("done-passed-under-warn");
+        std::fs::write(dir.join("a.ts"), "x").unwrap();
+        git(&dir, &["add", "a.ts"]);
+        git(&dir, &["commit", "-qm", "chore: a"]);
+        in_repo(&dir, || {
+            let head = git(&dir, &["rev-parse", "HEAD"]);
+            let tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+            let one = vec!["suite@a".to_string()];
+            record_done(&tree, &one, Completion::PassedUnderWarn).expect("first");
+            record_done(&tree, &one, Completion::PassedUnderWarn).expect("again");
+            let words = note_in(DONE_REF, &tree).tokens;
+            let warn_word_count = words
+                .iter()
+                .filter(|w| w.starts_with("passed-under-warn:"))
+                .count();
+            assert_eq!(warn_word_count, 1, "{words:?}");
+            let heads = std::slice::from_ref(&head);
+            assert!(done_on_every(heads, "suite@a", Warn));
+            assert!(!done_on_every(heads, "suite@a", Block));
+            assert!(!done_on_every(heads, "suite@other", Warn));
+        });
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch in the temp dir
     }
 
     /// An `unavailable` record replaces the one before it for the same gate,

@@ -655,22 +655,21 @@ fn land_with_a_warn_gate_on_a_busy_host(gate_exit: i32) {
         fx.r.git(&["notes", "--ref", "greengate-gate", "show", &tree]);
     let stamp = String::from_utf8_lossy(&stamp.stdout).into_owned();
     let tokens = stamp.lines().next().unwrap_or("");
+    // Neither outcome is a stamp (f129: a warn pass may read more than the
+    // tree); each is a completion, a pass is dated and lasts an hour.
+    assert!(
+        !tokens.contains("pre-push-gate"),
+        "a warn gate is never stamped as passed: {stamp}"
+    );
+    let done =
+        fx.r.git(&["notes", "--ref", "greengate-gate-done", "show", &tree]);
+    let done = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(
+        done.contains("pre-push-gate"),
+        "no completion evidence: {said}"
+    );
     if gate_exit == 0 {
-        assert!(
-            tokens.contains("pre-push-gate"),
-            "no stamp: {stamp}\n{said}"
-        );
-    } else {
-        assert!(
-            !tokens.contains("pre-push-gate"),
-            "a failed warn gate is never stamped as passed: {stamp}"
-        );
-        let done =
-            fx.r.git(&["notes", "--ref", "greengate-gate-done", "show", &tree]);
-        assert!(
-            String::from_utf8_lossy(&done.stdout).contains("pre-push-gate"),
-            "no completion evidence: {said}"
-        );
+        assert!(done.contains("passed-under-warn:"), "{done}\n{said}");
     }
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }
