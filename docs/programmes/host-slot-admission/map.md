@@ -73,20 +73,24 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 
 ## Handoff
 
-2026-11-29, wave boundary (driver f1f8593a): t32 and t33 are closed.
+2026-11-29 03:00 CET, wave boundary (driver 466bebc1): t35 and t36 are
+closed.
 
 Merged this wave:
 
-- t32 (research, relais's host-slot stall): #563. Decided: relais stalls at
-  `admission_wait_seconds`, not 300 s; "position 1" is 0-based.
-- t33 (the build): relais#657 (2905396dd), unreleased, and #565 here
-  (`docs/host-slots.md`, ADR-0022 amendment, close-out).
+- t35 (a killed relais waiter): #568, evidence only. No relais kill in line
+  in 7 days; kills are counted from run events, not `waits.jsonl`.
+- t36 (stall window edges): relais#659, unreleased, and #569 here.
+
+Filed this wave: t37 (greengate holders with no release row) and t38
+(the stall message's wording and length). t34's Look at now also carries
+t35's run-events kill check and t36's live non-UTF-8 check.
 
 Live state:
 
 - greengate 6.1.0 and relais 0.96.1 are installed. relais's installed binary
-  still stalls at 300 s; relais#657 ships with the next relais release,
-  whoever cuts it. No release ticket is filed.
+  still stalls at 300 s; relais#657 and relais#659 ship with the next relais
+  release, whoever cuts it. No release ticket is filed.
 - t30 is on main and unreleased; it ships with the next greengate release.
 - t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29
   after 20:05 CET.
@@ -98,12 +102,13 @@ Live state:
 Held:
 
 - t34 (count after the t33 release): until a relais release containing
-  relais#657 is installed.
+  relais#657 and relais#659 is installed.
+- t15 phase 3: until 2026-11-29 18:40 CET. t26: until 2026-11-29 20:05 CET.
 
 Next, in order:
 
-1. t35 (a killed relais waiter leaves no end row), ready now.
-   t36 (relais's stall window: message and setting edges), ready now.
+1. t37 (greengate holders with no release row) and t38 (stall message
+   wording), ready now.
 2. t15 phase 3 and t26, from the evening of 2026-11-29.
 3. t16 from 2026-12-02. t22 on 2026-12-03. t34 after the relais release.
 
