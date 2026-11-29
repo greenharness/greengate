@@ -1078,3 +1078,109 @@ fn a_clean_record_from_an_older_greengate_is_still_replayed() {
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(runs(&log), before, "the clean record answered: {err}");
 }
+
+/// A land fixture opted into audit-js: a pnpm workspace whose fake `pnpm`
+/// logs each run, finds two GHSA ids in the whole tree, and answers `--prod`
+/// clean, or not at all while `.git/PRODFAIL` exists.
+fn js_audit_fixture() -> (crate::land::Fx, std::path::PathBuf, std::path::PathBuf) {
+    let fx = crate::land::fixture("feat/js-audited");
+    let bin = fx.r.path(".git/fakebin");
+    std::fs::create_dir_all(&bin).expect("mkdir");
+    let log = fx.r.path(".git/audit.log");
+    let marks = fx.r.path(".git");
+    let tool = bin.join("pnpm");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\nprintf x >> {log:?}\n\
+             case \" $* \" in *' --prod '*)\n\
+               if [ -e {m:?}/PRODFAIL ]; then echo 'ERR_PNPM_AUDIT_BAD_RESPONSE' >&2; exit 1; fi\n\
+               echo 'No known vulnerabilities found'; exit 0;;\n\
+             esac\n\
+             echo 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc'\n\
+             echo '1 vulnerabilities found'\necho 'Severity: 1 high'\nexit 1\n",
+            log = log.to_str().expect("utf8"),
+            m = marks.to_str().expect("utf8"),
+        ),
+    )
+    .expect("write tool");
+    common::fixture_exec(&tool, &std::fs::read_to_string(&tool).expect("read"));
+    fx.r.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    fx.r.stage("package.json", "{\"devDependencies\": {\"x\": \"1\"}}\n");
+    fx.r.commit("chore: a pnpm project");
+    crate::tree_gates::trust_and_install(&fx.r);
+    fx.r.git(&["config", "greengate.pushGates", "inline"]);
+    (fx, bin, log)
+}
+
+/// A branch push splits like a tag (f189), and a split that could not
+/// answer is a gap: it is not recorded, so the next push audits again, on a
+/// branch and on a `v*` tag alike.
+#[test]
+fn an_unanswered_production_audit_is_not_recorded() {
+    let (fx, bin, log) = js_audit_fixture();
+    std::fs::write(fx.r.path(".git/PRODFAIL"), "").expect("mark");
+    let tip = crate::land::head(&fx);
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
+    assert_eq!(code, 0, "a branch push only warns: {err}");
+    assert_eq!(runs(&log), 2, "the whole tree, then --prod: {err}");
+    assert!(
+        err.contains("could not audit production dependencies in ."),
+        "{err}"
+    );
+    assert!(err.contains("will BLOCK a v* tag push"), "{err}");
+    assert!(
+        audit_records(&fx.r).is_empty(),
+        "a gap is not recorded: {err}"
+    );
+
+    let tag = format!(
+        "refs/tags/v1.0.0 {tip} refs/tags/v1.0.0 {}\n",
+        "0".repeat(40)
+    );
+    let (code, stdout, stderr) = hook_in(&fx.r, &tag, &bin, &[]);
+    let err = format!("{stdout}{stderr}");
+    assert_ne!(code, 0, "an unknown is not a pass: {err}");
+    assert!(
+        err.contains("could not audit production dependencies"),
+        "{err}"
+    );
+    assert!(audit_records(&fx.r).is_empty(), "{err}");
+
+    // The split answers: the dev-only finding is recorded and replayed.
+    std::fs::remove_file(fx.r.path(".git/PRODFAIL")).expect("unmark");
+    let before = runs(&log);
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(runs(&log), before + 2, "{err}");
+    assert!(err.contains("only in development dependencies"), "{err}");
+    assert!(!err.contains("will BLOCK"), "{err}");
+    assert!(!audit_records(&fx.r).is_empty(), "{err}");
+}
+
+/// The branch record of audit-js is keyed by `package.json` too: moving a
+/// dependency between dev and prod changes the split with no lockfile edit.
+#[test]
+fn a_package_json_change_re_audits_a_branch() {
+    let (fx, bin, log) = js_audit_fixture();
+    let tip = crate::land::head(&fx);
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
+    assert_eq!(code, 0, "{err}");
+    let before = runs(&log);
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &tip), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(runs(&log), before, "replayed: {err}");
+    assert!(err.contains("replaying the audit recorded"), "{err}");
+
+    fx.r.stage("package.json", "{\"dependencies\": {\"x\": \"1\"}}\n");
+    fx.r.commit("fix: x ships");
+    let next = crate::land::head(&fx);
+    let (code, stdout, stderr) = hook_in(&fx.r, &push_line(&tip, &next), &bin, &[]);
+    let err = format!("{stdout}{stderr}");
+    assert_eq!(code, 0, "{err}");
+    assert!(runs(&log) > before, "audited again: {err}");
+}

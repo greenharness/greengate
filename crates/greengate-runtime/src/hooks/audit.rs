@@ -144,6 +144,13 @@ fn conclude_waivable(
                      this will BLOCK a v* tag push",
                     what.join(", ")
                 ));
+                // audit-js splits on a branch too, and govulncheck reports
+                // only what ships: only these two judge the whole tree here.
+                if matches!(tool, "audit-rust" | "audit-python") {
+                    common::warn(&format!(
+                        "{tool}: this list is the whole tree; a tag judges only what ships"
+                    ));
+                }
                 Outcome::Warned
             }
         }
@@ -1158,14 +1165,19 @@ const JS_AUDITORS: [JsAuditor; 2] = [
 /// repository — was never audited and nothing said so. pnpm audits its own
 /// lockfile, from the lockfile alone, the same way.
 ///
-/// On a release, what blocks is what SHIPS: a finding is audited again with
+/// What blocks a release is what SHIPS: a finding is audited again with
 /// the production dependencies only (`--omit=dev` / `--prod`), and one that
 /// lives only in the dev tree — a build script's toolchain, a test runner —
 /// is named but does not refuse the tag. Nobody who installs the package
 /// installs it. A finding whose production re-audit cannot answer still
-/// blocks: an unknown is not a pass.
+/// blocks: an unknown is not a pass, and that result is not recorded.
+///
+/// A branch push splits the same way (f189): it judges what a `v*` tag
+/// would judge, so a branch run can check a waiver file. Before, it matched
+/// waivers against the whole tree and warned "will BLOCK" over dev-only ids
+/// a tag would never refuse.
 fn js_run(ctx: &crate::registry::Ctx) -> Ran {
-    let (settings, refs) = (ctx.settings, ctx.push.get());
+    let settings = ctx.settings;
     let projects: Vec<(&JsAuditor, String)> = JS_AUDITORS
         .iter()
         .flat_map(|a| lockfile_dirs(a.lockfile).into_iter().map(move |d| (a, d)))
@@ -1174,10 +1186,10 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
         return Ran::Inert;
     }
     let root = std::path::PathBuf::from(common::repo_root());
-    let release = releasing(refs);
     let mut found = Vec::new();
     let mut dev_only = Vec::new();
     let mut unchecked = Vec::new();
+    let mut unsplit = false;
     let mut full = String::new();
     for (auditor, dir) in &projects {
         let label = if dir.is_empty() {
@@ -1195,7 +1207,7 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
             return Ran::Unavailable;
         };
         match (auditor.read)(exit_ok, &out) {
-            Report::Vulnerabilities(what) if release => {
+            Report::Vulnerabilities(what) => {
                 let mut prod = argv.clone();
                 prod.push(auditor.prod_only.into());
                 match audited_in(settings, &prod, &root.join(dir))
@@ -1205,6 +1217,23 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
                         dev_only.extend(what.into_iter().map(|w| format!("{label}: {w}")));
                     }
                     Some((Report::Vulnerabilities(shipped), pout)) => {
+                        // The ids the whole tree names and the production
+                        // tree does not: dev-only, named beside the verdict.
+                        // Only when the production report names ids at all:
+                        // text with none (npm's summary) says nothing about
+                        // which whole-tree ids are the dev-only ones.
+                        let prod_ids = advisory_ids(&pout);
+                        let dev: Vec<String> = if prod_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            advisory_ids(&out)
+                                .into_iter()
+                                .filter(|id| !prod_ids.contains(id))
+                                .collect()
+                        };
+                        if !dev.is_empty() {
+                            dev_only.push(format!("{label}: {}", dev.join(", ")));
+                        }
                         found.extend(shipped.into_iter().map(|w| format!("{label}: {w}")));
                         full.push_str(&format!(
                             "── {} audit {} in {label}\n{pout}\n",
@@ -1212,14 +1241,15 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
                         ));
                     }
                     Some((Report::CouldNotCheck, _)) | None => {
+                        common::warn(&format!(
+                            "audit-js: could not audit production dependencies in {label}; \
+                             judged the whole tree"
+                        ));
+                        unsplit = true;
                         found.extend(what.into_iter().map(|w| format!("{label}: {w}")));
                         full.push_str(&format!("── {} audit in {label}\n{out}\n", auditor.tool));
                     }
                 }
-            }
-            Report::Vulnerabilities(what) => {
-                found.extend(what.into_iter().map(|w| format!("{label}: {w}")));
-                full.push_str(&format!("── {} audit in {label}\n{out}\n", auditor.tool));
             }
             Report::CouldNotCheck => unchecked.push(format!("{label} ({})", auditor.tool)),
             Report::Clean | Report::Advisories(_) => {}
@@ -1245,7 +1275,9 @@ fn js_run(ctx: &crate::registry::Ctx) -> Ran {
         report,
         full,
         waivable,
-        complete: true,
+        // A split that could not answer is a gap: recorded, it would replay
+        // a whole-tree verdict for a day instead of asking again.
+        complete: !unsplit,
     })
 }
 
@@ -2519,11 +2551,18 @@ pub fn is_audit(check: &str) -> bool {
 
 /// The files (by name) whose content an audit's branch-mode report depends
 /// on. A release reads the manifests too (its dev-only split), so a release
-/// record is keyed by the whole tree instead.
+/// record is keyed by the whole tree instead. audit-js splits on a branch
+/// too, so its branch key names `package.json`.
 fn inputs_of(check: &str) -> &'static [&'static str] {
     match check {
         "pre-push-audit-rust" => &["Cargo.lock"],
-        "pre-push-audit-js" => &["package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
+        "pre-push-audit-js" => &[
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            // The dev/prod split reads the manifests (f189).
+            "package.json",
+        ],
         "pre-push-audit-go" => &["go.sum", "go.mod"],
         "pre-push-audit-python" => &["requirements.txt", "pyproject.toml", "uv.lock"],
         _ => &[],
@@ -2659,10 +2698,18 @@ pub fn write_pending(pending: &Pending) -> Result<(), String> {
 
 /// The text a record is keyed by (the key is its blob's oid).
 fn key_material(check: &str, mode: AuditMode, commit: &str) -> Option<String> {
+    // audit-js judges the production split in both modes since f189: its
+    // keys carry a revision line, so no record from the whole-tree verdict
+    // (or from a release that recorded an unanswered split) replays.
+    let split = if check == "pre-push-audit-js" {
+        "split\n"
+    } else {
+        ""
+    };
     match mode {
         AuditMode::Release => {
             let tree = crate::git::stdout(&["rev-parse", &format!("{commit}^{{tree}}")])?;
-            Some(format!("{AUDIT_FORMAT}\n{check}\nrelease\n{tree}\n"))
+            Some(format!("{AUDIT_FORMAT}\n{check}\n{split}release\n{tree}\n"))
         }
         AuditMode::Branch => {
             let names = inputs_of(check);
@@ -2678,7 +2725,7 @@ fn key_material(check: &str, mode: AuditMode, commit: &str) -> Option<String> {
                 .collect();
             lines.sort();
             Some(format!(
-                "{AUDIT_FORMAT}\n{check}\nbranch\n{}\n",
+                "{AUDIT_FORMAT}\n{check}\n{split}branch\n{}\n",
                 lines.join("\n")
             ))
         }

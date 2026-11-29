@@ -135,6 +135,10 @@ fn vulnerabilities_warn_on_a_branch_and_refuse_a_v_tag() {
     let (code, out) = push_check(&r, "pre-push-audit-rust", "refs/heads/feat/x");
     assert_eq!(code, 0, "a branch push must not block: {out}");
     assert!(out.contains("will BLOCK a v* tag push"), "{out}");
+    assert!(
+        out.contains("audit-rust: this list is the whole tree; a tag judges only what ships"),
+        "{out}"
+    );
     assert!(out.contains("RUSTSEC-2025-0001"), "{out}");
 
     let (code, out) = push_check(&r, "pre-push-audit-rust", "refs/tags/v1.0.0");
@@ -984,6 +988,20 @@ fn a_release_whose_prod_audit_cannot_answer_still_blocks() {
     );
     let (code, out) = push_check(&r, "pre-push-audit-js", "refs/tags/v4.3.0");
     assert_ne!(code, 0, "an unknown is not a pass: {out}");
+    assert!(
+        out.contains(
+            "audit-js: could not audit production dependencies in .; judged the whole tree"
+        ),
+        "{out}"
+    );
+    // A branch push keeps the whole-tree finding too, and says why.
+    let (code, out) = push_check(&r, "pre-push-audit-js", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("could not audit production dependencies"),
+        "{out}"
+    );
+    assert!(out.contains("will BLOCK a v* tag push"), "{out}");
 }
 
 /// npm takes `--omit=dev` for the same question.
@@ -1002,10 +1020,11 @@ fn an_npm_release_audits_what_it_ships() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("only in development dependencies"), "{out}");
 
-    // A branch push is unchanged: named, never blocking, no second audit.
+    // A branch push judges the same split (f189): dev-only, no "will BLOCK".
     let (code, out) = push_check(&r, "pre-push-audit-js", "refs/heads/feat/x");
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("will BLOCK a v* tag push"), "{out}");
+    assert!(out.contains("only in development dependencies"), "{out}");
+    assert!(!out.contains("will BLOCK"), "{out}");
 }
 
 /// Rust: a crate only a dev-dependency reaches does not refuse a release.
@@ -1226,6 +1245,78 @@ fn a_waiver_does_not_cover_an_unchecked_project() {
     let (code, out) = push_check(&r, "pre-push-audit-js", "refs/tags/v1.0.0");
     assert_ne!(code, 0, "{out}");
     assert!(out.contains("NOT checked"), "{out}");
+}
+
+/// website-builder after f180 (f189): the whole tree holds ids a release
+/// does not ship, and every id the production tree holds is waived. The
+/// branch run judges the production split, as the tag does, so it says the
+/// tag would pass instead of "will BLOCK"; the dev-only line comes first.
+#[test]
+fn a_branch_push_judges_the_ids_a_release_ships() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.stage(
+        ".greengate-audit-waivers",
+        &format!("GHSA-3gc7-fjrx-p6mg {} braces; no patch\n", date_in(30)),
+    );
+    repo.commit("chore: a pnpm workspace");
+    shim(
+        &repo,
+        "pnpm",
+        "case \" $* \" in *' --prod '*)\n\
+           echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
+           echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1;; esac\n\
+         echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
+         echo '│ More info │ https://github.com/advisories/GHSA-xxxx-yyyy-zzzz │'\n\
+         echo '2 vulnerabilities found'\necho 'Severity: 2 high'\nexit 1",
+    );
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("will BLOCK"), "{out}");
+    let pass = out
+        .find("a v* tag push will pass while it holds")
+        .unwrap_or_else(|| panic!("{out}"));
+    let dev = out
+        .find("only in development dependencies")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(dev < pass, "dev-only first, the verdict last: {out}");
+
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/tags/v1.0.0");
+    assert_eq!(code, 0, "the tag agrees: {out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
+
+    // A shipped id not waived still warns that it will block.
+    std::fs::write(repo.path(".greengate-audit-waivers"), "").expect("clear");
+    repo.stage(".greengate-audit-waivers", "");
+    repo.commit("chore: no waivers");
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("will BLOCK a v* tag push"), "{out}");
+    assert!(!out.contains("this list is the whole tree"), "{out}");
+}
+
+/// A production report that names no id (npm's summary) says nothing about
+/// which whole-tree ids are dev-only: none is labelled so, and the shipped
+/// finding still blocks.
+#[test]
+fn a_production_report_without_ids_names_no_dev_only_ids() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm workspace");
+    shim(
+        &repo,
+        "pnpm",
+        "case \" $* \" in *' --prod '*)\n\
+           echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1;; esac\n\
+         echo '│ More info │ https://github.com/advisories/GHSA-aaaa-bbbb-cccc │'\n\
+         echo '│ More info │ https://github.com/advisories/GHSA-xxxx-yyyy-zzzz │'\n\
+         echo '2 vulnerabilities found'\necho 'Severity: 2 high'\nexit 1",
+    );
+    let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("only in development dependencies"), "{out}");
+    assert!(!out.contains("GHSA-aaaa-bbbb-cccc"), "{out}");
+    assert!(out.contains("will BLOCK a v* tag push"), "{out}");
 }
 
 /// A branch push names the waiver instead of promising a refusal.
