@@ -22,8 +22,15 @@ workday show no run blocked on a host-slot stall while the line was moving?
   `transitions.reason = 'admission_wait_exhausted'`, messages "host slot line
   made no progress") for one workday after the install.
 - `/tmp/greenharness-slots-501/waits.jsonl` for the same day: admissions in
-  the 10 min after each stall; unclosed relais waits read as kills, not stalls
-  ([t35](t35-relais-killed-waiter-end-row.md)).
+  the 10 min after each stall. A killed waiter leaves no row there
+  ([t35](t35-relais-killed-waiter-end-row.md)), and a coordinator cancel is a `deferred`
+  row with no `end`: count it as a cancel, not a stall.
+- Kills in line, from run events (`~/.local/state/relais/runs/*/events.jsonl`):
+  a run whose last event is a host-slot wait. If any show up, file the crate's
+  `abandoned` row (t35's Resolution) as a ticket.
+- The release must also contain relais#659
+  ([t36](t36-relais-stall-window-edges.md)): one live run with a non-UTF-8
+  `GREENHARNESS_SLOT_STALL_S` prints `stall_window_ignored` with its bytes.
 
 ## Answer looks like
 
