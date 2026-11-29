@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: fix/audit-requirements-provenance
 repos: [amont, decisions]
 adrs: [ADR-0055]
@@ -178,11 +178,11 @@ test; the new tests set their own.
 
 ## Phases
 
-- [ ] Phase 1 — provenance read and held names:
+- [x] Phase 1 — provenance read and held names:
   `crates/greengate-runtime/src/hooks/audit.rs` (unit tests there),
   `crates/greengate/tests/it/audit.rs`, `crates/greengate/tests/common/mod.rs`,
   `CHANGELOG.md`
-- [ ] Phase 2 — the ticket's Resolution and Decisions line:
+- [x] Phase 2 — the ticket's Resolution and Decisions line:
   `docs/programmes/follow-ups/f142-greengate-requirements-names-provenance.md`,
   `docs/programmes/follow-ups/map.md` (decisions)
 
@@ -194,6 +194,21 @@ test; the new tests set their own.
   so per-name provenance is real and cheap.
 - 2026-11-29 — An unproven name is a gap, not a skip, because the code base
   holds that an unknown is not a pass, and a gap blocks no push.
+- 2026-11-29 — A local `-e .` or path requirement holds its directory like a
+  URL one (fail closed): the resolve after it cannot be shown to stay on
+  PyPI. The CHANGELOG says such directories read "did NOT run" until
+  compiled with hashes (lang:rust, plan review after Codex).
+- 2026-11-29 — deliberate: the Next line is
+  `` Next: `uv pip compile --generate-hashes --emit-index-annotation` (so each pin names its index) ``,
+  not the Behaviour's wording: the panel's round-2 tui finding (carried)
+  asked the command to end at its last flag, with the reason after it.
+- 2026-11-29 — deliberate: the host is the text after the last `@` anywhere
+  in the URL, so a password holding `@` or `/` never shows; an `@` in the
+  path gives a wrong host, never a credential (unix, plan round 2).
+- 2026-11-29 — Implementation review round 1 widened the parse: pip's glued
+  short options (`-ihttps://…`, `-rbase.txt`, `-e.`) and optparse's long
+  prefixes (`--extra-index`) are read; any other option naming a URL, an
+  unreadable requirements.txt and a non-UTF-8 variable fail closed.
 
 ## Verification
 
@@ -214,8 +229,8 @@ test; the new tests set their own.
   the file or an include → a direct-reference source.
 - Unit, annotation: one name pinned twice, one pin `# from` PyPI and one
   from another index → held private; a PyPI annotation without the
-  trailing slash → PyPI; laya-decisions' real text → torch held, every
-  other name sent.
+  trailing slash → PyPI; a verbatim two-block excerpt of laya-decisions'
+  file → torch held, every other name sent (the whole file: the pilot).
 - Unit, parse: `hashed_pins_in` on laya-decisions' shape (hashes, `# via`,
   `# from`) → each name's annotation; with an `--extra-index-url` line →
   still Some; with `-r` → None. `is_pypi_url` is the one predicate of both
@@ -236,5 +251,40 @@ test; the new tests set their own.
   rag-api with `PIP_EXTRA_INDEX_URL=https://u:tok@example.invalid/simple`
   → NOT checked, pip-audit not run, no `tok` in the output; rag-api
   without it → argv identical to today's.
+
+Observed (before the push, on 17006b9b):
+
+- Unit: `cargo test -p greengate-runtime --lib audit::tests::` → 43 passed,
+  every case above included, plus glued and abbreviated options, an
+  include chain past depth 8 (unproven at `r7.txt line 1`), a direct
+  reference through an include, a lone `\` continuation, and the FIFO case
+  asserted (`mkfifo` must succeed).
+- End to end: `cargo test -p greengate --test it -- audit::` → 46 passed.
+  `a_name_that_cannot_be_shown_public_is_never_sent`: torch and
+  internal-lib in no recorded argv or input, six sent, the skipped and
+  not-sent lines and the Next line exactly as written, `tok` absent, exit
+  0; without the env only torch held (`audited requirements.txt (2 package
+  versions, 1 skipped)`); every name held → did NOT run, pip-audit not
+  run. `an_unhashed_file_beside_a_private_index_is_not_sent`: env, a
+  `PIP_CONFIG_FILE` file, `-e .` and a non-UTF-8 file → pip-audit never
+  invoked; no source → first argv `-r requirements.txt`, unchanged.
+- Pilot (target/debug/greengate, a logging wrapper over real pip-audit
+  2.10.1, detached homelab worktree at a4da3179): no env → laya-decisions
+  sent one private batch file with no torch line, warned `1
+  private/non-PyPI package skipped (torch)`; laya-lab, playbook-scorer,
+  rag-api, websearch ran `-r requirements.txt` as installed greengate
+  6.1.2 does (6.1.2 sent laya-decisions' whole file, torch included). With
+  `PIP_EXTRA_INDEX_URL=https://u:tok@example.invalid/simple` → the four
+  unhashed directories not sent (`not sent: example.invalid
+  (PIP_EXTRA_INDEX_URL) is not PyPI … did NOT run`), laya-decisions still
+  audited (every pin annotated), `tok` in neither stream, exit 0. No
+  advisory was reported in either run (the f109 findings are fixed there).
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes (4 rule violations, plan records, tests) all fixed; Delta approve-with-changes, 2 low: plan line fixed; `unread include` wording for requirements.txt deliberate: one hostless phrase per unknown. 113k+75k, 150+158 s.
+- backend (sonnet): round 1 approve-with-changes (glued options, unreadable file, config parent, Next line, depth test) fixed; Delta 2 low untested branches deliberate: covered by the pilot and the unit cases around them. 65k+38k.
+- lang:rust (sonnet): round 1 approve-with-changes (6) fixed; Delta 2 low deliberate: an unsearchable config parent reads Absent because pip, run as the same user, cannot read it either; `to_string` is not a lint this repo enables. 51k+38k.
+- unix (sonnet): round 1 approve-with-changes (glued options, prefixes) fixed; Delta approve (same config-parent low, deliberate as above; a FIFO requirements.txt predates this change, filed). 44k+38k.
 
 <!-- panel: repos=amont,decisions reviewers=backend,lang:rust,tui,unix,codex body-sha=c20aacb584a2 -->
