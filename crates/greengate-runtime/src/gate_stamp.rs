@@ -1433,17 +1433,17 @@ mod tests {
             record_done(&tree, &one, Completion::PassedUnderWarn).expect("first");
             record_done(&tree, &one, Completion::PassedUnderWarn).expect("again");
             let words = note_in(DONE_REF, &tree).tokens;
-            let n = words
+            let warn_word_count = words
                 .iter()
                 .filter(|w| w.starts_with("passed-under-warn:"))
                 .count();
-            assert_eq!(n, 1, "{words:?}");
+            assert_eq!(warn_word_count, 1, "{words:?}");
             let heads = std::slice::from_ref(&head);
             assert!(done_on_every(heads, "suite@a", Warn));
             assert!(!done_on_every(heads, "suite@a", Block));
             assert!(!done_on_every(heads, "suite@other", Warn));
         });
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch in the temp dir
     }
 
     /// An `unavailable` record replaces the one before it for the same gate,

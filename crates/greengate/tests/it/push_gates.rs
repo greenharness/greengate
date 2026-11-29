@@ -313,10 +313,10 @@ fn a_gate_that_passes_under_warn_is_completed_for_an_hour_never_stamped() {
     if missing("node") {
         return;
     }
-    let (r, base, log) = gated("warn", 0);
+    let (repo, base, log) = gated("warn", 0);
     let out = common::amont_cmd()
         .args(["rehearse", "--wait"])
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .stdin(Stdio::null())
         .output()
         .expect("amont rehearse");
@@ -333,23 +333,23 @@ fn a_gate_that_passes_under_warn_is_completed_for_an_hour_never_stamped() {
     );
     let after_rehearsal = runs(&log);
     assert_eq!(after_rehearsal, 1, "the rehearsal ran the gate once");
-    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    let (code, so, se) = hook(&repo, &push_line(&base, &head(&repo)), &[]);
     assert_eq!(code, 0, "{so}{se}");
     assert_eq!(
         runs(&log),
         after_rehearsal,
         "the push does not run it again"
     );
-    let tree = String::from_utf8_lossy(&r.git(&["rev-parse", "HEAD^{tree}"]).stdout)
+    let tree = String::from_utf8_lossy(&repo.git(&["rev-parse", "HEAD^{tree}"]).stdout)
         .trim()
         .to_string();
-    let stamp = r.git(&["notes", "--ref", "greengate-gate", "show", &tree]);
+    let stamp = repo.git(&["notes", "--ref", "greengate-gate", "show", &tree]);
     let body = String::from_utf8_lossy(&stamp.stdout).into_owned();
     assert!(
         !body.lines().next().unwrap_or("").contains("pre-push-suite"),
         "no stamp for a warn pass: {body}"
     );
-    let done = r.git(&["notes", "--ref", "greengate-gate-done", "show", &tree]);
+    let done = repo.git(&["notes", "--ref", "greengate-gate-done", "show", &tree]);
     let done = String::from_utf8_lossy(&done.stdout).into_owned();
     assert!(
         done.contains("passed-under-warn:") && done.contains("pre-push-suite"),
@@ -364,10 +364,10 @@ fn a_stamp_written_under_block_does_not_skip_a_gate_now_warn() {
     if missing("node") {
         return;
     }
-    let (r, base, log) = gated("block", 0);
+    let (repo, base, log) = gated("block", 0);
     let out = common::amont_cmd()
         .args(["rehearse", "--wait"])
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .stdin(Stdio::null())
         .output()
         .expect("amont rehearse");
@@ -378,11 +378,11 @@ fn a_stamp_written_under_block_does_not_skip_a_gate_now_warn() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(runs(&log), 1);
-    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    let (code, so, se) = hook(&repo, &push_line(&base, &head(&repo)), &[]);
     assert_eq!(code, 0, "stamped under block: skipped: {so}{se}");
     assert_eq!(runs(&log), 1);
-    r.git(&["config", "greengate.severity.pre-push-suite", "warn"]);
-    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    repo.git(&["config", "greengate.severity.pre-push-suite", "warn"]);
+    let (code, so, se) = hook(&repo, &push_line(&base, &head(&repo)), &[]);
     // Under the default `refuse` policy the push does not run the gate: the
     // stamp is no longer honoured, so it owes a rehearsal or land.
     assert_ne!(code, 0, "the old stamp skipped a warn gate: {so}{se}");
@@ -392,13 +392,13 @@ fn a_stamp_written_under_block_does_not_skip_a_gate_now_warn() {
     // gate again, and its pass is then a completion the push honours.
     let again = common::amont_cmd()
         .args(["rehearse", "--wait"])
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .stdin(Stdio::null())
         .output()
         .expect("amont rehearse");
     assert!(again.status.success(), "rehearse again");
     assert_eq!(runs(&log), 2, "the rehearsal ran the warn gate again");
-    let (code, so, se) = hook(&r, &push_line(&base, &head(&r)), &[]);
+    let (code, so, se) = hook(&repo, &push_line(&base, &head(&repo)), &[]);
     assert_eq!(code, 0, "{so}{se}");
     assert_eq!(runs(&log), 2, "{so}{se}");
 }

@@ -251,18 +251,24 @@ fn a_warn_pass_is_not_stamped_but_completed() {
     if common::missing("node") {
         return;
     }
-    let (r, base) = paired_repo("pre-push    advice  *.txt  warn  node gate.js\n");
-    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    let (code, out) = amont(&r, &["run", "--stamp", "pre-push-advice"], &[], &[]);
+    let (repo, base) = paired_repo("pre-push    advice  *.txt  warn  node gate.js\n");
+    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    let (code, out) = amont(&repo, &["run", "--stamp", "pre-push-advice"], &[], &[]);
     assert_eq!(code, 4, "{out}");
-    assert_eq!(runs(&r), 1, "the gate ran: {out}");
+    assert_eq!(runs(&repo), 1, "the gate ran: {out}");
     assert!(out.contains("passed under warn"), "{out}");
     assert!(
-        !note(&r, &tree(&r)).contains("advice@"),
+        !note(&repo, &tree(&repo)).contains("advice@"),
         "no stamp: {}",
-        note(&r, &tree(&r))
+        note(&repo, &tree(&repo))
     );
-    let done = r.git(&["notes", "--ref", "greengate-gate-done", "show", &tree(&r)]);
+    let done = repo.git(&[
+        "notes",
+        "--ref",
+        "greengate-gate-done",
+        "show",
+        &tree(&repo),
+    ]);
     let done = String::from_utf8_lossy(&done.stdout).into_owned();
     assert!(done.contains("passed-under-warn:"), "completion: {done}");
 }

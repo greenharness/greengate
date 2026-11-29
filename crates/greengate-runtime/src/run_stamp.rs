@@ -374,7 +374,7 @@ fn finish(
                     eprintln!("{BIN}: {why}");
                     Ended::NotStamped("passed under warn; completion not recorded")
                 }
-                None => Ended::NotStamped("passed under warn; completion not recorded"),
+                None => Ended::NotStamped("passed under warn; its identity cannot be worked out"),
             }
         }
         // The cluster recorded it in its own ref (ADR-0016); a local token
