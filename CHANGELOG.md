@@ -8,6 +8,16 @@ missing here.
 
 ## Unreleased
 
+## v6.1.2
+
+The first published release carrying v6.1.1's change: a pass under a `warn`
+gate is a completion, not a stamp (see v6.1.1 below). v6.1.1 was tagged but
+never published: its musl and aarch64 Linux builds could not reach the one
+apt mirror the release workflow allowed. The Linux release targets now build
+without apt (greengate#575): musl needs no `musl-tools`, and aarch64 builds
+natively on an arm runner, whose packaged binary is now also run before
+release.
+
 ## v6.1.1
 
 A pass under a `warn` gate is now a completion, not a stamp (greengate#566;
