@@ -8,6 +8,18 @@ missing here.
 
 ## Unreleased
 
+A branch push of `pre-push-audit-js` now judges what a `v*` tag would
+(decisions follow-up f189). Its findings are audited again with `--prod` /
+`--omit=dev`, as on a tag, so a branch run that finds only dev-only ids, or
+only waived shipped ids, says the tag would pass instead of "this will BLOCK
+a v* tag push"; the dev-only ids are named, in a mixed project too. A
+production re-audit that cannot answer says so (`could not audit production
+dependencies in <dir>; judged the whole tree`) and is no longer recorded, on
+a branch or a tag, so the next push asks again. The audit-js record keys gain
+`package.json` and a revision line, so the first push after the upgrade
+audits once more. `audit-rust` and `audit-python` still judge the whole tree
+on a branch, and now say so on a second line.
+
 ## v6.1.2
 
 The first published release carrying v6.1.1's change: a pass under a `warn`
