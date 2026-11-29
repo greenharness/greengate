@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f189-greengate-branch-audit-judges-shipped-ids
 repos: [amont]
 adrs: [ADR-0055]
@@ -47,7 +47,10 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
   split needs `cargo tree` per crate and a uv resolve, and their branch
   records are keyed by lockfiles alone). Their branch warning says so
   instead (below). A follow-up ticket may give them the split.
-- The release path, waiver parsing and the record format: untouched.
+- The release verdict, waiver parsing and the record format: untouched. A tag
+  does change in three places (Behaviour): an unanswered re-audit is not
+  recorded, the audit-js key gains a `split` line, and a mixed project names
+  its dev-only ids.
 - A release: owed separately.
 
 ## Code review
@@ -100,6 +103,11 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
   inputs.
 - 2026-11-29 — old records retired by the key change, not an `AUDIT_FORMAT`
   bump, so rust, go and python records keep replaying (plan panel).
+- 2026-11-29 — a mixed project now names its dev-only ids on a `v*` tag too
+  (one shared arm; the verdict and the waiver match are unchanged), and only
+  when the production report names ids itself: npm's summary names none, so
+  no whole-tree id is called dev-only on that evidence (implementation
+  review).
 - 2026-11-29 — a replay prints no dev-only line; storing it would change the
   record format for a line the fresh run already showed (plan panel).
 
@@ -136,10 +144,21 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
 
 ## Implementation review
 
-_(filled in at the closing commit, after the review round below)_
+- implementation-review: round 1 approve-with-changes (60k, 136 s): plan record (tick, file list, observed results) fixed; npm-summary hand-check led to a guard plus test (44f1d9d6).
+- implementation-review: delta approve (28k, 31 s); deliberate: no tag-ref variant of the npm-summary test, both refs reach the one arm and a test edit would unbind the review.
+- An earlier round 1 on a pre-rename tree (names.reveal-intent candidates on `(code, o, e)` and `r`) did not count; the names were fixed in 077000e2 and the candidate block is now empty.
 
 ## Outcome
 
-_(written at close)_
+A branch push of `pre-push-audit-js` judges what a `v*` tag would: findings
+are re-audited with `--prod` / `--omit=dev`, so a branch run can check a
+waiver file. On website-builder's tree it now reports the 2 dev-only ids and
+that the 6 shipped ones are waived, as the tag does. An unanswered re-audit is
+named and never recorded; the audit-js record keys gain `package.json` and a
+`split` line (one extra audit after the upgrade). audit-rust and audit-python
+still judge the whole tree on a branch and say so. Not done: giving those two
+the split (a follow-up). A greengate release is owed for it to reach the Mac.
+Surprise: the unanswered-split gap was recorded as complete on tags too, so
+a network blip could replay for a day.
 
 <!-- panel: repos=amont reviewers=backend,lang:rust,tui,unix body-sha=84b18b9cf20a -->
