@@ -84,10 +84,11 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
 
 ## Phases
 
-- [ ] Phase 1 — split on a branch, key on the manifests, incomplete on an
+- [x] Phase 1 — split on a branch, key on the manifests, incomplete on an
   unanswered re-audit, rust/python note:
   `crates/greengate-runtime/src/hooks/audit.rs`,
-  `crates/greengate/tests/it/audit.rs`, `CHANGELOG.md`
+  `crates/greengate/tests/it/audit.rs`,
+  `crates/greengate/tests/it/push_gates.rs`, `CHANGELOG.md`
 
 ## Decision log
 
@@ -107,6 +108,8 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
 - Regression test: website-builder's shape on a pnpm workspace, whole tree
   2 ids, `--prod` 1 waived GHSA id; branch push → exit 0, the dev-only line,
   then "a v* tag push will pass while it holds", no "will BLOCK"; red on main.
+  Observed: `audit::a_branch_push_judges_the_ids_a_release_ships` passes on
+  077000e2 and fails on origin/main (asserts at audit.rs:1270).
 - Regression test: whole-tree ids, `--prod` clean, branch push → "only in
   development dependencies", no "will BLOCK".
 - Regression test: a shipped, unwaived id on a branch → "will BLOCK", exit 0.
@@ -119,8 +122,21 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
   `--prod` leaves no record, on a branch and on a `v*` tag.
 - Existing `an_npm_release_audits_what_it_ships` branch half updated to the
   dev-only line; the rust branch test asserts the whole-tree note.
-- Piloted run: the branch binary on website-builder's tree, branch push and
-  `v*` tag line → both exit 0 and both say the shipped ids are waived.
+- Piloted run: the branch binary on website-builder's tree (origin/main
+  46b9d24, detached worktree, since removed), branch push and `v*` tag line.
+  Observed: branch exit 0, `audit-js: dev-only … .: GHSA-qxg6-89mg-rqv8,
+  GHSA-xp26-3454-mjgp; spikes/S2: 1 vulnerabilities found (1 low)`, then
+  `covered by a reviewed waiver (.greengate-audit-waivers), so a v* tag push
+  will pass while it holds: GHSA-3g3m-2fjr-6pw4 until 2026-12-19 …`. Tag
+  exit 0, the same dev-only line, `shipped under a reviewed waiver … not
+  blocking this release`. Before the fix, the installed 6.1.2 binary on the same
+  tree printed `this will BLOCK a v* tag push` for the branch run.
+- Test run: `audit::` and `push_gates::` 80 + 30 unit tests pass on
+  077000e2; `cargo fmt --check` clean.
+
+## Implementation review
+
+_(filled in at the closing commit, after the review round below)_
 
 ## Outcome
 
