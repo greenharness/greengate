@@ -8,6 +8,16 @@ missing here.
 
 ## Unreleased
 
+## v6.1.1
+
+A pass under a `warn` gate is now a completion, not a stamp (greengate#566;
+decisions follow-up f129). `run --stamp` of a warn pass writes nothing and
+exits 4 with `not stamped: passed under warn`, and a stamp written earlier, or
+before the gate was downgraded to `warn`, no longer skips that gate at the next
+push. A rehearsal followed by a push or a land within one hour still skips the
+gate, so heavy gates keep their saving; after the hour, or once `origin/main`
+moved and a new rehearsal ran, the gate runs again.
+
 `pre-push-audit-go` completes in a repository with a tools module (follow-up
 f140). A `tools/go.mod` holding only a `tool` directive has no package, so
 `govulncheck ./...` there answered "no packages matched" and the gate ended
