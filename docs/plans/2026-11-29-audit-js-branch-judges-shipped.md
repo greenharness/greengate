@@ -146,6 +146,9 @@ not blocking" line; a shipped id not waived still prints "will BLOCK".
 
 - implementation-review: round 1 approve-with-changes (60k, 136 s): plan record (tick, file list, observed results) fixed; npm-summary hand-check led to a guard plus test (44f1d9d6).
 - implementation-review: delta approve (28k, 31 s); deliberate: no tag-ref variant of the npm-summary test, both refs reach the one arm and a test edit would unbind the review.
+- backend: approve (44k, 20 s); deliberate: the second-call cost is the plan's stated 2x `greengate.timeout` worst case, and the npm no-ids case over-blocks on purpose (tested).
+- lang:rust: approve-with-changes (47k, 16 s), 4 low; deliberate: `matches!` on two tool names, local `unsplit` flag, and the `split\n` literal stay as written (one match site, one key site; a const or enum would touch every auditor for no behaviour change); a follow-up may type the scope.
+- unix: approve (47k, 14 s); deliberate: no CHANGELOG sentence on the offline worst case (the plan states it); replay prints no dev-only line, as on a tag.
 - An earlier round 1 on a pre-rename tree (names.reveal-intent candidates on `(code, o, e)` and `r`) did not count; the names were fixed in 077000e2 and the candidate block is now empty.
 
 ## Outcome
