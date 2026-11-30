@@ -284,6 +284,11 @@ the crate on crates.io.
   count. Until this release nothing printed for a bare marker, so its only
   warning was the journal row; it counted zero in the window, so the switch
   stays a minor (6.2.0).
+- 2026-11-30 — duro-app, duro-design-system and greenrack still pin
+  `@greenharness/greengate` `^4.11` (lockfiles 4.11.0), and each committed
+  7 to 12 h before the gate read, inside its window, which held no
+  `marker_bare` row. A follow-up bumps each to `^6.2` in its own PR, as
+  this plan's Verification answers a 4.x writer.
 
 ## Verification
 - Phase 1, unit (crate): a scratch dir with a held slot and a record with
@@ -367,5 +372,10 @@ Phase 2, amont half (this PR; the greengate release, relais's half and both inst
 - lang:rust: approve-with-changes, three rounds; `Marker::Held` shape kept (`bare` flag); `Vec<char>` per escaped character deliberate, on a failure path only. 66k, 53 s.
 - unix: approve (delta); stdout/stderr routing and escaping fixed. 70k, 132 s.
 - architect: approve-with-changes (delta); two low items recorded in the Decision log. 71k, 107 s.
+- phase 3, implementation-review: approve (delta) after approve-with-changes; fixed: writer version 6.0 (5.6.0 never shipped), holds-until markers, Decision log names the extra files. 119k, 107 s.
+- phase 3, backend: approve (delta); fixed: gate restated, hint names `<bin> slots`, dead `nested()` bare branch removed. 94k, 42 s.
+- phase 3, lang:rust: approve (delta); `Held { bare }` kept to the next major, judged sound; fixed: doc ranges, is_held note, comment wrap. 76k, 39 s.
+- phase 3, unix: approve (delta); fixed: CHANGELOG says bare was never warned and its wait is bounded. 82k, 37 s.
+- phase 3, architect: approve (delta); cross-tool versions kept as fixed facts, documented. 78k, 28 s.
 
 <!-- panel: repos=amont,relais adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=7f6768fb109f -->
