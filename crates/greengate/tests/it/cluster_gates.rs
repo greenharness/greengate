@@ -19,6 +19,12 @@ pub(crate) const IMAGE_HEX: &str =
     "1111111111111111111111111111111111111111111111111111111111111111";
 
 /// The fake `kubectl`. It refuses a call without `--kubeconfig` (exit 99).
+///
+/// A name it hands out (a Job's slot, a ConfigMap) is taken by an exclusive
+/// create in the shell itself, `( set -C; : > file )`, which is `open` with
+/// `O_EXCL`: the apiserver's AlreadyExists, made atomic. Never `mkdir`: on the
+/// ubuntu-26.04 runner, `mkdir` returned 0 to both of two concurrent callers
+/// in 874 of 2000 paired rounds, so two gates both got slot 0 (f145).
 const FAKE_KUBECTL: &str = r#"#!/bin/sh
 D="$FAKE_KUBE_DIR"
 n=$(cat "$D/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$D/n"
@@ -39,8 +45,8 @@ case "$1" in
     if [ "$3" = "-" ] && grep -q '"kind":"ConfigMap"' "$D/stdin-$n"; then
       cm=$(grep -o '"name":"[^"]*"' "$D/stdin-$n" | head -1 | sed 's/.*:"//; s/"$//')
       mkdir -p "$D/created-cm"
-      [ -f "$D/created-cm/$cm.json" ] && { echo "Error from server (AlreadyExists): configmaps \"$cm\" already exists" >&2; exit 1; }
-      cp "$D/stdin-$n" "$D/created-cm/$cm.json"; exit 0
+      ( set -C; cat "$D/stdin-$n" > "$D/created-cm/$cm.json" ) 2>/dev/null || { echo "Error from server (AlreadyExists): configmaps \"$cm\" already exists" >&2; exit 1; }
+      exit 0
     fi
     if grep -q '"kind":"Workflow"' "$3"; then
       wf=$(grep -o '"name":"greengate-rh-[^"]*"' "$3" | head -1 | sed 's/.*:"//; s/"$//')
@@ -69,7 +75,7 @@ case "$1" in
       ls "$GREENHARNESS_SLOT_DIR/holders" > "$D/holders-at-create" 2>/dev/null
       "$PROBE_AMONT" slots --json > "$D/slots-at-create" 2>/dev/null
     fi
-    mkdir "$D/slot-$k" 2>/dev/null || { echo 'Error from server (AlreadyExists): jobs.batch already exists' >&2; exit 1; }
+    ( set -C; : > "$D/slot-$k" ) 2>/dev/null || { echo 'Error from server (AlreadyExists): jobs.batch already exists' >&2; exit 1; }
     cp "$3" "$D/job-$k.json"; cp "$3" "$D/job.json"
     mkdir -p "$D/created"; cp "$3" "$(mktemp "$D/created/job.XXXXXX")"
     if [ "$mode" = hang ]; then touch "$D/create-started"; sleep 30; [ -d "$D" ] || exit 1; fi
@@ -141,11 +147,11 @@ case "$1" in
       label=${4#greengate.run=}
       for f in "$D"/job-*.json; do
         [ -f "$f" ] && grep -q "\"greengate.run\":\"$label\"" "$f" || continue
-        k=${f##*job-}; k=${k%.json}; rmdir "$D/slot-$k" 2>/dev/null; rm -f "$D/received-$k"
+        k=${f##*job-}; k=${k%.json}; rm -f "$D/slot-$k" "$D/received-$k"
       done
       exit 0
     fi
-    k=${3##*-}; rmdir "$D/slot-$k" 2>/dev/null; rm -f "$D/received-$k"; exit 0 ;;
+    k=${3##*-}; rm -f "$D/slot-$k" "$D/received-$k"; exit 0 ;;
 esac
 echo "fake kubectl: unexpected $*" >&2; exit 98
 "#;
@@ -784,9 +790,8 @@ fn concurrent_gates_each_get_their_own_job() {
     );
     let (code, text) = c.pre_commit(&[]);
     assert_eq!(code, 0, "{text}");
-    // The fake's call log and Job manifests in the message: this has failed
-    // on CI only ("a runs here: greengate-gate-slot-0 is not the Job this run
-    // created"), and never in 30 local runs; the next failure says why.
+    // The fake's call log and Job manifests in the message: when both gates
+    // show slot 0 here, the fake's name guard let two creates through (f145).
     assert_eq!(
         c.local_runs(),
         0,
@@ -815,6 +820,45 @@ fn concurrent_gates_each_get_their_own_job() {
         tokens.contains("pre-commit-a@") && tokens.contains("pre-commit-b@"),
         "{note}"
     );
+}
+
+/// The fake's own guard, raced directly: of two concurrent creates of one
+/// Job name, exactly one is accepted, as the apiserver would. With a `mkdir`
+/// guard both were accepted in 874 of 2000 rounds on ubuntu-26.04 (f145).
+#[test]
+fn the_fake_accepts_one_of_two_concurrent_creates_of_a_name() {
+    let r = Repo::new();
+    let bin = r.dir.join("kubectl");
+    common::fixture_exec(&bin, FAKE_KUBECTL);
+    let job = r.dir.join("job-0.json");
+    std::fs::write(
+        &job,
+        r#"{"kind":"Job","metadata":{"name":"greengate-gate-slot-0"}}"#,
+    )
+    .unwrap();
+    let job = job.to_string_lossy().into_owned();
+    for round in 0..50 {
+        let d = r.dir.join(format!("kube-{round}"));
+        std::fs::create_dir(&d).unwrap();
+        let create = || {
+            std::process::Command::new(&bin)
+                .args(["--kubeconfig", "k", "--request-timeout=10s", "-n", "ns"])
+                .args(["create", "-f", &job, "-o", "jsonpath={.metadata.uid}"])
+                .env("FAKE_KUBE_DIR", &d)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn the fake")
+        };
+        let racers = [create(), create()];
+        let accepted = racers
+            .into_iter()
+            .filter_map(|mut c| c.wait().ok())
+            .filter(|s| s.success())
+            .count();
+        assert_eq!(accepted, 1, "round {round}: one create of slot 0 wins");
+    }
 }
 
 /// The Job amont hands `kubectl create` carries the homelab contract, and
