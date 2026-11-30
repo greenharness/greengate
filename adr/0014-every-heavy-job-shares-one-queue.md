@@ -76,6 +76,8 @@ works as follows:
   early. This is accepted: Claude Code kills the whole process tree.
 - relais's own coordinator cap stays. It orders relais runs among
   themselves, while the slots are for the whole machine.
+  **Amended 2026-11-30: relais has no coordinator count cap** (see the
+  amendment of that date).
 - `harness.standalone-tools`: relais links the library, not the amont
   binary, so it still runs with amont absent. amont-agent's advice names
   `amont slot run` only when an `amont` that has it is on PATH; when none is,
@@ -110,3 +112,19 @@ recorded in `waits.jsonl` as `handed` with a wait of 0. One wait per land.
 - **Ceiling:** only land's pre-stage bounds the wait of a heavy `warn` gate
   (`amont.warnSlotWait`, ADR-0013). A land that follows an already-running
   background rehearsal is not under the ceiling.
+
+## Amendment, 2026-11-30
+
+relais keeps no count cap of its own on heavy local work. With slots on, the
+host slots are the only cap: relais's verification already takes its slot
+under holder `relais`, and the coordinator's `HeavyLocal` cap only made each
+command wait twice. With slots off (`greengate.hostSlots 0`) there is no
+queue, the same meaning `0` has for every other heavy job. Decided in relais's
+`relais-modularise` programme, ticket t06.
+
+- **Accepted consequence:** slots are also off when nobody chose it, on a
+  platform the slots do not support or with an unsafe slot directory. relais
+  heavy work then runs unqueued, so relais must fail loudly there (a doctor
+  finding or a refusal), not print a one-line warning.
+- **Unchanged:** the `HeavyLocal` request stays, because the disk reservation
+  and lease liveness ride on it. Only its count cap goes.
