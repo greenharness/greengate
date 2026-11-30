@@ -2,7 +2,7 @@
 type = "task"
 mode = "afk"
 status = "open"
-due = "2026-11-29"
+due = "2026-12-01"
 blocked_by = ["t10-held-marker-is-trusted"]
 repos = ["amont", "relais"]
 +++
@@ -43,8 +43,11 @@ machine. Then a check on the installed binaries:
 
 ## Resolution
 
-In progress. Phases 1 and 2 are built, merged and released; phase 3 (bare
-`held` refused) runs from the day the phase-3 gate opens: 24 h after the later of the relais v0.96.0 and greengate 6.0.0 (which superseded 5.6.0) installs, and 20 accepted `held:<lease>` markers. The floor is the greengate 6.0.0 install plus 24 h: 6.0.0 was in place by 18:40 CET on 2026-11-28 (the drive's first `greengate --version` that day), so 2026-11-29 18:40 CET. Plan:
+In progress. All three phases are built, merged, released and installed.
+What is left is the one-day count of legitimate-child refusals (`dead_pid`
+and `slot_free` rows, this plan's probes excepted), read after 2026-12-01
+06:31 CET and written here, after which t15 closes. Phase 3 (bare
+`held` refused) ran once the phase-3 gate opened: 24 h after the later of the relais v0.96.0 and greengate 6.0.0 (which superseded 5.6.0) installs, and 20 accepted `held:<lease>` markers. The floor is the greengate 6.0.0 install plus 24 h: 6.0.0 was in place by 18:40 CET on 2026-11-28 (the drive's first `greengate --version` that day), so 2026-11-29 18:40 CET. Plan:
 `docs/plans/2026-11-26-held-marker-names-live-lease.md` (relais pointer plan
 of the same name).
 
@@ -72,6 +75,26 @@ of the same name).
   `marker_bare` condition counted nothing. 6.0.0 (which superseded 5.6.0) was
   installed after 2026-11-28 10:54 CET, so the floor has moved to that install
   plus 24 h (18:40, above).
+- **Phase 3, bare `held` refused.** The gate was read 2026-11-30 00:24 CET.
+  `waits.jsonl` since 2026-11-28 18:40 CET held 475 `admitted` rows, 0
+  `marker_bare` and 0 `marker_refused`, and one fresh holder (relais). The
+  "20 accepted markers" count cannot be read, because acceptance writes no
+  row. A live probe stood in: `held:27402-0` was exported and its nested
+  `slot run` added no second `admitted` row (accepted gap, plan Decision
+  log). greengate #580: the reader refuses bare (`Refusal::Bare`), and the
+  hint names `greengate 6.0 or relais 0.96` (5.6.0 never shipped). Released
+  in greengate 6.2.0 (#581; Release run 46340381513, every job success,
+  crates.io included). Installed with brew 2026-11-30 03:25 CET (`at_ms`
+  1796005552145). Installed checks: `GREENHARNESS_HOST_SLOT=1` was refused
+  `malformed` and queued (pid 43850), `=held` was refused `bare` with the
+  new hint and queued (pid 43891), and the nested `slot run` added one
+  `admitted` row. relais #670 links crate 6.2 (its marker tests now expect
+  the refusal). It shipped in relais v0.98.0 (#672; Release run
+  46358621164, every job success, brew install job included), installed
+  with brew 2026-11-30 06:31 CET (`at_ms` 1796016681674) after the idle
+  coordinator was stopped. `relais --version` reads 0.98.0. The relais
+  plugin reinstall is the person's. Probe pids for the day count: 43850 and
+  43891.
 - **Accepted gap.** The plan's round-1 panel rows are missing from the
   plan-review ledger: `plan-review record` found no transcript, so round 1's
   findings were applied by hand. The final-body approve (round 2) is
@@ -82,3 +105,6 @@ of the same name).
   phase-2 commit gate), and f14
   (`cluster_gates::concurrent_gates_each_get_their_own_job`) seen again on
   #542.
+- **Phase 3 follow-ups:** f26 (bump the vendored greengate `^4.11` in
+  duro-app, duro-design-system and greenrack) and f27 (the crate's hint says
+  `see: relais slots`, a command relais lacks).
