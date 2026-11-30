@@ -251,6 +251,44 @@ the crate on crates.io.
   therefore gated on the soak count below.
 - 2026-11-26 — the relais lock jump to crate 5.3 carries crate 5.2's ticket
   records into relais; t24 is told in the Resolution.
+- 2026-11-30 — phase-3 gate read at 00:24 CET (floor 2026-11-29 18:40).
+  `waits.jsonl` since 2026-11-28 18:40 CET: 475 `admitted` rows (greengate
+  128 plain and 103 rehearsal, `greengate slot run` 181, relais 63), zero
+  `marker_bare`, zero `marker_refused`. The only `marker_bare` rows in the
+  file (3, session 8dbf2446) predate the relais install. `greengate slots
+  --json` showed one holder, relais, started minutes earlier. Accepted gap:
+  the reader's acceptance path writes no row (`MarkerLog::record` journals
+  only refused and bare markers), so the "20 accepted `held:<id>`" count
+  cannot be read. It stands on the window's 475 admissions, each of which
+  would have journalled a bad or bare marker read by a child, plus one live
+  probe: `greengate slot run -- sh -c '…'` exported `held:27402-0`, and its
+  nested `greengate slot run -- true` added no second `admitted` row.
+- 2026-11-30 — phase 3 refuses bare unconditionally and drops `BarePolicy`.
+  `Marker::Held` keeps its `bare` field (always `false`) rather than
+  splitting into two variants, which the lang:rust seat carried. Once bare is
+  refused there is one held state, and changing the variant's shape breaks
+  semver, which would make greengate's next release a major. The field goes
+  at the next major. The parked-slot hook fixture the backend seat carried
+  already exists (`busy_defers::a_nested_slot_run_under_a_parked_slot_does_not_queue`).
+  The bare hint names both writers and the slots command: "its holder
+  predates greengate 6.0 or relais 0.96; see: <bin> slots". It names 6.0, not
+  5.6, because greengate's lease writer first shipped in 6.0.0 (5.6.0 never
+  did), so `LEASE_WRITER_SINCE` moves to `6.0`. `nested()` loses its
+  `bare: true` branch, which no reader reaches now; `MarkerLog::record` keeps
+  its arm (an exhaustive match) under a `holds-until:` marker. Phase 3 also
+  touches files its list did not name: `marker.rs`, greengate-runtime
+  `host_slots.rs`, `it/slot_run.rs` (the bare test now asserts the refusal)
+  and `it/busy_defers.rs` (a stale doc). The gate as read is "zero
+  `marker_bare` and zero `marker_refused` across 475 admitted rows, and one
+  nested probe accepted", which stands in for the unreadable 20-accepted
+  count. Until this release nothing printed for a bare marker, so its only
+  warning was the journal row; it counted zero in the window, so the switch
+  stays a minor (6.2.0).
+- 2026-11-30 — duro-app, duro-design-system and greenrack still pin
+  `@greenharness/greengate` `^4.11` (lockfiles 4.11.0), and each committed
+  7 to 12 h before the gate read, inside its window, which held no
+  `marker_bare` row. A follow-up bumps each to `^6.2` in its own PR, as
+  this plan's Verification answers a 4.x writer.
 
 ## Verification
 - Phase 1, unit (crate): a scratch dir with a held slot and a record with
@@ -334,5 +372,10 @@ Phase 2, amont half (this PR; the greengate release, relais's half and both inst
 - lang:rust: approve-with-changes, three rounds; `Marker::Held` shape kept (`bare` flag); `Vec<char>` per escaped character deliberate, on a failure path only. 66k, 53 s.
 - unix: approve (delta); stdout/stderr routing and escaping fixed. 70k, 132 s.
 - architect: approve-with-changes (delta); two low items recorded in the Decision log. 71k, 107 s.
+- phase 3, implementation-review: approve (delta) after approve-with-changes; fixed: writer version 6.0 (5.6.0 never shipped), holds-until markers, Decision log names the extra files. 119k, 107 s.
+- phase 3, backend: approve (delta); fixed: gate restated, hint names `<bin> slots`, dead `nested()` bare branch removed. 94k, 42 s.
+- phase 3, lang:rust: approve (delta); `Held { bare }` kept to the next major, judged sound; fixed: doc ranges, is_held note, comment wrap. 76k, 39 s.
+- phase 3, unix: approve (delta); fixed: CHANGELOG says bare was never warned and its wait is bounded. 82k, 37 s.
+- phase 3, architect: approve (delta); cross-tool versions kept as fixed facts, documented. 78k, 28 s.
 
 <!-- panel: repos=amont,relais adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=7f6768fb109f -->

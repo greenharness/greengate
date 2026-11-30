@@ -8,6 +8,19 @@ missing here.
 
 ## Unreleased
 
+A bare `GREENHARNESS_HOST_SLOT=held` no longer skips the host-slot queue
+(host-slot-admission t15, phase 3). Only `held:<lease>` naming a live lease
+does, which every holder from greengate 6.0 and relais 0.96 exports. A bare
+marker now queues like any other refused one: two lines on stderr naming both
+writer versions, and one `marker_refused` row with reason `bare`; it no
+longer writes `marker_bare`. A command run under a holder older than those
+releases (a repository's vendored greengate below 6.0, say) waits for its own
+slot, bounded like any wait (the stall rule, then `greengate.timeout`):
+upgrade that holder. Until now nothing printed for a bare marker; the
+`marker_bare` journal row was its only trace, and it counted none in the
+day before this release. `Marker::Held` keeps its `bare` field, always
+`false` now, until the next major.
+
 The batched audit of a hashed `requirements.txt` with markers counts what it
 skipped per pin, not per name: `numpy` pinned at two versions with only one
 skipped reads "1 skipped", not two. Its time budget is now shared by every

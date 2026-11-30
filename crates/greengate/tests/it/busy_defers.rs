@@ -1,10 +1,10 @@
 //! A busy host defers a Heavy gate to CI (ADR-0013, `hooks.busy-policy`).
 //!
-//! Every fixture here runs UNPINNED: `.cargo/config.toml` sets
-//! `GREENHARNESS_HOST_SLOT=held` for the whole test process, which makes every
-//! check Nested, and a Nested check never queues, so it never defers. Each
-//! run removes it and points `GREENHARNESS_SLOT_DIR` at a directory of its own with
-//! one slot, which a `perl` child holds when the host is to look busy.
+//! Every fixture here runs UNPINNED: `.cargo/config.toml` sets slots off
+//! (`GREENGATE_HOST_SLOTS=0`) for the whole test process, and a check with
+//! slots off never queues, so it never defers. Each run removes it and
+//! points `GREENHARNESS_SLOT_DIR` at a directory of its own with one slot,
+//! which a `perl` child holds when the host is to look busy.
 
 use crate::common;
 use common::{missing, Repo};
