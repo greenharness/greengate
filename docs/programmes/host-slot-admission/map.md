@@ -59,7 +59,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [An off switch for `slot promote`](t23-promote-off-switch.md): `greengate.hostPromote 0` (or `GREENGATE_HOST_PROMOTE=0`, off-only) refuses every move with `refused (off)`, a `set by:` line and one `promote_refused` row carrying its `source`; shipped in greengate 6.0.0 and live-checked 2026-11-28; the t13 plan names it as the rollback.
 
 - [Can an agent move its own relais job ahead?](t24-relais-jobs-can-be-moved.md): yes; a relais host-slot job belongs to the Claude session that dispatched its run (not the run id), so that session alone can `slot promote` it; relais already links crate 5.5. Unattributed runs keep the run id and stay unmovable.
-- [Build: the held marker names a live lease](t15-build-held-marker-lease.md) (in progress): readers accept `held:<lease>` and bare `held` (greengate 5.4.0, relais v0.94.0); writers emit `held:<lease>` (relais v0.96.0 installed 2026-11-28, greengate 6.0.0, installed 2026-11-28). Phase 3, bare `held` refused, runs 24 h after the later of those two installs and 20 accepted markers; not before 2026-11-29.
+- [Build: the held marker names a live lease](t15-build-held-marker-lease.md) (in progress): readers accept `held:<lease>` (greengate 5.4.0, relais v0.94.0); writers emit it (relais v0.96.0, greengate 6.0.0); phase 3 refuses bare `held` (greengate 6.2.0 and relais v0.98.0, installed 2026-11-30). It closes after its one-day refusal count, from 2026-12-01 06:31 CET.
 - [A land rehearsal's dependency install takes a host slot](t28-rehearsal-bootstrap-queued.md): yes, as one heavy `snapshot-prepare` job in greengate's rehearsal worker, which today runs the install with no slot (`rehearsal.rs:1041`); the first gate re-queues after it. Build: t30.
 - [The promote switch is an argument of the crate's promote](t29-promote-switch-in-crate-api.md): not before the next major; relais pins crate 5.5 and no other caller promotes, so the caller's duty stays with a doc line (t31). The witness argument comes with the workspace's next major.
 - [Release: `slot run` waits to its `--max-wait`](t25-release-after-6-0-0.md): greengate 6.1.0 (#557, tag on f384b3c8), installed here 2026-11-28 20:05 +0100; the live check was not staged (a full line would starve the host), the `--help` text and the `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` test stand in. t26 counts from the install.
@@ -70,8 +70,21 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [relais's host-slot wait stalls at `admission_wait_seconds`, not 300 s](t33-relais-stall-at-admission-budget.md): built; the stall window is the run's admission budget (1800 s, at least 300 s), `GREENHARNESS_SLOT_STALL_S` still overrides; ships with relais's next release.
 - [A killed relais waiter leaves no end row](t35-relais-killed-waiter-end-row.md): evidence only. `waits.jsonl` has no start row, so a kill leaves no row at all (the crate deletes the dead ticket silently). A cancel is `deferred` with no `end`. 0 relais waiters killed in line in 7 days of run events (84 host-slot waits; kills under 30 s are unseen). No signal handler, since SIGKILL cannot be caught and a clean path is a run unwind. t34 reruns the check after the 1800 s release.
 - [relais's stall window: a next step in its message, and two edges of its setting](t36-relais-stall-window-edges.md): all three fixed in relais#659 (unreleased): the stall reason names `[resources] admission_wait_seconds` (above the window) and the variable's precedence, not `greengate slots`; the engine test takes the setting as an argument, never the environment; a non-UTF-8 `GREENHARNESS_SLOT_STALL_S` is said as bad, with its bytes.
+- [greengate holders with no release row in `waits.jsonl`](t37-greengate-unreleased-holders.md): evidence only (#571): 8 of 267 admitted rows (3%) lack a `released` row, all from killed pids; the kernel frees the slot and only `held_ms` is lost. No change.
+- [relais's stall message: its wording, its position, and its length](t38-relais-stall-message-wording.md): relais#660, released in v0.97.0: "once the line moves" became "later"; position stays 0-based; the whole message is pinned by a test.
 
 ## Handoff
+
+2026-11-30 06:40 CET, t15 phase 3 shipped (session 3ec85fda). Bare `held`
+is refused: greengate #580 in 6.2.0 (#581) and relais #670 in v0.98.0
+(#672), both installed with brew (greengate 03:25, relais 06:31 CET). t15
+stays open for its one-day count of `dead_pid`/`slot_free` refusals (probe
+pids 43850, 43891 excepted), read after 2026-12-01 06:31 CET; then it
+closes. Filed follow-ups f26 (vendored greengate `^4.11` in duro-app,
+duro-design-system, greenrack, due 2026-12-03) and f27 (the hint names
+`relais slots`, which does not exist). greengate 6.2.0 also ships t30, and
+relais v0.98.0 (after v0.97.0) carries relais#657, #659 and #660, so t34's
+hold is lifted.
 
 2026-11-29 CET, wave boundary (driver 466bebc1): t37 and t38 are closed.
 
@@ -88,31 +101,32 @@ Merged this wave:
 
 Live state:
 
-- greengate 6.1.0 and relais 0.96.1 are installed. relais's installed binary
-  still stalls at 300 s; relais#657, relais#659 and relais#660 ship with the
-  next relais release, whoever cuts it. No release ticket is filed.
-- t30 is on main and unreleased; it ships with the next greengate release.
+- greengate 6.2.0 and relais 0.98.0 are installed (2026-11-30). relais#657,
+  #659 and #660 are released and installed; t30 ships in greengate 6.2.0.
 - t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29
   after 20:05 CET.
-- t15's phase-3 gate opens 2026-11-29 18:40 CET at the earliest; it needs 20
-  accepted `held:<lease>` markers.
+- t15 phase 3 is installed; its one-day refusal count is due after
+  2026-12-01 06:31 CET.
 - `waits.jsonl` holds three t23 rows for id `"999999"` and two t27 rows for id
   `4609-0`; t22's Look at filters both.
 
 Held:
 
-- t34 (count after the t33 release): until a relais release containing
-  relais#657 and relais#659 is installed.
-- t15 phase 3: until 2026-11-29 18:40 CET. t26: until 2026-11-29 20:05 CET.
+- t15 (one-day count): until 2026-12-01 06:31 CET.
 
 Next, in order:
 
-1. t15 phase 3 and t26, from the evening of 2026-11-29.
-2. t16 from 2026-12-02. t22 on 2026-12-03. t34 after the relais release.
+1. t26 (due since 2026-11-29 20:05 CET), t34 (relais v0.98.0 installed
+   2026-11-30 06:31 CET; count from then).
+2. t15's day count after 2026-12-01 06:31 CET. t16 from 2026-12-02. t22 on
+   2026-12-03.
 
 Accepted gaps:
 
 - t15's missing round-1 plan-review ledger rows, and t24's panel ledger rows.
+- t15's phase-3 gate could not count "20 accepted markers" (acceptance
+  writes no row); 475 admitted rows with zero bare or refused rows and one
+  live nested probe stood in.
 - #546 fixes the race by fault injection, but does not explain why only the
   real gate failed 4 of 4.
 - t19 was counted over 5.2.0 and 5.4.0, which share the hook path.
@@ -138,6 +152,7 @@ Lessons:
 - A branch that edits a plan carries that plan's `## Code review` profiles to
   the push, even for docs only.
 - A full disk (ENOSPC) stops every agent; sweep worktrees between waves.
+  `CARGO_INCREMENTAL=0` on a relais build and commit gate saves a few GB.
 
 Steps left to the person: none.
 

@@ -43,6 +43,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-11-28 (wave t25–t31): filed f23 (a `git::probe_tests` flake on release PR #557), f24 (29 private doc-link errors block `cargo doc -D warnings`) and f25 (t30's test-import tidy, from the inbox), from host-slot-admission t25, t31 and t30. Next, in order: f02 (due 2026-12-05), f13, f07, then the flakes f09, f08, f10, f14, f15, f16, f18, f22, f23, then f17, f19, f20, f21, f11, f12, f24, f25.
 
+2026-11-30: filed f26 (bump the vendored greengate `^4.11` in duro-app, duro-design-system and greenrack, due 2026-12-03) and f27 (the marker refusal hint names `relais slots`, which does not exist), from host-slot-admission t15 phase 3. f26 goes first, before f02.
+
 ## Not yet specified
 
 ## Out of scope
