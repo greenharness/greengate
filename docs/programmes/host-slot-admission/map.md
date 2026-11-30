@@ -72,8 +72,15 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [relais's stall window: a next step in its message, and two edges of its setting](t36-relais-stall-window-edges.md): all three fixed in relais#659 (unreleased): the stall reason names `[resources] admission_wait_seconds` (above the window) and the variable's precedence, not `greengate slots`; the engine test takes the setting as an argument, never the environment; a non-UTF-8 `GREENHARNESS_SLOT_STALL_S` is said as bad, with its bytes.
 - [greengate holders with no release row in `waits.jsonl`](t37-greengate-unreleased-holders.md): evidence only (#571): 8 of 267 admitted rows (3%) lack a `released` row, all from killed pids; the kernel frees the slot and only `held_ms` is lost. No change.
 - [relais's stall message: its wording, its position, and its length](t38-relais-stall-message-wording.md): relais#660, released in v0.97.0: "once the line moves" became "later"; position stays 0-based; the whole message is pinned by a test.
+- [Count `slot run` stalls 24 hours after the t21 release install](t26-count-slot-run-after-install.md): held. 0 `stalled` of 174 `slot run` rows in the 24 h after 6.1.0 (45 before it); 11 `ceiling` timeouts, each at its caller's `--max-wait` (9 on the 90 s default); same-session re-queues within 30 min fell from 36 to 9 (of 11).
 
 ## Handoff
+
+2026-11-30 CET, t26 closed: held. No `slot run` row ends `stalled` after
+the 6.1.0 install (0 of 174 in the 24 h window); the 11 timeouts all ended at
+their caller's `--max-wait`, 9 of them the 90 s default, and 9 were re-queued
+within 30 min (t21: 36 of 37). Nothing new reopened; the detached-wait item
+under Not yet specified covers the rest.
 
 2026-11-30 06:40 CET, t15 phase 3 shipped (session 3ec85fda). Bare `held`
 is refused: greengate #580 in 6.2.0 (#581) and relais #670 in v0.98.0
@@ -103,8 +110,6 @@ Live state:
 
 - greengate 6.2.0 and relais 0.98.0 are installed (2026-11-30). relais#657,
   #659 and #660 are released and installed; t30 ships in greengate 6.2.0.
-- t26 (24 h count of `slot run` after the 6.1.0 install) is due 2026-11-29
-  after 20:05 CET.
 - t15 phase 3 is installed; its one-day refusal count is due after
   2026-12-01 06:31 CET.
 - `waits.jsonl` holds three t23 rows for id `"999999"` and two t27 rows for id
@@ -116,8 +121,7 @@ Held:
 
 Next, in order:
 
-1. t26 (due since 2026-11-29 20:05 CET), t34 (relais v0.98.0 installed
-   2026-11-30 06:31 CET; count from then).
+1. t34 (relais v0.98.0 installed 2026-11-30 06:31 CET; count from then).
 2. t15's day count after 2026-12-01 06:31 CET. t16 from 2026-12-02. t22 on
    2026-12-03.
 
