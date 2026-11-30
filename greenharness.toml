@@ -10,7 +10,7 @@
 
 [extension]
 name = "greengate"
-version = "6.1.2"
+version = "6.2.0"
 harness = ">=0.3"
 summary = "what a commit or a push may carry: git hooks"
 needs = []

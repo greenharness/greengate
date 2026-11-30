@@ -8,6 +8,14 @@ missing here.
 
 ## Unreleased
 
+## v6.2.0
+
+greengate 6.2.0 ends the held-marker rollout (host-slot-admission t15, phase
+3; #580). A bare `GREENHARNESS_HOST_SLOT=held` now queues instead of skipping
+the queue. It also carries audit fixes (f142, f143, f189). Before installing,
+check that every holder on the machine is greengate 6.0 or later, or relais
+0.96 or later.
+
 A bare `GREENHARNESS_HOST_SLOT=held` no longer skips the host-slot queue
 (host-slot-admission t15, phase 3). Only `held:<lease>` naming a live lease
 does, which every holder from greengate 6.0 and relais 0.96 exports. A bare
