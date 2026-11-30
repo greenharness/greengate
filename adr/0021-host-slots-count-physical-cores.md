@@ -25,14 +25,18 @@ load was below 12: 12 jobs on 6 cores. The load was measured at 30–55 on
 relais linked the crate for the protocol but computed its commands' width
 from its own logical count and its own coordinator cap (4 wide here), and
 read the slot count from its own `host_slots` setting, which a person had to
-keep equal to `greengate.hostSlots` by hand.
+keep equal to `greengate.hostSlots` by hand. relais has since dropped the
+count cap on heavy local work (relais-modularise t11): the host slots and the
+width alone bound it now.
 
 ## Decision
 
 - **One count.** `greenharness_slots::cores()` is the physical core count,
   capped at the logical count, which also honours a cgroup or affinity limit.
-  `logical_cores()` keeps the old count for what still wants it (relais's
-  coordinator cap, relais ADR-0010).
+  `logical_cores()` keeps the old count for what still wants it: relais's
+  coordinator cap on the classes other than heavy local work (relais
+  ADR-0010). Heavy local work has no count cap in relais; the host slots are
+  its only one.
 - **One sizing for every client.** `greenharness_slots::host::resolve` reads
   `greengate.hostCores` and `greengate.hostSlots` with the precedence greengate's
   `host_integer_or` already had. It is pure: greengate passes its cached
