@@ -28,12 +28,14 @@ pub const MARKER_PREFIX: &str = "held:";
 /// The marker a crate before [`LEASE_WRITER_SINCE`] exports: no lease named.
 const BARE: &str = "held";
 
-/// The first greengate release whose holders export `held:<lease>`. Before
-/// it, a greengate holder exports bare `held`, which the reader refuses (t15
-/// phase 3).
-pub(crate) const LEASE_WRITER_SINCE: &str = "5.6";
+/// The first greengate release whose holders export `held:<lease>` (6.0.0;
+/// the 5.6.0 once planned for it never shipped). Before it, a greengate
+/// holder exports bare `held`, which the reader refuses (t15 phase 3).
+pub(crate) const LEASE_WRITER_SINCE: &str = "6.0";
 
-/// The first relais release whose holders export `held:<lease>`.
+/// The first relais release whose holders export `held:<lease>` (0.96.0,
+/// relais#649). A constant of another tool's line: it never moves, since
+/// it names a release already out.
 pub(crate) const RELAIS_LEASE_WRITER_SINCE: &str = "0.96";
 
 /// How much of a marker value a line or a row repeats.
@@ -48,7 +50,9 @@ pub enum Marker {
     /// An ancestor holds a slot: no second queue. The reader always answers
     /// `bare: false`, since the old bare `held` is refused
     /// ([`Refusal::Bare`]); the field stays until the next major so that no
-    /// caller's match breaks.
+    /// caller's match breaks. A caller asks [`Marker::is_held`], never
+    /// `bare`.
+    // holds-until: the next major of this crate drops `bare` (one held state).
     Held { bare: bool },
     /// Set, but naming no live lease: this process queues.
     Refused { given: String, reason: Refusal },
@@ -261,7 +265,7 @@ impl MarkerLog {
     /// time only; `true` when this call wrote it, so the caller prints its
     /// line then. A refused marker writes `marker_refused` with its `reason`;
     /// a `Held { bare: true }`, which the reader no longer returns, writes
-    /// `marker_bare` with none (5.6 to 6.1 wrote it for t15's phase-3 gate,
+    /// `marker_bare` with none (6.0 to 6.1 wrote it for t15's phase-3 gate,
     /// and [`refused_line`] has no line for it); any other marker writes
     /// nothing. Best-effort, as every journal row.
     ///
@@ -272,6 +276,7 @@ impl MarkerLog {
     pub fn record(&self, dir: &Path, tool: &str, marker: &Marker) -> bool {
         let line = match marker {
             Marker::Refused { given, reason } => (given.as_str(), Some(*reason), "marker_refused"),
+            // holds-until: the next major drops `Held::bare`, and this arm.
             Marker::Held { bare: true } => (BARE, None, "marker_bare"),
             Marker::Absent | Marker::Held { bare: false } => return false,
         };
@@ -346,8 +351,8 @@ pub fn refused_line(bin: &str, marker: &Marker) -> Option<String> {
     let hint = match reason {
         Refusal::Bare => {
             format!(
-                "bare held is refused; its holder predates greengate \
-                 {LEASE_WRITER_SINCE} or relais {RELAIS_LEASE_WRITER_SINCE}"
+                "its holder predates greengate {LEASE_WRITER_SINCE} or relais \
+                 {RELAIS_LEASE_WRITER_SINCE}; see: {bin} slots"
             )
         }
         Refusal::DeadPid | Refusal::SlotFree => {
@@ -491,7 +496,7 @@ mod tests {
         assert!(refused(Refusal::Bare)(&bare));
         let line = refused_line("greengate", &bare).unwrap();
         assert!(
-            line.contains("greengate 5.6") && line.contains("relais 0.96"),
+            line.contains("predates greengate 6.0 or relais 0.96; see: greengate slots"),
             "{line}"
         );
         let log = MarkerLog::new();

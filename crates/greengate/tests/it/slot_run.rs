@@ -386,7 +386,10 @@ fn a_bare_marker_is_refused_and_queues() {
         1,
         "{said}"
     );
-    assert!(said.contains("greengate 5.6 or relais 0.96"), "{said}");
+    assert!(
+        said.contains("its holder predates greengate 6.0 or relais 0.96; see: greengate slots"),
+        "{said}"
+    );
     let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
     assert_eq!(
         waits.matches("\"outcome\":\"marker_refused\"").count(),

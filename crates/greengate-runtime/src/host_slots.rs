@@ -640,19 +640,9 @@ fn marker(settings: &crate::config::Settings) -> &greenharness_slots::Marker {
 
 /// Whether an ancestor holds a slot for this run: its `GREENHARNESS_HOST_SLOT`
 /// names a live lease (`greenharness_slots::held_marker`). A bare `held` is
-/// refused (t15 phase 3), so the `marker_bare` branch below no longer fires
-/// from the shipped reader; it stays while `Marker::Held` keeps its `bare`
-/// field.
+/// refused (t15 phase 3): it queues, and `marker_refused_note` journals it.
 pub(crate) fn nested(settings: &crate::config::Settings) -> bool {
-    let marker = marker(settings);
-    if matches!(marker, greenharness_slots::Marker::Held { bare: true }) {
-        settings.marker_log.record(
-            &greenharness_slots::dir(),
-            crate::names::SLOT_HOLDER,
-            marker,
-        );
-    }
-    marker.is_held()
+    marker(settings).is_held()
 }
 
 /// For a command about to queue: when its marker was refused, the journal's

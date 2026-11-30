@@ -270,7 +270,20 @@ the crate on crates.io.
   semver, which would make greengate's next release a major. The field goes
   at the next major. The parked-slot hook fixture the backend seat carried
   already exists (`busy_defers::a_nested_slot_run_under_a_parked_slot_does_not_queue`).
-  The bare hint names both writers (greengate 5.6, relais 0.96).
+  The bare hint names both writers and the slots command: "its holder
+  predates greengate 6.0 or relais 0.96; see: <bin> slots". It names 6.0, not
+  5.6, because greengate's lease writer first shipped in 6.0.0 (5.6.0 never
+  did), so `LEASE_WRITER_SINCE` moves to `6.0`. `nested()` loses its
+  `bare: true` branch, which no reader reaches now; `MarkerLog::record` keeps
+  its arm (an exhaustive match) under a `holds-until:` marker. Phase 3 also
+  touches files its list did not name: `marker.rs`, greengate-runtime
+  `host_slots.rs`, `it/slot_run.rs` (the bare test now asserts the refusal)
+  and `it/busy_defers.rs` (a stale doc). The gate as read is "zero
+  `marker_bare` and zero `marker_refused` across 475 admitted rows, and one
+  nested probe accepted", which stands in for the unreadable 20-accepted
+  count. Until this release nothing printed for a bare marker, so its only
+  warning was the journal row; it counted zero in the window, so the switch
+  stays a minor (6.2.0).
 
 ## Verification
 - Phase 1, unit (crate): a scratch dir with a held slot and a record with
