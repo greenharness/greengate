@@ -22,9 +22,11 @@ pub(crate) const IMAGE_HEX: &str =
 ///
 /// A name it hands out (a Job's slot, a ConfigMap) is taken by an exclusive
 /// create in the shell itself, `( set -C; : > file )`, which is `open` with
-/// `O_EXCL`: the apiserver's AlreadyExists, made atomic. Never `mkdir`: on the
-/// ubuntu-26.04 runner, `mkdir` returned 0 to both of two concurrent callers
-/// in 874 of 2000 paired rounds, so two gates both got slot 0 (f145).
+/// `O_EXCL`: the apiserver's AlreadyExists, made atomic. Never `mkdir`: the
+/// ubuntu-26.04 runner's `mkdir` is uutils coreutils (0.10.0), which returned
+/// 0 to both of two concurrent callers in 874 of 2000 paired rounds, on one
+/// inode, so two gates both got slot 0 (f145). The kernel's mkdir(2) is not
+/// at fault; an external binary is simply not a lock.
 const FAKE_KUBECTL: &str = r#"#!/bin/sh
 D="$FAKE_KUBE_DIR"
 n=$(cat "$D/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$D/n"
