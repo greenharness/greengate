@@ -796,13 +796,13 @@ fn the_removed_hook_flag_is_refused_before_any_write() {
         step_eq!("exit 2", code, 2, "{args:?}: {err}");
         step!("no stdout", out.is_empty(), "{args:?}: {out}");
         step!(
-            "the error first",
-            err.starts_with(&format!("greengate-fleet: unknown argument {unknown:?}\n")),
+            "the usage first",
+            err.starts_with("usage: greengate-fleet"),
             "{args:?}: {err}"
         );
         step!(
-            "then the usage",
-            err.contains("\nusage: greengate-fleet"),
+            "then the error last",
+            err.ends_with(&format!("greengate-fleet: unknown argument {unknown:?}\n")),
             "{args:?}: {err}"
         );
         step!(
