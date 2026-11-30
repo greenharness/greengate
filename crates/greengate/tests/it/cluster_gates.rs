@@ -847,17 +847,24 @@ fn the_fake_accepts_one_of_two_concurrent_creates_of_a_name() {
                 .env("FAKE_KUBE_DIR", &d)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .expect("spawn the fake")
         };
         let racers = [create(), create()];
-        let accepted = racers
+        let ends: Vec<_> = racers
             .into_iter()
-            .filter_map(|mut c| c.wait().ok())
-            .filter(|s| s.success())
-            .count();
+            .map(|c| c.wait_with_output().expect("wait for the fake"))
+            .collect();
+        let accepted = ends.iter().filter(|o| o.status.success()).count();
         assert_eq!(accepted, 1, "round {round}: one create of slot 0 wins");
+        let lost = ends.iter().find(|o| !o.status.success()).unwrap();
+        let why = String::from_utf8_lossy(&lost.stderr);
+        assert!(
+            lost.status.code() == Some(1) && why.contains("(AlreadyExists)"),
+            "round {round}: the other is refused as the apiserver would: {:?} {why}",
+            lost.status
+        );
     }
 }
 
