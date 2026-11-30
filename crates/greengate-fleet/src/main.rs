@@ -469,10 +469,12 @@ fn main() -> ExitCode {
     let args = match parse(&argv, home().as_deref()) {
         Ok(a) => a,
         Err(e) => {
+            // The usage is 46 lines: the error goes after it, so it is the
+            // last thing on the screen rather than scrolled off above it.
+            eprint!("{USAGE}");
             if !e.is_empty() {
                 eprintln!("{FLEET_BIN}: {e}");
             }
-            eprint!("{USAGE}");
             return ExitCode::from(2);
         }
     };
