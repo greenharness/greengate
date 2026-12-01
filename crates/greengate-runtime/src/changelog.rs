@@ -622,7 +622,7 @@ fn run_collect(version: &str, mode: Collect) -> i32 {
 /// Write `text` over `path` through a temp file in the same directory, whose
 /// name carries this process id so two runs never share one.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("md.amont-tmp-{}", std::process::id()));
+    let tmp = path.with_extension(format!("md.tmp-{}", std::process::id()));
     let written = (|| {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
