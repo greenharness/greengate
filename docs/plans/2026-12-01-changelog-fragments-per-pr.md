@@ -70,18 +70,23 @@ skills: `tag-release` runs `amont changelog collect <version>` and commits the r
 relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; a fragment records this PR's own note; `greengate.conf` gets a `warn` pre-push `changelog` check running `amont changelog check`, because a host with amont below 6.3.0 would fail on the unknown verb (raise to `block` once amont 6.3.0 is installed on every host that pushes to relais; record the date in the Outcome); the ticket closes.
 
 ## Phases
-- [ ] Phase 1 — amont: `crates/greengate-runtime/src/changelog.rs`, `crates/greengate-runtime/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/changelog.rs`, `crates/greengate/tests/it/main.rs`, `docs/index.md`, `CHANGELOG.md` (the v6.3.0 note by hand: `tag-release` learns `collect` only in Phase 2), `Cargo.toml`; release v6.3.0 by `tag-release`
+- [x] Phase 1 — amont: `crates/greengate-runtime/src/changelog.rs`, `crates/greengate-runtime/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/changelog.rs`, `crates/greengate/tests/it/main.rs`, `docs/index.md`, `CHANGELOG.md` (the v6.3.0 note by hand: `tag-release` learns `collect` only in Phase 2), `Cargo.toml`; release v6.3.0 by `tag-release`
 - [ ] Phase 2 (starts once v6.3.0 is tagged and installed) — skills: `parts/gate/skills/tag-release/SKILL.md`, `parts/workflow/skills/worktree-task/SKILL.md`, `parts/workflow/skills/worktree-task/plan-template.md`
 - [ ] Phase 3 — relais: `changes/changelog-fragments.md`, `greengate.conf`, `docs/programmes/drive-only/t18-changelog-fragments.md`, `docs/programmes/drive-only/map.md`
 
 ## Decision log
 - 2026-12-01 — verb named `changelog` with `new|collect|check`, as t18 says; ordering by first-parent introduction, because a PR branch's own commit dates do not give merge order. `collect` folds in existing `## Unreleased` text so a repository mid-transition loses nothing.
 - 2026-12-01 — `check` is a command, not a built-in hook, in this ticket: relais wires it through `greengate.conf`; making it a registry check is a later ticket.
+- 2026-12-01 — `changelog new` on a branch containing `/` replaces each `/` with `-` (leading `-` and `.` dropped), because the branch name is the only slug source and `/` cannot be in a file name; tested with `feat/my-thing`.
 
 ## Verification
-- Phase 1: unit and integration tests on a temp git repo: two merges of branches each adding a fragment, in both orders, then `collect` → both entries under `## vX` in merge order, `changes/` gone, `check` exits 0 after and 1 after a hand edit of Unreleased.
+- Phase 1 (observed 2026-12-01: `greengate-runtime` changelog unit tests 13 passed; `greengate --test it changelog` 13 passed; clippy `-D warnings` clean): unit and integration tests on a temp git repo: two merges of branches each adding a fragment, in both orders, then `collect` → both entries under `## vX` in merge order, `changes/` gone, `check` exits 0 after and 1 after a hand edit of Unreleased.
 - Phase 2: a `tag-release` dry run in a temp repo with one fragment: `CHANGELOG.md` has `## vX` with it, `changes/` is gone, the release commit precedes the tag.
 - Phase 3: in relais, two sibling branches each add `changes/*.md`, merge both in either order without a rebase; `amont changelog collect` yields a section the release workflow's awk accepts; `amont list --pushed` on a notes-only change does not list `cargo-test`.
+
+## Implementation review
+- Round 1 (implementation-review, backend, lang:rust, unix): approve-with-changes. Fixed: a failed `git log` exits 1, unreadable or non-UTF-8 entries error, a heading line outside a fence is refused, `collect` finishes a leftover run, `--help` and `--` work after the verb, boolean flag became an enum, names spelled out, closed-pipe test exercises EPIPE.
+- Departures from the Behaviour text, as built: the next-command line goes to stderr; no `LC_ALL=C` (git.rs does not set it, and `-z --format=` output is locale-free); the docs page is `docs/coding-flow.md`, not `docs/index.md`; a reused slug ranks by its last sighting.
 
 ## Outcome
 A driver merges sibling relais PRs with no `CHANGELOG.md` conflict, and each release is built by `amont changelog collect`. Baseline (t16): 24 of 37 main-into-branch events conflicted in `CHANGELOG.md`. Measure over the next relais drive and release: conflicts on `CHANGELOG.md` or `changes/` (target 0) and the release workflow passing on a `collect` release. Roll back (revert the `greengate.conf` check and the `tag-release` step) if a conflict recurs from a fragment PR or a `collect` release fails the `## vX` check.
