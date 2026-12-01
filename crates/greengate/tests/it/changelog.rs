@@ -189,6 +189,17 @@ fn a_heading_in_a_fragment_is_refused_and_a_leftover_run_finishes() {
 }
 
 #[test]
+fn a_note_found_only_under_an_older_release_is_still_collected() {
+    let r = repo();
+    // "old" appears under v1.0.0; a fragment saying the same must still fold in.
+    r.write("changes/s.md", "old\n");
+    assert_eq!(r.run(&["changelog", "collect", "1.1.0"]).code, 0);
+    let text = std::fs::read_to_string(r.path("CHANGELOG.md")).unwrap();
+    let section = &text[text.find("## v1.1.0").unwrap()..text.find("## v1.0.0").unwrap()];
+    assert!(section.contains("old"), "{text}");
+}
+
+#[test]
 fn a_reused_slug_sorts_with_its_new_merge() {
     let r = repo();
     merge_fragment(&r, "a", "fix.md", "Old fix.\n");

@@ -94,9 +94,9 @@ fn parse_version(text: &str) -> Option<String> {
     if nums.len() != 3 || !nums.iter().all(|p| numeric(p)) {
         return None;
     }
-    if let Some(p) = pre {
-        if p.is_empty()
-            || !p
+    if let Some(pre_release) = pre {
+        if pre_release.is_empty()
+            || !pre_release
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         {
@@ -106,29 +106,33 @@ fn parse_version(text: &str) -> Option<String> {
     Some(unprefixed.to_string())
 }
 
-/// Byte ranges of the `## Unreleased` section: `(heading_end, section_end)`.
-/// `heading_end` is just after the heading line's newline (or the text's end);
+/// Byte ranges of the section under `heading`: `(body_start, body_end)`.
+/// `body_start` is just after the heading line's newline (or the text's end);
 /// the section ends at the next `## ` line outside a code fence, or at EOF.
 /// Shared by `collect` and `check`, so the two cannot disagree.
-fn unreleased_section(text: &str) -> Option<(usize, usize)> {
+fn section_of(text: &str, heading: &str) -> Option<(usize, usize)> {
     let mut fence = false;
     let mut pos = 0;
-    let mut heading_end = None;
+    let mut body_start = None;
     for line in text.split_inclusive('\n') {
         let end = pos + line.len();
-        let t = line.trim_end();
-        if is_fence(t) {
+        let trimmed = line.trim_end();
+        if is_fence(trimmed) {
             fence = !fence;
         } else if !fence {
-            match heading_end {
-                None if t == "## Unreleased" => heading_end = Some(end),
-                Some(h) if t.starts_with("## ") => return Some((h, pos)),
+            match body_start {
+                None if trimmed == heading => body_start = Some(end),
+                Some(start) if trimmed.starts_with("## ") => return Some((start, pos)),
                 _ => {}
             }
         }
         pos = end;
     }
-    heading_end.map(|h| (h, text.len()))
+    body_start.map(|start| (start, text.len()))
+}
+
+fn unreleased_section(text: &str) -> Option<(usize, usize)> {
+    section_of(text, "## Unreleased")
 }
 
 /// Is there already a `## v<version>` heading (outside a fence)?
@@ -136,10 +140,10 @@ fn has_version_heading(text: &str, version: &str) -> bool {
     let want = format!("## v{version}");
     let mut fence = false;
     for line in text.lines() {
-        let t = line.trim_end();
-        if is_fence(t) {
+        let trimmed = line.trim_end();
+        if is_fence(trimmed) {
             fence = !fence;
-        } else if !fence && t == want {
+        } else if !fence && trimmed == want {
             return true;
         }
     }
@@ -148,8 +152,13 @@ fn has_version_heading(text: &str, version: &str) -> bool {
 
 /// The `## Unreleased` body, trimmed and with `\n` endings.
 fn unreleased_body(text: &str) -> Option<String> {
-    let (a, b) = unreleased_section(text)?;
-    Some(text[a..b].replace("\r\n", "\n").trim().to_string())
+    let (body_start, body_end) = unreleased_section(text)?;
+    Some(
+        text[body_start..body_end]
+            .replace("\r\n", "\n")
+            .trim()
+            .to_string(),
+    )
 }
 
 /// `CHANGELOG.md` after folding `fragments` (already trimmed, in order) into a
@@ -365,14 +374,16 @@ pub fn command(args: &[OsString]) -> i32 {
             while let Some(word) = remaining.next() {
                 if word == "--base" {
                     match remaining.next() {
-                        Some(value) => base = Some(value.clone()),
+                        Some(base_ref) => base = Some(base_ref.clone()),
                         None => {
                             eprintln!("{BIN}: changelog check: --base needs a ref");
                             return usage();
                         }
                     }
-                } else if let Some(value) = word.strip_prefix("--base=") {
-                    base = Some(value.to_string());
+                } else if let Some(base_ref) = word.strip_prefix("--base=") {
+                    base = Some(base_ref.to_string());
+                } else if word == "--" {
+                    // Flags end here; `check` takes no operands.
                 } else {
                     eprintln!("{BIN}: changelog check: unexpected {word:?}");
                     return usage();
@@ -400,14 +411,14 @@ fn run_new(slug: Option<&str>) -> i32 {
         }
     };
     let slug = match slug {
-        Some(s) => {
-            if !valid_slug(s) {
+        Some(given_slug) => {
+            if !valid_slug(given_slug) {
                 eprintln!(
-                    "{BIN}: changelog new: {s:?} is not a slug: letters, digits, `.`, `_`, `-`, starting with a letter or digit, and not README"
+                    "{BIN}: changelog new: {given_slug:?} is not a slug: letters, digits, `.`, `_`, `-`, starting with a letter or digit, and not README"
                 );
                 return usage();
             }
-            s.to_string()
+            given_slug.to_string()
         }
         None => {
             let branch = crate::git::stdout(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -457,7 +468,7 @@ fn run_new(slug: Option<&str>) -> i32 {
 }
 
 /// Whether `collect` writes, or only says what it would do.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Collect {
     Write,
     DryRun,
@@ -557,8 +568,10 @@ fn run_collect(version: &str, mode: Collect) -> i32 {
     // A run cut off between the write and the deletes leaves the section and
     // the fragments: finish the deletes rather than refuse.
     let unified = changelog.replace("\r\n", "\n");
-    let already_written =
-        has_version_heading(&unified, version) && bodies.iter().all(|body| unified.contains(body));
+    // Only the version's own section counts: a short note may well appear
+    // under an older release.
+    let already_written = section_of(&unified, &format!("## v{version}"))
+        .is_some_and(|(start, end)| bodies.iter().all(|body| unified[start..end].contains(body)));
     if !already_written {
         let new_text = match fold(&changelog, version, &bodies) {
             Ok(text) => text,
@@ -574,7 +587,12 @@ fn run_collect(version: &str, mode: Collect) -> i32 {
             }
         }
     } else {
-        eprintln!("{BIN}: changelog collect: {FILE} already holds these notes under `## v{version}`; removing the fragments");
+        let verb = if mode == Collect::DryRun {
+            "would remove"
+        } else {
+            "removing"
+        };
+        eprintln!("{BIN}: changelog collect: {FILE} already holds these notes under `## v{version}`; {verb} the fragments");
     }
     if mode == Collect::Write {
         let left = remove_fragments(&root, &names);
@@ -806,6 +824,16 @@ mod tests {
             Some("x")
         );
         assert_eq!(unreleased_body("# none\n"), None);
+    }
+
+    #[test]
+    fn a_section_is_found_by_its_own_heading() {
+        let text = "## Unreleased\n\n## v2.0.0\n\nFix.\n\n## v1.0.0\n\nOther.\n";
+        let (start, end) = section_of(text, "## v2.0.0").unwrap();
+        assert_eq!(text[start..end].trim(), "Fix.");
+        assert!(section_of(text, "## v3.0.0").is_none());
+        let (start, end) = section_of(text, "## v1.0.0").unwrap();
+        assert!(!text[start..end].contains("Fix."));
     }
 
     #[test]
