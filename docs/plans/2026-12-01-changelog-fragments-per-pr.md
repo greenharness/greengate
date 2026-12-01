@@ -86,7 +86,7 @@ relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; 
 
 ## Implementation review
 - Round 1 (implementation-review, backend, lang:rust, unix): approve-with-changes. Fixed: a failed `git log` exits 1, unreadable or non-UTF-8 entries error, a heading line outside a fence is refused, `collect` finishes a leftover run, `--help` and `--` work after the verb, boolean flag became an enum, names spelled out, closed-pipe test exercises EPIPE.
-- Departures from the Behaviour text, as built: the next-command line goes to stderr; no `LC_ALL=C` (git.rs does not set it, and `-z --format=` output is locale-free); the docs page is `docs/coding-flow.md`, not `docs/index.md`; a reused slug ranks by its last sighting.
+- Departures from the Behaviour text, as built: the next-command line goes to stderr; no `LC_ALL=C` (git.rs does not set it, and `-z --format=` output is locale-free); the docs page is `docs/coding-flow.md`, not `docs/index.md`; a reused slug ranks by its last sighting; a rerun after a cut-off `collect` (the `## v<version>` section already holds every note) removes the leftover fragments instead of refusing, judged against that section only.
 
 ## Outcome
 A driver merges sibling relais PRs with no `CHANGELOG.md` conflict, and each release is built by `amont changelog collect`. Baseline (t16): 24 of 37 main-into-branch events conflicted in `CHANGELOG.md`. Measure over the next relais drive and release: conflicts on `CHANGELOG.md` or `changes/` (target 0) and the release workflow passing on a `collect` release. Roll back (revert the `greengate.conf` check and the `tag-release` step) if a conflict recurs from a fragment PR or a `collect` release fails the `## vX` check.
