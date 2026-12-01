@@ -185,3 +185,24 @@ require("lint").linters_by_ft = { javascript = { "greengate" }, rust = { "greeng
 [`efm-langserver`](https://github.com/mattn/efm-langserver) and Emacs
 `flycheck` both take the same pattern. `--format json` (`greengate-check-v1`) is
 there if you would rather not parse a line.
+
+## Release notes without merge conflicts
+
+A pull request that edits `CHANGELOG.md` under `## Unreleased` conflicts with
+every sibling that does the same. `greengate changelog` keeps the notes out of
+that file until a release:
+
+- `greengate changelog new [<slug>]` writes `changes/<slug>.md` (the slug
+  defaults to the branch name). Replace the placeholder with the note.
+- `greengate changelog collect <version> [--dry-run]` folds every fragment into
+  a `## v<version>` section below `## Unreleased`, in the order the fragments
+  reached the main line, and deletes them. It stages and commits nothing: the
+  release commit is yours (`git add -A -- CHANGELOG.md changes`).
+- `greengate changelog check [--base <ref>]` exits 1 when `## Unreleased`
+  differs from the merge-base's and is not empty, or a fragment is empty.
+  Declare it as a check in `greengate.conf`, at `warn` until every host that
+  pushes has greengate 6.3.
+
+A fragment is plain markdown with no front matter (a first line of `---` is
+reserved). `changes/*.md` matches no test gate's scope, so a notes-only change
+runs none of them.

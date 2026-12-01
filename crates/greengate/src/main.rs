@@ -168,6 +168,12 @@ const USAGE: &str = concat!(
     "                 steps skipped on it; exits 1 on any drift (CI runs it,\n",
     "                 never skipped)\n",
     "\n",
+    "  changelog      release notes as one file per pull request: `new [<slug>]` writes\n",
+    "                 changes/<slug>.md; `collect <version> [--dry-run]` folds the\n",
+    "                 fragments into `## v<version>` below `## Unreleased` in merge\n",
+    "                 order and deletes them; `check [--base <ref>]` refuses a direct\n",
+    "                 edit under `## Unreleased` and any empty fragment\n",
+    "\n",
     "  add            vendor a pack's declarations into greengate.conf — a pack is a\n",
     "                 git repository carrying a `greengate.pack` of manifest rows.\n",
     "                 Resolves the revision to a commit id, refuses anything that\n",
@@ -217,6 +223,7 @@ enum Sub {
     Cluster,
     Migrate,
     Doctor,
+    Changelog,
 }
 
 impl Sub {
@@ -257,6 +264,7 @@ impl Sub {
             Sub::Cluster => 20,
             Sub::Migrate => 21,
             Sub::Doctor => 22,
+            Sub::Changelog => 23,
         }
     }
 }
@@ -266,7 +274,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 23] = [
+const SUBCOMMANDS: [(&str, Sub); 24] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -290,6 +298,7 @@ const SUBCOMMANDS: [(&str, Sub); 23] = [
     ("cluster", Sub::Cluster),
     ("migrate", Sub::Migrate),
     ("doctor", Sub::Doctor),
+    ("changelog", Sub::Changelog),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -697,6 +706,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Cluster => (&["--watch"], &[]),
         Sub::Migrate => (&["--reverse", "--global", "--tracked"], &[]),
         Sub::Doctor => (&[], &[]),
+        Sub::Changelog => (&["--dry-run", "--help", "-h"], &["--base"]),
     }
 }
 
@@ -862,6 +872,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::Trust => report(greengate_runtime::trust::command(args)),
         Sub::Run => run_mode(args),
         Sub::AgentsMd => agents_md(args),
+        Sub::Changelog => greengate_runtime::changelog::command(args),
         // `amont rehearse` — the push gate on a snapshot of HEAD, in the
         // background. The verb the post-commit hook spawns (`--worker`) and
         // the one a person or agent types to start, follow or stop it.

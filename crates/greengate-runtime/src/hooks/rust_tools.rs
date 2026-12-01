@@ -643,6 +643,10 @@ mod tests {
         assert!(is_rust_path("rustfmt.toml"));
         assert!(!is_rust_path("README.md"));
         assert!(!is_rust_path("src/main.rsx"));
+        // Release-note fragments (`amont changelog`) are not Rust: a notes-only
+        // change must not rerun the test gate.
+        assert!(!is_rust_path("changes/some-note.md"));
+        assert!(!is_rust_path("CHANGELOG.md"));
         // A file merely CONTAINING the name is not the manifest.
         assert!(!is_rust_path("docs/Cargo.toml.md"));
         assert!(!is_rust_path("vendor/NotCargo.toml"));

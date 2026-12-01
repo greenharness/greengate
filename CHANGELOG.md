@@ -8,6 +8,20 @@ missing here.
 
 ## Unreleased
 
+## v6.3.0
+
+greengate 6.3.0 adds `greengate changelog new|collect|check`, release notes as
+one file per pull request (relais drive-only t16: 24 of 26 sibling-merge
+conflicts in one drive were in `CHANGELOG.md`). `new` writes
+`changes/<slug>.md`; `collect <version>` folds the fragments into a `##
+v<version>` section below `## Unreleased` in the order they reached the main
+line, and deletes them, writing `CHANGELOG.md` through a temp file and
+staging nothing; `check` exits 1 when `## Unreleased` was edited directly or a
+fragment is empty. A fragment never conflicts with a sibling or a release, so
+siblings merge in any order. The verb is new: nothing changes for a repository
+that does not call it. Upgrade every host that pushes before declaring `check`
+at `block`.
+
 ## v6.2.0
 
 greengate 6.2.0 ends the held-marker rollout (host-slot-admission t15, phase
