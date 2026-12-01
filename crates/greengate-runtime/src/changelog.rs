@@ -23,8 +23,12 @@ const PLACEHOLDER: &str = "<!-- Release note for this change: one or two sentenc
 /// and `collect` must never be interrupted between its writes and its
 /// deletes by a reader that hung up.
 fn out(line: &str) {
-    let mut o = std::io::stdout().lock();
-    let _ = writeln!(o, "{line}");
+    let mut handle = std::io::stdout().lock();
+    if let Err(e) = writeln!(handle, "{line}") {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("{BIN}: changelog: cannot write to stdout: {e}");
+        }
+    }
 }
 
 /// Text with every `<!-- … -->` span removed. An unterminated comment removes
@@ -49,12 +53,23 @@ fn is_empty_fragment(text: &str) -> bool {
     strip_comments(text).trim().is_empty()
 }
 
-fn valid_slug(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        && !s.eq_ignore_ascii_case("readme")
+/// A character a slug may hold.
+fn is_slug_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// A markdown code-fence line, which opens or closes a fence.
+fn is_fence(line: &str) -> bool {
+    let opener = line.trim_start();
+    opener.starts_with("```") || opener.starts_with("~~~")
+}
+
+fn valid_slug(slug: &str) -> bool {
+    slug.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && slug.chars().all(is_slug_char)
+        && !slug.eq_ignore_ascii_case("readme")
 }
 
 /// A branch name as a slug: characters outside `[A-Za-z0-9._-]` become `-`,
@@ -62,23 +77,17 @@ fn valid_slug(s: &str) -> bool {
 fn slugify(branch: &str) -> String {
     let mapped: String = branch
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '-'
-            }
-        })
+        .map(|c| if is_slug_char(c) { c } else { '-' })
         .collect();
     mapped.trim_start_matches(['-', '.']).to_string()
 }
 
 /// `1.2.3`, `v1.2.3`, `1.2.3-rc.1` → the version without the `v`.
-fn parse_version(s: &str) -> Option<String> {
-    let v = s.strip_prefix('v').unwrap_or(s);
-    let (core, pre) = match v.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (v, None),
+fn parse_version(text: &str) -> Option<String> {
+    let unprefixed = text.strip_prefix('v').unwrap_or(text);
+    let (core, pre) = match unprefixed.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (unprefixed, None),
     };
     let nums: Vec<&str> = core.split('.').collect();
     let numeric = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
@@ -94,7 +103,7 @@ fn parse_version(s: &str) -> Option<String> {
             return None;
         }
     }
-    Some(v.to_string())
+    Some(unprefixed.to_string())
 }
 
 /// Byte ranges of the `## Unreleased` section: `(heading_end, section_end)`.
@@ -108,8 +117,7 @@ fn unreleased_section(text: &str) -> Option<(usize, usize)> {
     for line in text.split_inclusive('\n') {
         let end = pos + line.len();
         let t = line.trim_end();
-        let is_fence = t.trim_start().starts_with("```") || t.trim_start().starts_with("~~~");
-        if is_fence {
+        if is_fence(t) {
             fence = !fence;
         } else if !fence {
             match heading_end {
@@ -129,7 +137,7 @@ fn has_version_heading(text: &str, version: &str) -> bool {
     let mut fence = false;
     for line in text.lines() {
         let t = line.trim_end();
-        if t.trim_start().starts_with("```") || t.trim_start().starts_with("~~~") {
+        if is_fence(t) {
             fence = !fence;
         } else if !fence && t == want {
             return true;
@@ -177,17 +185,19 @@ fn fold(changelog: &str, version: &str, fragments: &[String]) -> Result<String, 
 
 /// Fragment names (`x.md`) in a git-log stream, earliest first. The stream is
 /// `git log --first-parent -m --diff-filter=A --name-only -z --format= --reverse`:
-/// NUL-separated paths, a path repeated if re-added (the first sighting wins).
+/// NUL-separated paths. A path added again after a release was collected
+/// (a reused slug) ranks by its LAST sighting, so it sorts with its new merge.
 fn order_from_log(log: &[u8]) -> Vec<String> {
     let prefix = format!("{DIR}/");
     let mut seen: Vec<String> = Vec::new();
-    for tok in log.split(|b| *b == 0) {
-        let Ok(p) = std::str::from_utf8(tok) else {
+    for token in log.split(|byte| *byte == 0) {
+        let Ok(path) = std::str::from_utf8(token) else {
             continue;
         };
-        let p = p.trim_matches('\n');
-        if let Some(name) = p.strip_prefix(&prefix) {
-            if !name.contains('/') && !seen.iter().any(|s| s == name) {
+        let path = path.trim_matches('\n');
+        if let Some(name) = path.strip_prefix(&prefix) {
+            if !name.contains('/') {
+                seen.retain(|earlier| earlier != name);
                 seen.push(name.to_string());
             }
         }
@@ -212,36 +222,60 @@ fn read_fragments(root: &Path) -> Result<Vec<(String, String)>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("cannot read {DIR}/: {e}")),
     };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if ft.is_file() && name.ends_with(".md") && !name.eq_ignore_ascii_case("README.md") {
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read {DIR}/: {e}"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|raw| format!("{DIR}/{raw:?}: the name is not UTF-8; rename it"))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("cannot read {DIR}/{name}: {e}"))?;
+        if kind.is_file() && name.ends_with(".md") && !name.eq_ignore_ascii_case("README.md") {
             names.push(name);
         }
     }
     names.sort();
     let mut res = Vec::new();
-    for n in names {
-        let text = std::fs::read_to_string(dir.join(&n))
-            .map_err(|e| format!("cannot read {DIR}/{n}: {e}"))?;
-        res.push((n, text));
+    for name in names {
+        let text = std::fs::read_to_string(dir.join(&name))
+            .map_err(|e| format!("cannot read {DIR}/{name}: {e}"))?;
+        res.push((name, text));
     }
     Ok(res)
 }
 
-/// What is wrong with the fragments themselves, one line each.
-fn fragment_problems(fragments: &[(String, String)]) -> Vec<String> {
-    let mut v = Vec::new();
-    for (n, t) in fragments {
-        if t.trim_start().starts_with("---") {
-            v.push(format!(
-                "{DIR}/{n}: starts with `---`, which is reserved for front matter; start with the note's text"
-            ));
-        } else if is_empty_fragment(t) {
-            v.push(format!("{DIR}/{n}: holds no note (only the placeholder or blank); write it or delete the file"));
+/// The first line outside a code fence that would start a `#` or `##` heading:
+/// folded in, it would split the release section the workflow reads.
+fn heading_line(text: &str) -> Option<&str> {
+    let mut fenced = false;
+    for line in text.lines() {
+        if is_fence(line) {
+            fenced = !fenced;
+        } else if !fenced && (line.starts_with("# ") || line.starts_with("## ")) {
+            return Some(line);
         }
     }
-    v
+    None
+}
+
+/// What is wrong with the fragments themselves, one line each.
+fn fragment_problems(fragments: &[(String, String)]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, text) in fragments {
+        if text.trim_start().starts_with("---") {
+            problems.push(format!(
+                "{DIR}/{name}: starts with `---`, which is reserved for front matter; start with the note's text"
+            ));
+        } else if is_empty_fragment(text) {
+            problems.push(format!("{DIR}/{name}: holds no note (only the placeholder or blank); write it or delete the file"));
+        } else if let Some(line) = heading_line(text) {
+            problems.push(format!(
+                "{DIR}/{name}: has the heading {line:?}; a note is plain paragraphs (use `###` or deeper if it needs one)"
+            ));
+        }
+    }
+    problems
 }
 
 fn usage() -> i32 {
@@ -276,53 +310,80 @@ pub fn command(args: &[OsString]) -> i32 {
         eprintln!("{BIN}: changelog: no subcommand (new, collect or check)");
         return usage();
     };
-    let rest = &words[1..];
+    // Flags end at `--`; what follows is operands, whatever it starts with.
+    let (flags, operands): (&[String], &[String]) = match words[1..].iter().position(|w| w == "--")
+    {
+        Some(at) => (&words[1..=at], &words[at + 2..]),
+        None => (&words[1..], &[]),
+    };
+    if flags.iter().any(|w| w == "--help" || w == "-h") || verb == "--help" || verb == "-h" {
+        return help();
+    }
+    let positional: Vec<&String> = flags
+        .iter()
+        .filter(|w| !w.starts_with('-'))
+        .chain(operands.iter())
+        .collect();
     match verb.as_str() {
+        "help" => help(),
         "new" => {
-            if rest.len() > 1 || rest.iter().any(|a| a.starts_with('-')) {
+            if flags.iter().any(|w| w.starts_with('-') && w != "--") || positional.len() > 1 {
                 eprintln!("{BIN}: changelog new: takes at most one slug");
                 return usage();
             }
-            run_new(rest.first().map(String::as_str))
+            run_new(positional.first().map(|w| w.as_str()))
         }
         "collect" => {
-            let dry = rest.iter().any(|a| a == "--dry-run");
-            let pos: Vec<&String> = rest.iter().filter(|a| *a != "--dry-run").collect();
-            if pos.len() != 1 || pos[0].starts_with('-') {
+            let mode = if flags.iter().any(|w| w == "--dry-run") {
+                Collect::DryRun
+            } else {
+                Collect::Write
+            };
+            if let Some(other) = flags
+                .iter()
+                .find(|w| w.starts_with('-') && *w != "--dry-run" && *w != "--")
+            {
+                eprintln!("{BIN}: changelog collect: unknown flag {other:?}");
+                return usage();
+            }
+            if positional.len() != 1 {
                 eprintln!("{BIN}: changelog collect: needs exactly one version (1.2.3 or v1.2.3)");
                 return usage();
             }
-            let Some(version) = parse_version(pos[0]) else {
+            let Some(version) = parse_version(positional[0]) else {
                 eprintln!(
                     "{BIN}: changelog collect: {:?} is not a version (1.2.3, v1.2.3 or 1.2.3-rc.1)",
-                    pos[0]
+                    positional[0]
                 );
                 return usage();
             };
-            run_collect(&version, dry)
+            run_collect(&version, mode)
         }
         "check" => {
             let mut base = None;
-            let mut it = rest.iter();
-            while let Some(a) = it.next() {
-                if a == "--base" {
-                    match it.next() {
-                        Some(v) => base = Some(v.clone()),
+            let mut remaining = flags.iter();
+            while let Some(word) = remaining.next() {
+                if word == "--base" {
+                    match remaining.next() {
+                        Some(value) => base = Some(value.clone()),
                         None => {
                             eprintln!("{BIN}: changelog check: --base needs a ref");
                             return usage();
                         }
                     }
-                } else if let Some(v) = a.strip_prefix("--base=") {
-                    base = Some(v.to_string());
+                } else if let Some(value) = word.strip_prefix("--base=") {
+                    base = Some(value.to_string());
                 } else {
-                    eprintln!("{BIN}: changelog check: unexpected {a:?}");
+                    eprintln!("{BIN}: changelog check: unexpected {word:?}");
                     return usage();
                 }
             }
+            if !operands.is_empty() {
+                eprintln!("{BIN}: changelog check: unexpected {:?}", operands[0]);
+                return usage();
+            }
             run_check(base.as_deref())
         }
-        "--help" | "-h" | "help" => help(),
         other => {
             eprintln!("{BIN}: changelog: unknown subcommand {other:?}");
             usage()
@@ -395,17 +456,38 @@ fn run_new(slug: Option<&str>) -> i32 {
     }
 }
 
-fn run_collect(version: &str, dry: bool) -> i32 {
+/// Whether `collect` writes, or only says what it would do.
+#[derive(Clone, Copy, PartialEq)]
+enum Collect {
+    Write,
+    DryRun,
+}
+
+/// Remove the collected fragments (and `changes/` once empty). The leftovers,
+/// each with the error that kept it.
+fn remove_fragments(root: &Path, names: &[&str]) -> Vec<(String, std::io::Error)> {
+    let mut left = Vec::new();
+    for name in names {
+        if let Err(e) = std::fs::remove_file(root.join(DIR).join(name)) {
+            left.push((name.to_string(), e));
+        }
+    }
+    // Fails while README or a stranger is still in `changes/`; that is fine.
+    drop(std::fs::remove_dir(root.join(DIR))); // reason: only an empty directory goes
+    left
+}
+
+fn run_collect(version: &str, mode: Collect) -> i32 {
     let root = match repo_root() {
-        Ok(r) => r,
+        Ok(root) => root,
         Err(e) => {
             eprintln!("{BIN}: changelog collect: {e}");
             return 1;
         }
     };
-    let root_s = root.to_string_lossy().into_owned();
+    let root_str = root.to_string_lossy().into_owned();
     let fragments = match read_fragments(&root) {
-        Ok(f) => f,
+        Ok(found) => found,
         Err(e) => {
             eprintln!("{BIN}: changelog collect: {e}");
             return 1;
@@ -417,16 +499,14 @@ fn run_collect(version: &str, dry: bool) -> i32 {
     }
     let problems = fragment_problems(&fragments);
     if !problems.is_empty() {
-        for p in &problems {
-            eprintln!("{BIN}: changelog collect: {p}");
+        for problem in &problems {
+            eprintln!("{BIN}: changelog collect: {problem}");
         }
         return 1;
     }
-    let shallow = crate::git::stdout(&["-C", &root_s, "rev-parse", "--is-shallow-repository"])
-        .is_some_and(|s| s == "true");
-    let log = crate::git::stdout_raw(&[
+    let log = match crate::git::stdout_raw_or_why(&[
         "-C",
-        &root_s,
+        &root_str,
         "-c",
         "core.quotepath=off",
         "log",
@@ -439,85 +519,110 @@ fn run_collect(version: &str, dry: bool) -> i32 {
         "--reverse",
         "--",
         DIR,
-    ])
-    .unwrap_or_default();
-    if shallow {
+    ]) {
+        Ok(log) => log,
+        Err(why) => {
+            eprintln!("{BIN}: changelog collect: git log failed: {why}");
+            return 1;
+        }
+    };
+    if crate::git::stdout(&["-C", &root_str, "rev-parse", "--is-shallow-repository"])
+        .is_some_and(|answer| answer == "true")
+    {
         eprintln!("{BIN}: changelog collect: shallow clone: the merge order may be incomplete; unknown fragments go by name");
     }
     let order = order_from_log(&log);
-    let rank = |n: &str| order.iter().position(|o| o == n).unwrap_or(usize::MAX);
+    let rank = |name: &str| order.iter().position(|o| o == name).unwrap_or(usize::MAX);
     let mut sorted: Vec<&(String, String)> = fragments.iter().collect();
     sorted.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
+    let names: Vec<&str> = sorted.iter().map(|(name, _)| name.as_str()).collect();
     let bodies: Vec<String> = sorted
         .iter()
-        .map(|(_, t)| t.replace("\r\n", "\n").trim().to_string())
+        .map(|(_, text)| text.replace("\r\n", "\n").trim().to_string())
         .collect();
 
     let path = root.join(FILE);
     let changelog = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+        Ok(text) => text,
         Err(e) => {
             eprintln!("{BIN}: changelog collect: cannot read {FILE}: {e}");
             return 1;
         }
     };
-    let new_text = match fold(&changelog, version, &bodies) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{BIN}: changelog collect: {e}");
-            return 1;
-        }
+    let prefix = if mode == Collect::DryRun {
+        "dry run: "
+    } else {
+        ""
     };
-    let tag = if dry { "dry run: " } else { "" };
-    if !dry {
-        if let Err(e) = write_atomic(&path, &new_text) {
-            eprintln!("{BIN}: changelog collect: cannot write {FILE}: {e}");
-            return 1;
-        }
-        let mut left = Vec::new();
-        for (n, _) in &sorted {
-            if let Err(e) = std::fs::remove_file(root.join(DIR).join(n)) {
-                left.push((n.clone(), e));
+    // A run cut off between the write and the deletes leaves the section and
+    // the fragments: finish the deletes rather than refuse.
+    let unified = changelog.replace("\r\n", "\n");
+    let already_written =
+        has_version_heading(&unified, version) && bodies.iter().all(|body| unified.contains(body));
+    if !already_written {
+        let new_text = match fold(&changelog, version, &bodies) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("{BIN}: changelog collect: {e}");
+                return 1;
+            }
+        };
+        if mode == Collect::Write {
+            if let Err(e) = write_atomic(&path, &new_text) {
+                eprintln!("{BIN}: changelog collect: cannot write {FILE}: {e}");
+                return 1;
             }
         }
-        let _ = std::fs::remove_dir(root.join(DIR));
+    } else {
+        eprintln!("{BIN}: changelog collect: {FILE} already holds these notes under `## v{version}`; removing the fragments");
+    }
+    if mode == Collect::Write {
+        let left = remove_fragments(&root, &names);
         if !left.is_empty() {
             eprintln!("{BIN}: changelog collect: {FILE} is updated, but these fragments stayed:");
-            for (n, e) in &left {
-                eprintln!("  {DIR}/{n}: {e}");
-                eprintln!("  rm {DIR}/{n}");
+            for (name, e) in &left {
+                eprintln!("  {DIR}/{name}: {e}");
+                eprintln!("  rm {DIR}/{name}");
             }
             eprintln!("then `git add -A -- {FILE} {DIR}`");
             return 1;
         }
     }
-    for (n, _) in &sorted {
-        out(&format!("{tag}collected {DIR}/{n} into ## v{version}"));
+    for name in &names {
+        out(&format!(
+            "{prefix}collected {DIR}/{name} into ## v{version}"
+        ));
     }
-    if dry {
+    if mode == Collect::DryRun {
         out("dry run: nothing written");
     } else {
-        out(&format!("next: git add -A -- {FILE} {DIR}"));
+        eprintln!("next: git add -A -- {FILE} {DIR}");
     }
     0
 }
 
-/// Write `text` over `path` through a temp file in the same directory.
+/// Write `text` over `path` through a temp file in the same directory, whose
+/// name carries this process id so two runs never share one.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("md.amont-tmp");
-    let res = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+    let tmp = path.with_extension(format!("md.amont-tmp-{}", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
         if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            // Keep the mode; a failure to copy it must not lose the release notes.
+            drop(std::fs::set_permissions(&tmp, meta.permissions()));
         }
         std::fs::rename(&tmp, path)
     })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if written.is_err() {
+        // The write error is the one worth reporting; the temp file is best effort.
+        drop(std::fs::remove_file(&tmp));
     }
-    res
+    written
 }
 
 fn run_check(base: Option<&str>) -> i32 {
@@ -688,9 +793,9 @@ mod tests {
     }
 
     #[test]
-    fn the_log_gives_first_sightings_in_order() {
+    fn the_log_gives_last_sightings_in_order() {
         let log = b"changes/b.md\0changes/a.md\0\0changes/b.md\0changes/sub/x.md\0other.md\0";
-        assert_eq!(order_from_log(log), vec!["b.md", "a.md"]);
+        assert_eq!(order_from_log(log), vec!["a.md", "b.md"]);
     }
 
     #[test]
@@ -701,6 +806,13 @@ mod tests {
             Some("x")
         );
         assert_eq!(unreleased_body("# none\n"), None);
+    }
+
+    #[test]
+    fn headings_are_refused_outside_a_fence() {
+        assert!(heading_line("text\n## v9\n").is_some());
+        assert!(heading_line("# Title").is_some());
+        assert!(heading_line("```\n## v9\n```\nok\n### fine\n").is_none());
     }
 
     #[test]

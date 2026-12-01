@@ -60,7 +60,7 @@ fn two_siblings_merge_in_either_order_and_collect_in_merge_order() {
         assert!(text.contains("## Unreleased\n\n## v1.1.0\n\n"), "{text}");
         assert!(!r.path("changes").exists());
         assert!(run
-            .stdout
+            .stderr
             .contains("next: git add -A -- CHANGELOG.md changes"));
         // The deletions stage with the advertised command.
         let add = r.git(&["add", "-A", "--", "CHANGELOG.md", "changes"]);
@@ -160,7 +160,60 @@ fn check_refuses_a_direct_edit_under_unreleased() {
     assert!(bad.says("changelog new"));
     // Default base: no origin, so main.
     assert_eq!(r.run(&["changelog", "check"]).code, 1);
-    assert_eq!(r.run(&["changelog", "check", "--base", "nope"]).code, 1);
+}
+
+#[test]
+fn check_names_an_unresolvable_base() {
+    let r = repo();
+    let run = r.run(&["changelog", "check", "--base", "nope"]);
+    assert_eq!(run.code, 1);
+    assert!(run.says("cannot resolve --base"), "{}", run.output());
+}
+
+#[test]
+fn a_heading_in_a_fragment_is_refused_and_a_leftover_run_finishes() {
+    let r = repo();
+    r.write("changes/h.md", "Note.\n## v9.9.9\n");
+    let bad = r.run(&["changelog", "collect", "1.1.0"]);
+    assert_eq!(bad.code, 1);
+    assert!(bad.says("changes/h.md"));
+    r.write("changes/h.md", "Note.\n");
+    assert_eq!(r.run(&["changelog", "collect", "1.1.0"]).code, 0);
+    // A run cut off after the rename: the section is in, the fragment stayed.
+    r.write("changes/h.md", "Note.\n");
+    let again = r.run(&["changelog", "collect", "1.1.0"]);
+    assert_eq!(again.code, 0, "{}", again.output());
+    assert!(!r.path("changes/h.md").exists());
+    let text = std::fs::read_to_string(r.path("CHANGELOG.md")).unwrap();
+    assert_eq!(text.matches("Note.").count(), 1, "{text}");
+}
+
+#[test]
+fn a_reused_slug_sorts_with_its_new_merge() {
+    let r = repo();
+    merge_fragment(&r, "a", "fix.md", "Old fix.\n");
+    merge_fragment(&r, "b", "other.md", "Other.\n");
+    assert_eq!(r.run(&["changelog", "collect", "1.1.0"]).code, 0);
+    r.git(&["add", "-A"]);
+    r.commit("release 1.1.0");
+    merge_fragment(&r, "c", "zz.md", "Zz.\n");
+    merge_fragment(&r, "d", "fix.md", "New fix.\n");
+    assert_eq!(r.run(&["changelog", "collect", "1.2.0"]).code, 0);
+    let text = std::fs::read_to_string(r.path("CHANGELOG.md")).unwrap();
+    let section = &text[text.find("## v1.2.0").unwrap()..text.find("## v1.1.0").unwrap()];
+    assert!(
+        section.find("Zz.").unwrap() < section.find("New fix.").unwrap(),
+        "{section}"
+    );
+}
+
+#[test]
+fn flags_work_after_the_verb_and_double_dash_ends_them() {
+    let r = repo();
+    assert_eq!(r.run(&["changelog", "collect", "--help"]).code, 0);
+    assert_eq!(r.run(&["changelog", "new", "--help"]).code, 0);
+    assert_eq!(r.run(&["changelog", "new", "--", "-odd"]).code, 2);
+    assert_eq!(r.run(&["changelog", "new", "--", "fine"]).code, 0);
 }
 
 #[test]
@@ -184,10 +237,24 @@ fn check_names_an_empty_fragment() {
 
 #[test]
 fn a_closed_pipe_does_not_panic() {
+    use std::process::Stdio;
     let r = repo();
     r.write("changes/p.md", "Real.\n");
-    // `--help` into a closed stdout: the verb answers without a panic.
-    let run = r.run(&["changelog", "--help"]);
-    assert_eq!(run.code, 0);
-    assert!(!run.stderr.contains("panicked"));
+    // stdout is a pipe whose reader is gone before the verb prints.
+    let mut child = crate::common::amont_cmd()
+        .args(["changelog", "collect", "1.1.0"])
+        .current_dir(r.path(""))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn amont");
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("wait");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    // The binary restores SIGPIPE's default, so it may die of the signal, as
+    // `| head` expects, but never of a panic (101).
+    assert_ne!(out.status.code(), Some(101), "{stderr}");
+    assert!(!r.path("changes/p.md").exists());
 }

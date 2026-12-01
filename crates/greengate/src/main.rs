@@ -706,7 +706,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Cluster => (&["--watch"], &[]),
         Sub::Migrate => (&["--reverse", "--global", "--tracked"], &[]),
         Sub::Doctor => (&[], &[]),
-        Sub::Changelog => (&["--dry-run", "--help", "-h"], &["--base"]),
+        Sub::Changelog => (&["--dry-run", "--help", "-h", "--"], &["--base"]),
     }
 }
 
