@@ -26,6 +26,7 @@ mod branch_protect_early;
 // Host slots are `flock` files: Windows has none, so nothing there defers.
 #[cfg(unix)]
 mod busy_defers;
+mod changelog;
 mod check_verb;
 mod ci_attest_scripts;
 mod cli_dispatch;

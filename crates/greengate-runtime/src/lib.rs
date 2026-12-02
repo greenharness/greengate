@@ -44,6 +44,7 @@ pub mod attest;
 pub mod attest_inputs;
 pub mod bypass;
 pub mod capture;
+pub mod changelog;
 pub mod check;
 pub mod clock;
 pub mod cluster;

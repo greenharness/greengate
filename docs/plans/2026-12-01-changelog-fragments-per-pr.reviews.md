@@ -1,0 +1,7 @@
+# Full reviews: changelog fragments per PR
+
+Round 1 (body 849 words): backend approve-with-changes (blocking: adds=contract; old amont fails a pre-push check; crash order; vacuous move), lang:rust approve-with-changes (placeholder, atomic write, validation, shared parser, git argv, check exit table, MSRV), tui approve-with-changes (refusal messages, dry-run, placeholder, slug, exit 2), unix approve-with-changes (temp+rename, exit codes, streams, SIGPIPE, slug dash, git parsing). All accepted except two: relais Code review stays `none` (the check is warn and the change is markdown plus one conf line) and `--quiet` (nothing needs it).
+
+Round 2: backend, lang:rust, tui, unix approve-with-changes with every round-1 finding resolved; architect (new seat) and po (new seat) approve-with-changes. High findings applied: `--format=` in the git argv, `amont --version` gate in tag-release and Phase 2 ordering, Outcome measure and rollback, the block trigger for the relais check. Backend re-ran on the final body: approve-with-changes, no blocker.
+
+Carried into implementation (medium or low): same-directory temp file with `sync_all`; exact `rm` lines on a failed delete; `dry run:` prefix; shallow-clone warning; reserved leading `---`; README in any case and symlinks ignored; `writeln!` for stdout; exit 2 messages naming `--help`; rollback must collect pending fragments first; a `Block raised on` slot; one baseline denominator (26 of 37 conflicted, 24 in CHANGELOG.md); Phase 3 sibling test in a scratch clone of relais.
