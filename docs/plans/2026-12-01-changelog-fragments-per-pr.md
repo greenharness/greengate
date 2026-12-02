@@ -65,13 +65,13 @@ Every refusal on stderr says what, why and the next command. Exit codes: 0 done,
 
 `changes/` is out of every test gate's inputs: amont's `cargo-test` scope is `.rs`, `Cargo.*`, toolchain files, and relais's lists `*.rs,*.toml,Cargo.lock,*.ts,*.json,claude-plugin/**/*.md,crates/**/*.md`; none matches `changes/*.md`. A test pins it for amont's built-in scope; Verification shows relais's.
 
-skills: `tag-release` runs `amont changelog collect <version>` and commits the result before the tag (after checking `amont --version` is at least 6.3.0, else it stops and names the upgrade; a repository with no `changes/` keeps its manual `CHANGELOG.md` step); worktree-task F1 says a `CHANGELOG.md` conflict means a fragment was missed, and F8 and the plan template name `amont changelog new` for a user-visible change.
+skills: `tag-release` runs `amont changelog collect <version>` and commits the result before the tag (after checking `amont --version` is at least 6.3.1, else it stops and names the upgrade; a repository with no `changes/` keeps its manual `CHANGELOG.md` step); worktree-task F1 says a `CHANGELOG.md` conflict means a fragment was missed, and F8 and the plan template name `amont changelog new` for a user-visible change.
 
-relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; a fragment records this PR's own note; `greengate.conf` gets a `warn` pre-push `changelog` check running `amont changelog check`, because a host with amont below 6.3.0 would fail on the unknown verb (raise to `block` once amont 6.3.0 is installed on every host that pushes to relais; record the date in the Outcome); the ticket closes.
+relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; a fragment records this PR's own note; `greengate.conf` gets a `warn` pre-push `changelog` check running `amont changelog check`, because a host with amont below 6.3.1 would fail on the unknown verb (raise to `block` once amont 6.3.1 is installed on every host that pushes to relais; record the date in the Outcome); the ticket closes.
 
 ## Phases
-- [x] Phase 1 — amont: `crates/greengate-runtime/src/changelog.rs`, `crates/greengate-runtime/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/changelog.rs`, `crates/greengate/tests/it/main.rs`, `docs/index.md`, `CHANGELOG.md` (the v6.3.0 note by hand: `tag-release` learns `collect` only in Phase 2), `Cargo.toml`; release v6.3.0 by `tag-release`
-- [ ] Phase 2 (starts once v6.3.0 is tagged and installed) — skills: `parts/gate/skills/tag-release/SKILL.md`, `parts/workflow/skills/worktree-task/SKILL.md`, `parts/workflow/skills/worktree-task/plan-template.md`
+- [x] Phase 1 — amont: `crates/greengate-runtime/src/changelog.rs`, `crates/greengate-runtime/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/changelog.rs`, `crates/greengate/tests/it/main.rs`, `docs/index.md`, `CHANGELOG.md` (the v6.3.0 note by hand: `tag-release` learns `collect` only in Phase 2), `Cargo.toml`; release v6.3.1 by `tag-release` (v6.3.0 was tagged but never published; see the Decision log)
+- [ ] Phase 2 (starts once v6.3.1 is installed) — skills: `parts/gate/skills/tag-release/SKILL.md`, `parts/workflow/skills/worktree-task/SKILL.md`, `parts/workflow/skills/worktree-task/plan-template.md`
 - [ ] Phase 3 — relais: `changes/changelog-fragments.md`, `greengate.conf`, `docs/programmes/drive-only/t18-changelog-fragments.md`, `docs/programmes/drive-only/map.md`
 
 ## Decision log
