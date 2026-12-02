@@ -70,7 +70,7 @@ skills: `tag-release` runs `amont changelog collect <version>` and commits the r
 relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; a fragment records this PR's own note; `greengate.conf` gets a `warn` pre-push `changelog` check running `amont changelog check`, because a host with amont below 6.3.1 would fail on the unknown verb (raise to `block` once amont 6.3.1 is installed on every host that pushes to relais; record the date in the Outcome); the ticket closes.
 
 ## Phases
-- [x] Phase 1 — amont: `crates/greengate-runtime/src/changelog.rs`, `crates/greengate-runtime/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/changelog.rs`, `crates/greengate/tests/it/main.rs`, `docs/index.md`, `CHANGELOG.md` (the v6.3.0 note by hand: `tag-release` learns `collect` only in Phase 2), `Cargo.toml`; release v6.3.1 by `tag-release` (v6.3.0 was tagged but never published; see the Decision log)
+- [x] Phase 1 — amont: `crates/greengate-runtime/src/changelog.rs`, `crates/greengate-runtime/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/changelog.rs`, `crates/greengate/tests/it/main.rs`, `docs/index.md`, `CHANGELOG.md` (the v6.3.0 note by hand: `tag-release` learns `collect` only in Phase 2), `Cargo.toml`, `greenharness.toml`; release v6.3.1 by `tag-release` (v6.3.0 was tagged but never published; see the Decision log)
 - [ ] Phase 2 (starts once v6.3.1 is installed) — skills: `parts/gate/skills/tag-release/SKILL.md`, `parts/workflow/skills/worktree-task/SKILL.md`, `parts/workflow/skills/worktree-task/plan-template.md`
 - [ ] Phase 3 — relais: `changes/changelog-fragments.md`, `greengate.conf`, `docs/programmes/drive-only/t18-changelog-fragments.md`, `docs/programmes/drive-only/map.md`
 
@@ -82,6 +82,7 @@ relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; 
 
 ## Verification
 - Phase 1 (observed 2026-12-01: `greengate-runtime` changelog unit tests 14 passed; `greengate --test it changelog` 14 passed; clippy `-D warnings` clean): unit and integration tests on a temp git repo: two merges of branches each adding a fragment, in both orders, then `collect` → both entries under `## vX` in merge order, `changes/` gone, `check` exits 0 after and 1 after a hand edit of Unreleased.
+- Phase 1, release v6.3.1: pending until the tag's run. Expected: the release run's guard finds 6.3.1 in `Cargo.toml`, in `greenharness.toml` `[extension] version` and as `## v6.3.1` in `CHANGELOG.md`, and publishes. Actual: recorded in a docs commit after the run's `conclusion` is read (due before Phase 2 starts). The drift guard itself is follow-up f33, due 2026-12-16.
 - Phase 2: a `tag-release` dry run in a temp repo with one fragment: `CHANGELOG.md` has `## vX` with it, `changes/` is gone, the release commit precedes the tag.
 - Phase 3: in relais, two sibling branches each add `changes/*.md`, merge both in either order without a rebase; `amont changelog collect` yields a section the release workflow's awk accepts; `amont list --pushed` on a notes-only change does not list `cargo-test`.
 
