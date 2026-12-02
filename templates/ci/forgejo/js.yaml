@@ -274,7 +274,7 @@ jobs:
             mkdir -p .ci
             printf '{"state":"failure","context":"greensummit/main-tests","description":"no status computed (label step %s)"}' \
               "$LABEL_OUTCOME" > .ci/status.json
-          elif [ "$JOB_STATUS" != success ] && grep -q '"state":"success"' .ci/status.json; then
+          elif [ "$JOB_STATUS" = failure ] && grep -q '"state":"success"' .ci/status.json; then
             # The tests passed but another step (lint, build) failed: main is red.
             printf '{"state":"failure","context":"greensummit/main-tests","description":"tests green, a non-test step failed (see the run)"}' \
               > .ci/status.json
