@@ -258,9 +258,14 @@ fn announce_skips(settings: &crate::config::Settings, manifest_file: &str, dropp
     // and held-back get their own sentences. A name both sources suppress
     // is announced as the machine's: the local decision is the nearer one.
     let (machine, _policy) = crate::skips_by_source(settings);
-    let (yours, theirs): (Vec<&&str>, Vec<&&str>) = dropped
+    let (yours, rest): (Vec<&&str>, Vec<&&str>) = dropped
         .iter()
         .partition(|name| machine.iter().any(|s| crate::skip_suppresses(name, s)));
+    // The project mode's drops get their own line: neither this machine nor a
+    // `skip` line decided them, the repository's mode did (ADR-0094).
+    let mode = crate::project_mode::ProjectMode::of(settings.policy());
+    let (by_mode, theirs): (Vec<&&str>, Vec<&&str>) =
+        rest.into_iter().partition(|name| mode.drops_check(name));
     let say = |names: &[&&str], via: &str| {
         if names.is_empty() {
             return;
@@ -275,6 +280,7 @@ fn announce_skips(settings: &crate::config::Settings, manifest_file: &str, dropp
         );
     };
     say(&yours, "hook.skip");
+    say(&by_mode, &format!("mode {mode}"));
     say(&theirs, manifest_file);
 }
 

@@ -36,6 +36,43 @@ pub fn has_markers(text: &str) -> bool {
 /// become a second, driftable copy of the rule. What the block says and what
 /// the hook rejects are the same constant.
 pub fn generate_block(settings: &crate::config::Settings) -> String {
+    generate_block_for(settings, None)
+}
+
+/// The project-mode paragraph (ADR-0094), only for a manifest that declares
+/// a mode: every repository without the key keeps its block byte for byte.
+/// It describes what the file declares, trusted or not, so the block does
+/// not differ between a machine that trusts the file and one that does not.
+fn mode_paragraph(mode: Option<crate::project_mode::ProjectMode>) -> String {
+    use crate::project_mode::ProjectMode;
+    match mode {
+        None => String::new(),
+        Some(ProjectMode::Rnd) => {
+            "This repository runs in project mode `rnd` (decisions ADR-0094): commit\n\
+and push run every gate except the test gates. A pull request's CI only\n\
+verifies the push gate's signed attestation of its head and posts the\n\
+status `greensummit/push-gate`, which is its green; the full suite runs on\n\
+each merge to main, and a red main is fixed forward. Run the tests your\n\
+change needs yourself before pushing.\n\
+\n"
+            .to_string()
+        }
+        Some(ProjectMode::Maintenance) => {
+            "This repository runs in project mode `maintenance` (decisions ADR-0094):\n\
+every gate runs at commit and push, and CI runs the full suite on every\n\
+pull request.\n\
+\n"
+            .to_string()
+        }
+    }
+}
+
+/// [`generate_block`] for a repository whose manifest declares `mode`.
+pub fn generate_block_for(
+    settings: &crate::config::Settings,
+    mode: Option<crate::project_mode::ProjectMode>,
+) -> String {
+    let mode_paragraph = mode_paragraph(mode);
     let clocks = |secs: u64| match secs {
         0 => "no limit".to_string(),
         s => crate::hooks::common::human_secs(s),
@@ -105,6 +142,7 @@ it is the timeout. Run both bare and check the effect (`git log --oneline\n\
 reports the pipe's exit status, so a killed or rejected run reads as\n\
 success.\n\
 \n\
+{mode_paragraph}\
 Never bypass with `--no-verify`. To change enforcement, downgrade it\n\
 intentionally instead:\n\
 \n\
@@ -261,7 +299,20 @@ fn desired_with(existing: &str, block: &str) -> Result<String, MarkerState> {
 }
 
 pub fn write(settings: &crate::config::Settings, path: &Path) -> Result<(), String> {
-    write_with(path, &generate_block(settings))
+    write_with(
+        path,
+        &generate_block_for(settings, declared_mode_beside(path)),
+    )
+}
+
+/// The mode the manifest beside `path` (the repository root holding
+/// AGENTS.md) declares.
+fn declared_mode_beside(path: &Path) -> Option<crate::project_mode::ProjectMode> {
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    crate::project_mode::declared_in(root)
 }
 
 /// Write the CLAUDE.md signpost.
@@ -294,7 +345,10 @@ pub enum CheckResult {
 }
 
 pub fn check(settings: &crate::config::Settings, path: &Path) -> Result<CheckResult, String> {
-    check_with(path, &generate_block(settings))
+    check_with(
+        path,
+        &generate_block_for(settings, declared_mode_beside(path)),
+    )
 }
 
 /// Is the CLAUDE.md signpost the one this binary generates?
@@ -533,5 +587,63 @@ mod tests {
             CheckResult::Drifted
         );
         let _ = std::fs::remove_file(&scratch_file); // best-effort: a scratch path; absent or left behind is harmless
+    }
+
+    /// No declared mode, no paragraph: every repository without the key
+    /// keeps its block byte for byte. A declared mode adds one paragraph,
+    /// before the bypass rule, and changes nothing else.
+    #[test]
+    fn the_mode_paragraph_appears_only_for_a_declared_mode() {
+        use crate::project_mode::ProjectMode;
+        let plain = generate_block(&test_settings());
+        assert_eq!(generate_block_for(&test_settings(), None), plain);
+        assert!(!plain.contains("project mode"));
+        let rnd = generate_block_for(&test_settings(), Some(ProjectMode::Rnd));
+        assert!(rnd.contains("project mode `rnd`"));
+        assert!(rnd.contains("`greensummit/push-gate`"));
+        let para = rnd.find("project mode `rnd`").unwrap();
+        assert!(para < rnd.find("Never bypass").unwrap());
+        assert_eq!(
+            rnd.replace(&mode_paragraph(Some(ProjectMode::Rnd)), ""),
+            plain
+        );
+        let maint = generate_block_for(&test_settings(), Some(ProjectMode::Maintenance));
+        assert_eq!(
+            maint.replace(&mode_paragraph(Some(ProjectMode::Maintenance)), ""),
+            plain
+        );
+        for line in ProjectMode::ALL.into_iter().flat_map(|m| {
+            mode_paragraph(Some(m))
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        }) {
+            assert!(line.chars().count() <= 80, "{line:?} is wider than 80");
+        }
+    }
+
+    /// `check` reads the mode from the manifest beside AGENTS.md, so a
+    /// repository that declares `rnd` is in step only with the paragraph.
+    #[test]
+    fn check_reads_the_mode_beside_the_file() {
+        let dir = std::env::temp_dir().join(format!("gg-agents-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a stale scratch dir
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("greengate.conf"), "set mode rnd\n").unwrap();
+        let path = dir.join("AGENTS.md");
+        std::fs::write(&path, generate_block(&test_settings())).unwrap();
+        assert_eq!(
+            check(&test_settings(), &path).unwrap(),
+            CheckResult::Drifted
+        );
+        write(&test_settings(), &path).unwrap();
+        assert_eq!(
+            check(&test_settings(), &path).unwrap(),
+            CheckResult::MatchesGenerated
+        );
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("project mode `rnd`"));
+        let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup of the scratch dir
     }
 }

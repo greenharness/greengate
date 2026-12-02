@@ -2,6 +2,14 @@
 # tools amont runs locally, called directly, in a node container. Copy into
 # .forgejo/workflows/ and prune what you don't use.
 # See https://greenharness.github.io/greengate/ci.html
+#
+# Project mode (decisions ADR-0094): a repository whose greengate.conf says
+# `set mode rnd` runs only the `mode` job on a pull request — it verifies the
+# push gate's signed note on the head and posts the commit status
+# `greensummit/push-gate`, which is that pull request's green — and the full
+# set on each push to main, where failing tests are labelled new or still
+# failing and summed up in the status `greensummit/main-tests`. Any other
+# repository (`maintenance`, or no `set mode`) runs everything everywhere.
 name: checks
 
 on:
@@ -10,12 +18,113 @@ on:
     tags: ["v*"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  mode:
+    runs-on: docker
+    container:
+      image: node:lts
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write # greensummit/push-gate
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      full: ${{ steps.mode.outputs.full }}
+    steps:
+      # The head, not a merge preview: the push gate signed the head.
+      - uses: https://code.forgejo.org/actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # A pull request is `rnd` only when its base branch AND its head say so,
+      # so a pull request that switches the mode is judged in `maintenance`.
+      - id: mode
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          # >>> greengate project mode (keep every copy identical)
+          gg_mode() {
+            local f n
+            for f in greengate.conf amont.conf; do
+              if git cat-file -e "$1:$f" 2>/dev/null; then
+                n=$(git show "$1:$f" | tr -d '\r' | awk '{$1=$1} tolower($0) ~ /^set mode / {print tolower($0)}')
+                if [ "$n" = "set mode rnd" ]; then echo rnd; else echo maintenance; fi
+                return 0
+              fi
+            done
+            echo maintenance
+          }
+          # <<< greengate project mode
+          mode=$(gg_mode HEAD)
+          why="greengate.conf of this commit"
+          if [ "$EVENT" = pull_request ]; then
+            base=maintenance
+            if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF" 2>/dev/null; then
+              base=$(gg_mode FETCH_HEAD)
+            fi
+            if [ "$mode" = rnd ] && [ "$base" != rnd ]; then
+              mode=maintenance
+              why="base does not declare rnd yet"
+            fi
+          fi
+          full=true
+          if [ "$mode" = rnd ] && [ "$EVENT" = pull_request ]; then full=false; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "mode: $mode ($why)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ "$full" = false ]; then
+            # ci.a-deferred-job-says-so: what this pull request leaves to main.
+            echo "deferred to main: eslint, typecheck, test:unit, test, npm audit (every platform)" \
+              | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+      - id: pushgate
+        if: steps.mode.outputs.full == 'false'
+        uses: https://github.com/greenharness/greensummit@v2
+        with:
+          platform: any # the push gate ran on the laptop; any platform proves it ran
+      - name: greensummit/push-gate
+        if: steps.mode.outputs.full == 'false'
+        shell: bash
+        env:
+          GATES: ${{ steps.pushgate.outputs.gates }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+            state=success desc="push gate verified on this tree"
+          else
+            state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
+          fi
+          body=$(printf '{"state":"%s","context":"greensummit/push-gate","description":"%s","target_url":"%s"}' \
+            "$state" "$desc" "$RUN_URL")
+          api="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
+          code=$(curl -sS -o status.out -w '%{http_code}' -X POST \
+            -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+            -d "$body" "$api/repos/$GITHUB_REPOSITORY/statuses/$SHA")
+          case "$code" in
+            2*) echo "greensummit/push-gate: $state on ${SHA:0:7}" ;;
+            *) echo "::error::posting greensummit/push-gate failed: HTTP $code"; cat status.out; exit 1 ;;
+          esac
+          echo "$desc" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          [ "$state" = success ]
+
   js:
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: docker
     container:
       image: node:lts
     timeout-minutes: 20
+    permissions:
+      contents: read
+      statuses: write # greensummit/main-tests, rnd only
     steps:
       - uses: https://code.forgejo.org/actions/checkout@v4
       # amont.attest: when every pre-push block gate passed locally, amont
@@ -41,15 +150,126 @@ jobs:
       - run: npx --no-install eslint --max-warnings 0 . # pre-commit-lint-js — delete if no eslint config
       # pre-push-run-tests-js runs whichever gate scripts the package defines,
       # cheapest first; --if-present mirrors "only what the repo declares".
+      # In `rnd` the push gate dropped it, so nothing covers these here.
       - run: npm run typecheck --if-present
         if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test:unit --if-present
         if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test --if-present
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ needs.mode.outputs.mode != 'rnd' && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+      # rnd: the same suite, with a JSON report the labelling step reads.
+      # Shown for vitest; for jest use `-- --json --outputFile=.ci/test-report.json`.
+      - id: test
+        if: ${{ needs.mode.outputs.mode == 'rnd' }}
+        run: mkdir -p .ci && npm run test -- --reporter=default --reporter=json --outputFile=.ci/test-report.json
+
+      # rnd main only: label each failing test new or still failing against
+      # the previous main run's list (ci.red-rnd-main-is-fixed-forward), and
+      # post greensummit/main-tests, which the next merging agent reads.
+      - id: baseline
+        if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
+        uses: https://code.forgejo.org/actions/cache/restore@v4
+        with:
+          path: .ci/baseline
+          key: rnd-main-failures-${{ github.sha }}
+          restore-keys: rnd-main-failures-
+      - id: label
+        if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          set -euo pipefail
+          # >>> greengate red-main labels (keep every copy identical)
+          node - <<'GG_LABEL'
+          const fs = require("fs"), path = require("path");
+          const sha = process.env.GITHUB_SHA, outcome = process.env.TEST_OUTCOME || "skipped";
+          const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+          const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+          const report = read(".ci/test-report.json"), base = read(".ci/baseline/failures.json");
+          const lines = [];
+          let state, desc, save = null;
+          const failing = [];
+          for (const f of (report && report.testResults) || []) {
+            const file = path.relative(process.cwd(), f.name || "");
+            const failed = (f.assertionResults || []).filter((a) => a.status === "failed");
+            for (const a of failed) failing.push(clean(`${file} > ${a.fullName}`));
+            if (!failed.length && f.status === "failed") failing.push(clean(file));
+          }
+          if (!report) {
+            state = "failure";
+            desc = `no report (test step ${outcome}); see the run summary`;
+          } else if (!failing.length && outcome === "success") {
+            state = "success";
+            desc = "main green";
+            save = { sha, red_since: null, failing: {} };
+          } else if (!failing.length) {
+            state = "failure";
+            desc = `no failing test id (test step ${outcome}); see the run summary`;
+          } else {
+            const prev = base && base.failing, out = {}, fresh = [], still = [];
+            for (const id of failing) {
+              if (prev && prev[id]) {
+                out[id] = prev[id];
+                still.push(id);
+                lines.push(`still failing since ${prev[id].slice(0, 7)}: ${id}`);
+              } else {
+                out[id] = sha;
+                fresh.push(id);
+                lines.push(base ? `new since ${base.sha.slice(0, 7)}: ${id}` : `new (no baseline): ${id}`);
+              }
+            }
+            const since = (base && base.red_since) || sha;
+            const shown = fresh.length ? fresh : still;
+            let text = `red main since ${since.slice(0, 7)}:`, n = 0;
+            for (const id of shown) {
+              const more = ` +${shown.length - n} more`;
+              if ((text + " " + id).length + (n + 1 < shown.length ? more.length : 0) > 140) {
+                text += more;
+                break;
+              }
+              text += " " + id;
+              n++;
+            }
+            state = "failure";
+            desc = text.slice(0, 140);
+            save = { sha, red_since: since, failing: out };
+          }
+          lines.unshift(`greensummit/main-tests: ${state}: ${desc}`);
+          console.log(lines.join("\n"));
+          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          fs.mkdirSync(".ci/baseline", { recursive: true });
+          fs.writeFileSync(".ci/status.json", JSON.stringify({ state, context: "greensummit/main-tests", description: desc }));
+          if (save) fs.writeFileSync(".ci/baseline/failures.json", JSON.stringify(save));
+          fs.appendFileSync(process.env.GITHUB_OUTPUT || "/dev/null", `save=${save ? "true" : "false"}\n`);
+          GG_LABEL
+          # <<< greengate red-main labels
+      - if: ${{ always() && steps.label.outputs.save == 'true' }}
+        uses: https://code.forgejo.org/actions/cache/save@v4
+        with:
+          path: .ci/baseline
+          key: rnd-main-failures-${{ github.sha }}
+      - name: greensummit/main-tests
+        if: ${{ always() && steps.label.outcome == 'success' }}
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          api="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
+          code=$(curl -sS -o status.out -w '%{http_code}' -X POST \
+            -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+            --data @.ci/status.json "$api/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA")
+          case "$code" in
+            2*) ;;
+            *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out; exit 1 ;;
+          esac
 
   # pre-push-audit-js's split: advisory on branches, blocking on a v* release.
+  # An `rnd` pull request skips it (the push gate ran audit-js); main runs it.
   audit:
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: docker
     container:
       image: node:lts

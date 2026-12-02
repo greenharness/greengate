@@ -110,6 +110,10 @@ pub enum ParseError {
     /// policy: a list that silently meant something else would skip a member's
     /// tests that nothing ran.
     BadRootRunsMembers(String),
+    /// `set mode` other than `rnd`/`maintenance`, or set twice (ADR-0094).
+    /// Strict like `onBusy`: a mode that silently meant something else would
+    /// drop the test gates, or keep them, without saying so.
+    BadProjectMode(String),
     /// A `pre-push` line asked to rewrite files.
     ///
     /// Refused HERE, beside `NameTaken` and `Duplicate`, rather than as a
@@ -181,6 +185,7 @@ impl std::fmt::Display for ParseError {
             ParseError::BadPlanExempt(why) => write!(f, "set planExempt: {why}"),
             ParseError::BadBusyPolicy { key, why } => write!(f, "set {key}: {why}"),
             ParseError::BadRootRunsMembers(why) => write!(f, "set rootRunsMembers: {why}"),
+            ParseError::BadProjectMode(why) => write!(f, "set mode: {why}"),
             ParseError::UnsettableKey(k) => write!(
                 f,
                 "set {k:?} is not a policy-settable key — see docs/custom-checks.md"
@@ -555,6 +560,11 @@ pub const SETTABLE: &[&str] = &[
     // greengate.executor local` may turn it off, never on.
     "executor",
     "clusterPrepare",
+    // The repository's project mode (ADR-0094): `rnd` or `maintenance`.
+    // Policy, so effective only from a trusted manifest, and read only from
+    // there: `git config greengate.mode` is never consulted
+    // (`project_mode::ProjectMode::of`). Strict and set once.
+    "mode",
 ];
 
 impl PolicyLine {
@@ -1751,6 +1761,9 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
                     Some(canonical) if *canonical == "rootRunsMembers" => {
                         parse_root_runs_members(manifest, lineno, value, earlier)
                     }
+                    Some(canonical) if *canonical == "mode" => {
+                        parse_project_mode(manifest, lineno, value, earlier)
+                    }
                     Some(canonical) => Line::Policy {
                         what: PolicyLine::Set {
                             key: format!("greengate.{canonical}"),
@@ -1925,6 +1938,38 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
         program,
         args: argv.collect(),
     })
+}
+
+/// `set mode rnd` or `set mode maintenance` (ADR-0094): strict and set once,
+/// stored lowercase under [`crate::project_mode::KEY`].
+fn parse_project_mode(manifest: &str, lineno: usize, value: &str, earlier: &[Line]) -> Line {
+    use crate::project_mode::{ProjectMode, KEY};
+    let broken = |why: String| {
+        broken_at(
+            lineno,
+            format!("{manifest}:{lineno}"),
+            None,
+            ParseError::BadProjectMode(why),
+        )
+    };
+    let twice = earlier
+        .iter()
+        .any(|l| matches!(l, Line::Policy { what: PolicyLine::Set { key, .. }, .. } if key == KEY));
+    if twice {
+        return broken("it is set twice".to_string());
+    }
+    match ProjectMode::parse(value) {
+        Some(mode) => Line::Policy {
+            what: PolicyLine::Set {
+                key: KEY.to_string(),
+                value: mode.as_str().to_string(),
+            },
+            lineno,
+        },
+        None => broken(format!(
+            "the value is `rnd` or `maintenance`, not {value:?}"
+        )),
+    }
 }
 
 /// The key `set rootRunsMembers` stores its value under: the parser, the
@@ -3453,6 +3498,46 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// `set mode` is exactly `rnd` or `maintenance`, any case, stored
+    /// lowercase, once (ADR-0094); anything else is a broken line.
+    #[test]
+    fn project_mode_is_strict_and_set_once() {
+        let set = |line: &Line| match line {
+            Line::Policy {
+                what: PolicyLine::Set { key, value },
+                ..
+            } => Some((key.clone(), value.clone())),
+            _ => None,
+        };
+        for (text, want) in [
+            ("set mode rnd", "rnd"),
+            ("set mode RND", "rnd"),
+            ("set Mode Maintenance", "maintenance"),
+        ] {
+            let lines = parse_lines(text);
+            assert_eq!(
+                set(&lines[0]),
+                Some(("greengate.mode".into(), want.into())),
+                "{text:?}"
+            );
+        }
+        for bad in ["set mode r&d", "set mode rnd # fast", "set mode fast"] {
+            let lines = parse_lines(bad);
+            assert!(set(&lines[0]).is_none(), "{bad:?} must not be a policy");
+            assert!(
+                matches!(why(&lines[0]), ParseError::BadProjectMode(_)),
+                "{bad:?}"
+            );
+        }
+        let lines = parse_lines("set mode rnd\nset mode maintenance\n");
+        assert!(set(&lines[0]).is_some());
+        assert!(matches!(why(&lines[1]), ParseError::BadProjectMode(w) if w.contains("twice")));
+        assert_eq!(
+            why(&parse_lines("set mode fast")[0]).to_string(),
+            "set mode: the value is `rnd` or `maintenance`, not \"fast\""
+        );
     }
 
     /// `onBusy` is exactly `wait` or `defer`, `slotWait` a whole number of

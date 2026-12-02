@@ -81,6 +81,7 @@ pub mod policy;
 #[cfg(unix)]
 pub(crate) mod posix_signal;
 pub mod proctree;
+pub mod project_mode;
 pub mod pushed_tree;
 pub mod pushrefs;
 pub mod registry;
@@ -299,6 +300,8 @@ pub fn gather_checks(
         None => vec![Stage::PreCommit, Stage::PrePush],
     };
     let skips = configured_skips(settings);
+    let machine = machine_skips();
+    let mode = project_mode::ProjectMode::of(settings.policy());
     let overrides = registry::Overrides::read(settings);
     let externals_by_id: std::collections::BTreeMap<&str, &manifest::External> = manifest
         .externals
@@ -331,8 +334,11 @@ pub fn gather_checks(
                 // skips — the legend and the fleet detail pane echo this
                 // wording, so the three move together. The legend and the
                 // pane name only `hook.skip`; the policy source is the
-                // manifest's own file name.
-                let via = if settings
+                // manifest's own file name, and the mode's drops name it.
+                let by_machine = machine.iter().any(|s| skip_suppresses(name, s));
+                let via = if !by_machine && mode.drops_check(name) {
+                    format!("skipped via mode {mode}")
+                } else if settings
                     .policy()
                     .skips
                     .iter()
@@ -574,6 +580,30 @@ pub fn print_text(listings: &[CheckListing], all: bool) {
     println!("  ● runs here   ○ inert   ⊘ skipped via hook.skip   ✗ declaration unusable");
 }
 
+/// The project mode, only where the manifest declares one: a repository
+/// without the key keeps its output as it was. A declared mode that is not
+/// in effect (the manifest is not trusted) says so, with the step that
+/// applies it.
+pub fn print_mode(
+    effective: project_mode::ProjectMode,
+    declared: Option<project_mode::ProjectMode>,
+    file: &str,
+) {
+    let Some(declared) = declared else {
+        return;
+    };
+    println!();
+    if declared == effective {
+        println!("{}  {effective}  ({file})", ui::highlight("mode"));
+    } else {
+        println!(
+            "{}  {effective}  ({file} declares {declared}, not trusted, so not applied — \
+             `{BIN} trust` to review and accept it)",
+            ui::highlight("mode")
+        );
+    }
+}
+
 /// What `commit-msg` will enforce here, and where each answer came from.
 ///
 /// Printed **always**, not only when something has been configured. The
@@ -672,6 +702,7 @@ pub fn print_json(
     bypasses: &bypass::Ledger,
     downgrades: &downgrade::Ledger,
     conventions_apply: bool,
+    declared_mode: Option<project_mode::ProjectMode>,
 ) {
     let checks: Vec<String> = listings
         .iter()
@@ -725,6 +756,16 @@ pub fn print_json(
             json::string_field("format", LIST_FORMAT),
             json::opt_string_field("stage_filter", stage_filter.map(check::Stage::as_str)),
             json::bool_field("pushed", pushed),
+            // The mode in effect, always; the declared one, trusted or not,
+            // so a reader can tell "not declared" from "declared, not applied".
+            json::string_field(
+                "mode",
+                project_mode::ProjectMode::of(settings.policy()).as_str(),
+            ),
+            json::opt_string_field(
+                "mode_declared",
+                declared_mode.map(project_mode::ProjectMode::as_str),
+            ),
             format!("\"checks\":{}", json::array(&checks)),
             format!("\"commit_style\":{}", commit_style_json(&style, &rows)),
             format!("\"branch_style\":{}", branch_style_json()),
@@ -861,6 +902,8 @@ pub fn list_checks(opts: ListOptions) -> i32 {
     let bypasses = bypass::read();
     let downgrades = downgrade::read();
     let conventions_apply = dispatch::conventions_apply(&settings, &manifest);
+    let declared_mode =
+        project_mode::declared_in(std::path::Path::new(&hooks::common::repo_root()));
     if opts.json {
         print_json(
             &settings,
@@ -870,9 +913,15 @@ pub fn list_checks(opts: ListOptions) -> i32 {
             &bypasses,
             &downgrades,
             conventions_apply,
+            declared_mode,
         );
     } else {
         print_text(&listings, opts.all);
+        print_mode(
+            project_mode::ProjectMode::of(settings.policy()),
+            declared_mode,
+            manifest.file_name(),
+        );
         // Not filtered by `--stage`: commit style belongs to no stage, and
         // suppressing it for `--stage pre-push` would only hide it from the
         // reader who narrowed their question.
@@ -1007,7 +1056,15 @@ fn describe(s: crate::check::Scope) -> String {
 /// two apart (the dispatcher announces them separately) use
 /// [`skips_by_source`].
 pub fn configured_skips(settings: &config::Settings) -> Vec<String> {
-    policy::union_skips(machine_skips(), settings.policy())
+    let mut all = policy::union_skips(machine_skips(), settings.policy());
+    // The project mode's drops (ADR-0094) are one more source: every site
+    // that decides what runs and what is owed reads this list.
+    for short in project_mode::ProjectMode::of(settings.policy()).drops() {
+        if !all.iter().any(|s| s == short) {
+            all.push((*short).to_string());
+        }
+    }
+    all
 }
 
 /// `(machine, policy)` — the split the announcements need: "you decided

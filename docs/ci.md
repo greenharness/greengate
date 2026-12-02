@@ -94,6 +94,35 @@ pin the versions your workflow installs, and consider a
 [`tool` pin](custom-checks.md#pinning-tool-versions) in `greengate.conf` so the
 laptop warns when it drifts from what CI runs.
 
+## Project mode rnd
+
+A repository whose `greengate.conf` says `set mode rnd` (decisions ADR-0094,
+[custom checks](custom-checks.md)) drops the test gates on the laptop, and
+the JS templates move the proof to main:
+
+- **A pull request** runs only the `mode` job. It reads the mode from the
+  base branch and from the head; it is `rnd` only when both say so, so a
+  pull request that switches the mode is judged in `maintenance`. It
+  verifies the push gate's signed note on the head (`platform: any`) and
+  posts the commit status `greensummit/push-gate`: `success`, or `failure`
+  with the command to run. That status is the pull request's green. The run
+  summary names what it leaves to main.
+- **A push to main** runs every step, with no attestation skip. The test
+  step writes vitest's JSON report; a labelling step compares its failing
+  test ids with the previous main run's list (an actions cache entry,
+  `rnd-main-failures-<sha>`), labels each `new since <sha>`, `still failing
+  since <sha>` or `new (no baseline)`, and posts the status
+  `greensummit/main-tests`: `main green`, or `red main since <sha>: <ids>`.
+  The next agent that merges reads it and files it; nothing blocks the
+  merge (`ci.red-rnd-main-is-fixed-forward`).
+- **A tag** runs the job as in `maintenance`.
+
+The jobs need `statuses: write`. On Forgejo the automatic token must be
+allowed to post commit statuses. The mode snippet and the labelling script
+sit between `# >>>` and `# <<<` markers and are copied verbatim; greengate's
+own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
+the mode for now: each other stack needs its own failure-id extraction.
+
 ## Skipping what pre-push already proved
 
 "CI is the backstop" does not require CI to repeat work it can *verify*
