@@ -75,6 +75,7 @@ relais: `CHANGELOG.md`'s `## Unreleased` is empty at v0.99.0, so nothing moves; 
 - [ ] Phase 3 — relais: `changes/changelog-fragments.md`, `greengate.conf`, `docs/programmes/drive-only/t18-changelog-fragments.md`, `docs/programmes/drive-only/map.md`
 
 ## Decision log
+- 2026-12-02 — the v6.3.0 release run refused at its guard: Phase 1 bumped `Cargo.toml` but not `greenharness.toml` `[extension] version`. The guard compares three files against the tag: `Cargo.toml` `[workspace.package] version`, `greenharness.toml` `[extension] version`, and a `## v<version>` heading in `CHANGELOG.md`. The tag stays unpublished and is never moved; v6.3.1 carries the content.
 - 2026-12-01 — verb named `changelog` with `new|collect|check`, as t18 says; ordering by first-parent introduction, because a PR branch's own commit dates do not give merge order. `collect` folds in existing `## Unreleased` text so a repository mid-transition loses nothing.
 - 2026-12-01 — `check` is a command, not a built-in hook, in this ticket: relais wires it through `greengate.conf`; making it a registry check is a later ticket.
 - 2026-12-01 — `changelog new` on a branch containing `/` replaces each `/` with `-` (leading `-` and `.` dropped), because the branch name is the only slug source and `/` cannot be in a file name; tested with `feat/my-thing`.
