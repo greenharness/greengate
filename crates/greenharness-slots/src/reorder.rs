@@ -890,7 +890,11 @@ mod tests {
             .lines()
             .find(|l| l.contains("\"promoted\""))
             .unwrap();
-        assert_eq!(raw(row, "repo"), Some(cwd_repo()), "{row}");
+        assert_eq!(
+            raw(row, "repo").map(|r| unescape(&r)),
+            Some(cwd_repo()),
+            "{row}"
+        );
     }
 
     /// The budget counts `promoted` rows from the legacy journal and the new
@@ -1015,7 +1019,11 @@ mod tests {
             .lines()
             .find(|l| l.contains("promote_refused"))
             .unwrap();
-        assert_eq!(raw(refusal, "repo"), Some(cwd_repo()), "{refusal}");
+        assert_eq!(
+            raw(refusal, "repo").map(|r| unescape(&r)),
+            Some(cwd_repo()),
+            "{refusal}"
+        );
         assert_eq!(rows(&d, "promoted"), 0);
         drop(old);
     }

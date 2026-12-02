@@ -508,7 +508,11 @@ mod tests {
         let journal = fs::read_to_string(dir.join("waits.jsonl")).unwrap();
         assert_eq!(journal.lines().count(), 1, "{journal}");
         assert!(journal.contains("\"reason\":\"bare\""), "{journal}");
-        assert_eq!(raw(&journal, "repo"), Some(crate::cwd_repo()), "{journal}");
+        assert_eq!(
+            raw(&journal, "repo").map(|r| crate::unescape(&r)),
+            Some(crate::cwd_repo()),
+            "{journal}"
+        );
         assert!(
             journal.contains("\"outcome\":\"marker_refused\""),
             "{journal}"
