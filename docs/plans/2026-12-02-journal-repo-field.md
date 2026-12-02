@@ -58,7 +58,7 @@ XDG state directory.
 
 ## Phases
 
-- [ ] Phase 1 — slot code and docs: `crates/greenharness-slots/src/lib.rs`, `crates/greenharness-slots/src/reorder.rs`, `crates/greenharness-slots/src/marker.rs`, `crates/greengate-runtime/src/host_slots.rs`, `docs/host-slots.md`, `changes/journal-repo-field.md`; unit tests beside them, one per row builder (admitted, released, promoted, promote_refused, marker) that fails without `repo`, plus a long-path whole-line test and a test with an absent state directory
+- [x] Phase 1 — slot code and docs: `crates/greenharness-slots/src/lib.rs`, `crates/greenharness-slots/src/reorder.rs`, `crates/greenharness-slots/src/marker.rs`, `crates/greengate-runtime/src/host_slots.rs`, `docs/host-slots.md`, `changes/journal-repo-field.md`; unit tests beside them, one per row builder (admitted, released, promoted, promote_refused, marker) that fails without `repo`, plus a long-path whole-line test and a test with an absent state directory
 - [ ] Phase 2 — release the next minor with `tag-release`: `Cargo.toml`, `greenharness.toml`, `CHANGELOG.md` (sibling t09 waits for it)
 
 ## Decision log
@@ -69,11 +69,18 @@ XDG state directory.
 
 ## Verification
 
-- Phase 1: `cargo test -p greenharness-slots -p greengate-runtime` → new tests assert `"repo"` on admitted, released, promoted and marker rows, and the default-dir path resolves under `XDG_STATE_HOME`; then a real `greengate slot run -- true` with `XDG_STATE_HOME` set to a scratch dir and no `GREENHARNESS_SLOT_DIR` → the scratch journal holds an `admitted` and a `released` row with `repo` set → observed: <pending>
-- Phase 1 fallback: `HOME` and `XDG_STATE_HOME` unset, no `GREENHARNESS_SLOT_DIR` → rows land in `<dir>/waits.jsonl` → observed: <pending>
-- Phase 1 readers: the t07 script over the old `/tmp` file and the new file → one figure per repository → observed: <pending>
+- Phase 1: `cargo test -p greenharness-slots -p greengate-runtime` → new tests assert `"repo"` on admitted, released, promoted and marker rows, and the default-dir path resolves under `XDG_STATE_HOME`; then a real `greengate slot run -- true` with `XDG_STATE_HOME` set to a scratch dir and no `GREENHARNESS_SLOT_DIR` → the scratch journal holds an `admitted` and a `released` row with `repo` set → observed: `cargo test -p greenharness-slots` 126 passed; the real binary wrote both rows with `repo` = the worktree and the directory mode 700
+- Phase 1 fallback: `HOME` and `XDG_STATE_HOME` unset, no `GREENHARNESS_SLOT_DIR` → rows land in `<dir>/waits.jsonl` → observed: a relative `XDG_STATE_HOME` was ignored and `HOME/.local/state/greenharness-slots/waits.jsonl` written; the no-home case is the unit test; a blocked state directory falls back (test)
+- Phase 1 readers: the t07 script over the old `/tmp` file and the new file → one figure per repository → observed: the t07 filter kept the new rows for `/…/amont-wt-t13` and none of the legacy `/tmp` rows (no `repo` there)
 - Phase 2: the release workflow publishes the tag → `gh release view` lists the version.
 
+## Implementation review
+
+- implementation-review: approve-with-changes; plan ticked and verified, three lint-class fixes, docs name the Linux slot directory; rehearsal-source test deliberate: no harness for `source_worktree`, same call as `holder_for`.
+- backend, lang:rust, unix: approve-with-changes; fixed the state-directory fallback and private leaf; deliberate: `""` stays Holder's absent value, no stderr line from `greengate slots`, environment read per call.
+
 ## Outcome
+
+Phase 2 (the release) is next: `tag-release`.
 
 <!-- panel: repos=amont reviewers=backend,lang:rust,unix,tui body-sha=c07432be9a40 -->
