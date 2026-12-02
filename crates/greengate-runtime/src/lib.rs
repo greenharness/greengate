@@ -92,6 +92,7 @@ pub mod skew;
 pub mod slot_cmd;
 pub mod snapshot_prep;
 pub mod staged_only;
+pub mod test_select;
 pub mod tree_cache;
 pub mod tree_lint;
 pub mod tree_run;

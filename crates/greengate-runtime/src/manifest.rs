@@ -1103,6 +1103,10 @@ impl Check for External {
                     runs_on,
                     &matched,
                     Path::new(&root),
+                    &Handed {
+                        pushed: None,
+                        worktree: ctx.source_worktree.unwrap_or(Path::new(&root)),
+                    },
                 )
             }
             // PER REF, and — when `greengate.testPushedTree` asks for it — in a
@@ -1148,6 +1152,10 @@ impl Check for External {
                         runs_on,
                         &matched,
                         &run_in,
+                        &Handed {
+                            pushed: Some(&r.local_oid),
+                            worktree: ctx.source_worktree.unwrap_or(Path::new(&root)),
+                        },
                     ) {
                         Outcome::Passed => {}
                         other => return other,
@@ -1184,6 +1192,15 @@ fn files_to_judge(scope: &Scope, files: bool, in_scope: &[String]) -> Option<Vec
     Some(matched)
 }
 
+/// What `External::execute` hands a declared command beyond its files.
+struct Handed<'a> {
+    /// The pushed tip, at pre-push.
+    pushed: Option<&'a str>,
+    /// The worktree the person works in: a rehearsal snapshot's source,
+    /// else the repository root.
+    worktree: &'a Path,
+}
+
 impl External {
     /// Spawn the declared command over `matched`, in `run_in`, and judge it.
     ///
@@ -1205,6 +1222,7 @@ impl External {
         runs_on: RunsOn,
         matched: &[String],
         run_in: &Path,
+        handed: &Handed,
     ) -> Outcome {
         // Through `program()`, exactly like every builtin: on Windows,
         // `Command::new("npx")` cannot start `npx.cmd`, and an external that
@@ -1233,6 +1251,15 @@ impl External {
             cmd.args(matched);
         }
         crate::hooks::common::strip_git_env(&mut cmd);
+        // Values this process already holds, so no gate pays a spawn for
+        // them: the worktree a person answers in, and the pushed tip. A
+        // command that judges a tree (`greengate test-selected`) reads them;
+        // every other command ignores them.
+        cmd.env(crate::test_select::WORKTREE_ENV, handed.worktree);
+        match handed.pushed {
+            Some(oid) => cmd.env(crate::test_select::PUSHED_COMMIT_ENV, oid),
+            None => cmd.env_remove(crate::test_select::PUSHED_COMMIT_ENV),
+        };
         // The one thing the strip above must not take from a commit-time
         // gate: WHICH index is being committed. `git commit -a` and `git
         // commit <paths>` seal a temporary index git names only in
