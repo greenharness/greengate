@@ -20,7 +20,9 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{append_journal, escape, now_ms, platform, raw, session_id, Holder};
+use crate::{
+    append_journal, cwd_repo, escape, now_ms, platform, raw, repo_field, session_id, Holder,
+};
 
 /// The prefix of the marker a holder exports: `held:<lease>`.
 pub const MARKER_PREFIX: &str = "held:";
@@ -300,8 +302,9 @@ fn row(tool: &str, given: &str, reason: Option<Refusal>, outcome: &str) -> Strin
     let ppid = parent_id().map_or(String::new(), |p| format!(",\"ppid\":{p}"));
     let reason = reason.map_or(String::new(), |r| format!(",\"reason\":\"{}\"", r.as_str()));
     let shown: String = given.chars().take(SHOWN_CHARS).collect();
+    let repo = repo_field(&cwd_repo());
     format!(
-        "{{\"at_ms\":{},\"tool\":\"{}\",\"pid\":{}{ppid}{session},\"marker\":\"{}\"{reason},\"outcome\":\"{outcome}\"}}\n",
+        "{{\"at_ms\":{},\"tool\":\"{}\",\"pid\":{}{ppid}{session}{repo},\"marker\":\"{}\"{reason},\"outcome\":\"{outcome}\"}}\n",
         now_ms(),
         escape(tool),
         std::process::id(),
@@ -505,6 +508,7 @@ mod tests {
         let journal = fs::read_to_string(dir.join("waits.jsonl")).unwrap();
         assert_eq!(journal.lines().count(), 1, "{journal}");
         assert!(journal.contains("\"reason\":\"bare\""), "{journal}");
+        assert_eq!(raw(&journal, "repo"), Some(crate::cwd_repo()), "{journal}");
         assert!(
             journal.contains("\"outcome\":\"marker_refused\""),
             "{journal}"

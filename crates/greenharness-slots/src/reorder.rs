@@ -9,8 +9,11 @@
 //! past a job that has waited [`AGE_FLOOR`] or more, and every move is
 //! journalled as a `promoted` row with its reason.
 
-use super::{append_journal, escape, platform, raw, ticket_parts, unescape, Holder};
-use std::fs::{self, File, OpenOptions};
+use super::{
+    append_journal, cwd_repo, escape, journal_path, legacy_journal, open_journal, platform, raw,
+    repo_field, ticket_parts, unescape, Holder,
+};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -440,7 +443,7 @@ fn promote_with(
     // unjournalled).
     append_strict(dir, &promoted_row(request, now, &mv)).map_err(|source| PromoteError::Io {
         step: "appending the promoted row to",
-        path: dir.join("waits.jsonl"),
+        path: journal_path(dir),
         source,
     })?;
     fs::rename(&mv.path, &mv.renamed).map_err(|source| PromoteError::Io {
@@ -518,6 +521,7 @@ struct Move {
     from: usize,
     to: usize,
     command: String,
+    repo: String,
     used: usize,
     path: PathBuf,
     renamed: PathBuf,
@@ -572,7 +576,7 @@ fn judge(
         moves_in_window(dir, request.session, now.saturating_sub(window)).map_err(|source| {
             PromoteError::Io {
                 step: "reading the budget from",
-                path: dir.join("waits.jsonl"),
+                path: journal_path(dir),
                 source,
             }
         })?;
@@ -614,6 +618,7 @@ fn judge(
         from,
         to,
         command: holder.command.clone(),
+        repo: holder.repo.clone(),
         used: moves.len() + 1,
         path: target.path.clone(),
         renamed: dir.join("queue").join(format!("{nanos:024}-{id}")),
@@ -626,12 +631,28 @@ fn judge(
 /// journal row begins so, and a best-effort writer's cut-short line would
 /// otherwise swallow the row appended after it.
 fn moves_in_window(dir: &Path, session: &str, since_ms: u128) -> io::Result<Vec<u128>> {
-    let bytes = match fs::read(dir.join("waits.jsonl")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let text = String::from_utf8_lossy(&bytes);
+    // The journal, then the legacy one an older greengate still writes.
+    let paths: Vec<PathBuf> = [Some(journal_path(dir)), legacy_journal(dir)]
+        .into_iter()
+        .flatten()
+        .collect();
+    moves_in_files(&paths, session, since_ms)
+}
+
+/// [`moves_in_window`] over these journal files, rows summed: a missing file
+/// has none, any other read failure is an error.
+fn moves_in_files(paths: &[PathBuf], session: &str, since_ms: u128) -> io::Result<Vec<u128>> {
+    let mut text = String::new();
+    for path in paths {
+        match fs::read(path) {
+            Ok(bytes) => {
+                text.push_str(&String::from_utf8_lossy(&bytes));
+                text.push('\n');
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(records(&text)
         .filter(|line| raw(line, "outcome").as_deref() == Some("promoted"))
         .filter(|line| raw(line, "session").map(|s| unescape(&s)).as_deref() == Some(session))
@@ -652,8 +673,9 @@ fn records(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn promoted_row(request: &Promote<'_>, now: u128, mv: &Move) -> String {
+    let repo = repo_field(&mv.repo);
     format!(
-        "{{\"at_ms\":{now},\"tool\":\"{}\",\"pid\":{},\"session\":\"{}\",\"outcome\":\"promoted\",\"id\":\"{}\",\"from\":{},\"to\":{},\"passed\":{},\"command\":\"{}\",\"reason\":\"{}\"}}\n",
+        "{{\"at_ms\":{now},\"tool\":\"{}\",\"pid\":{},\"session\":\"{}\"{repo},\"outcome\":\"promoted\",\"id\":\"{}\",\"from\":{},\"to\":{},\"passed\":{},\"command\":\"{}\",\"reason\":\"{}\"}}\n",
         escape(request.tool),
         std::process::id(),
         escape(request.session),
@@ -675,8 +697,9 @@ fn record_refusal(dir: &Path, request: &Promote<'_>, now: u128, refused: &Refuse
     } else {
         String::new()
     };
+    let repo = repo_field(&cwd_repo());
     let line = format!(
-        "{{\"at_ms\":{now},\"tool\":\"{}\",\"pid\":{},\"session\":\"{}\",\"outcome\":\"promote_refused\",\"id\":\"{}\",\"limit\":\"{}\"{source}}}\n",
+        "{{\"at_ms\":{now},\"tool\":\"{}\",\"pid\":{},\"session\":\"{}\"{repo},\"outcome\":\"promote_refused\",\"id\":\"{}\",\"limit\":\"{}\"{source}}}\n",
         escape(request.tool),
         std::process::id(),
         escape(request.session),
@@ -693,10 +716,7 @@ fn record_refusal(dir: &Path, request: &Promote<'_>, now: u128, refused: &Refuse
 /// Append one line to `waits.jsonl` in a single write, reporting failure:
 /// the `promoted` row the budget is counted from must not be lost silently.
 fn append_strict(dir: &Path, line: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("waits.jsonl"))?;
+    let mut file = open_journal(dir)?;
     file.write_all(line.as_bytes())
 }
 
@@ -866,6 +886,40 @@ mod tests {
         let (places, journal) = move_while_three_poll("move0", 0);
         assert_eq!(places, [1, 2, 3, 0]);
         assert_eq!(journal.matches("\"outcome\":\"promoted\"").count(), 1);
+        let row = journal
+            .lines()
+            .find(|l| l.contains("\"promoted\""))
+            .unwrap();
+        assert_eq!(raw(row, "repo"), Some(cwd_repo()), "{row}");
+    }
+
+    /// The budget counts `promoted` rows from the legacy journal and the new
+    /// one together, summed, and a missing file counts none.
+    #[test]
+    fn the_budget_sums_the_legacy_and_the_new_journal() {
+        let d = scratch("both");
+        let row = |at: u128| {
+            format!("{{\"at_ms\":{at},\"tool\":\"t\",\"pid\":1,\"session\":\"{ME}\",\"outcome\":\"promoted\"}}\n")
+        };
+        let (old, new, gone) = (
+            d.join("old.jsonl"),
+            d.join("new.jsonl"),
+            d.join("gone.jsonl"),
+        );
+        fs::write(&old, row(10) + &row(20)).unwrap();
+        fs::write(&new, row(30)).unwrap();
+        let both = moves_in_files(&[new.clone(), old.clone(), gone.clone()], ME, 0).unwrap();
+        assert_eq!(both.len(), 3);
+        assert_eq!(
+            moves_in_files(std::slice::from_ref(&old), ME, 0)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(moves_in_files(&[gone], ME, 0).unwrap().is_empty());
+        // One file without a trailing newline does not swallow the next file's row.
+        fs::write(&old, row(10).trim_end()).unwrap();
+        assert_eq!(moves_in_files(&[old, new], ME, 0).unwrap().len(), 2);
     }
 
     /// The same move to 1: the old `unwrap_or(0)` read a lost ticket as the
@@ -956,6 +1010,12 @@ mod tests {
         }
         assert_eq!(ids(&d), before);
         assert_eq!(rows(&d, "promote_refused"), 6);
+        let refusal = fs::read_to_string(d.join("waits.jsonl")).unwrap();
+        let refusal = refusal
+            .lines()
+            .find(|l| l.contains("promote_refused"))
+            .unwrap();
+        assert_eq!(raw(refusal, "repo"), Some(cwd_repo()), "{refusal}");
         assert_eq!(rows(&d, "promoted"), 0);
         drop(old);
     }
