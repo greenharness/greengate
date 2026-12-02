@@ -118,7 +118,16 @@ the JS templates move the proof to main:
 - **A tag** runs the job as in `maintenance`.
 
 The jobs need `statuses: write`. On Forgejo the automatic token must be
-allowed to post commit statuses. The mode snippet and the labelling script
+allowed to post commit statuses. A pull request from a fork gets a
+read-only token, so its status post fails with HTTP 403 and it has no
+green until a maintainer pushes its head, through `greengate land`, to a
+branch of the base repository. A baseline the cache evicted (GitHub keeps an unused entry
+seven days) labels every failing id `new (no baseline)`.
+
+`greengate list` prints the mode in effect and, when the manifest is not
+trusted, the mode it declares; `greengate list --json` carries both, as
+`"mode"` and `"mode_declared"` (`null` when no mode is declared), additive
+fields of `greengate-list-v1`. The mode snippet and the labelling script
 sit between `# >>>` and `# <<<` markers and are copied verbatim; greengate's
 own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
 the mode for now: each other stack needs its own failure-id extraction.

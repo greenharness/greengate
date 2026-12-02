@@ -154,7 +154,7 @@ holds a line for that sha), and still merges, printing one line `filed red main 
 
 ## Phases
 
-- [ ] Phase 1 — `set mode` and the `rnd` drop:
+- [x] Phase 1 — `set mode` and the `rnd` drop:
   `crates/greengate-runtime/src/manifest.rs`,
   `crates/greengate-runtime/src/project_mode.rs`,
   `crates/greengate-runtime/src/lib.rs`,
@@ -169,11 +169,11 @@ holds a line for that sha), and still merges, printing one line `filed red main 
   `crates/greengate/tests/it/json_contract.rs`,
   `crates/greengate/tests/it/agents_md.rs`,
   `docs/custom-checks.md`
-- [ ] Phase 2 — JS CI templates: `templates/ci/github/js.yaml`,
+- [x] Phase 2 — JS CI templates: `templates/ci/github/js.yaml`,
   `templates/ci/forgejo/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`,
   `docs/ci.md`, and the release note
   fragment under `changes/` (`amont changelog new`)
-- [ ] Phase 3 — `merge-when-green` R&D branch (skills repository):
+- [x] Phase 3 — `merge-when-green` R&D branch (skills repository):
   `parts/gate/skills/merge-when-green/SKILL.md`
 - [ ] Phase 4 — release greengate 6.4.0 (`tag-release`): `Cargo.toml`,
   `CHANGELOG.md`. The templates and the skill only read the key, so they
@@ -205,22 +205,58 @@ holds a line for that sha), and still merges, printing one line `filed red main 
   list --json` shows `"mode":"rnd"` and `pre-push-run-tests-js` skipped via
   mode; `greengate run pre-push` runs no test gate and says so; with
   `set mode banana` → a broken line; with the key removed → the tests run.
-  → <observed>
+  → scratch repository, the branch's binary: untrusted, `list` printed
+  `mode  maintenance  (greengate.conf declares rnd, not trusted, so not applied — …)`;
+  trusted, `mode  rnd  (greengate.conf)`, `--json` `"mode":"rnd"`,
+  `"mode_declared":"rnd"`, `pre-push-run-tests-js` `skipped via mode rnd`;
+  `set mode banana` → `"mode":"maintenance"` and `run pre-commit` printed
+  the broken line `set mode: the value is … not "banana"`. The stage
+  behaviour (a scratch repository has no upstream for pre-push) is the
+  integration tests': the declared failing `cargo-test` passed the hook in
+  `rnd` with `1 check skipped by mode rnd`, blocked without the key, and an
+  untrusted `rnd` was announced at the stage and not applied
+  (`tests/it/project_mode.rs`, 7 tests).
 - Phase 1: amont's own AGENTS.md is unchanged by `greengate agents-md`
-  (no key). → <observed>
+  (no key). → `greengate agents-md` with the branch's binary left
+  `AGENTS.md` and `CLAUDE.md` unchanged (git status clean).
 - Phase 1: unit and integration tests named in the phase, each seen to fail
-  with the drop reverted. → <observed>
+  with the drop reverted. → `cargo test -p greengate --test it --
+  project_mode ci_templates agents_md`: 23 passed; with `drops()` reverted,
+  3 of the project-mode tests failed.
 - Phase 2: `actionlint` on both templates; the mode snippet and the
   labelling script run locally over fixtures: three main runs (one failing
   test, the same, fixed) give `new (no baseline)`, `still failing since`,
-  `main green`; a broken install gives `failure` `no report`. → <observed>
+  `main green`; a broken install gives `failure` `no report`. → actionlint
+  clean on the GitHub template (the Forgejo one reports only its `https://`
+  action URLs and `runs-on: docker`); `ci_templates.rs` ran the snippet on
+  15 fixtures (never `rnd` where the parser is not) and the labelling script
+  through `new (no baseline)`, `still failing since`, `main green` and
+  `no report (test step skipped)`, and kept a 40-failure description to 140
+  characters.
 - Phase 2, end to end: on ticket-vision's first `rnd` PR (next plan), the
   job posts `greensummit/push-gate` and runs nothing else; on its merge,
   main runs the full set and posts `greensummit/main-tests`. → recorded there
 - Phase 4: the released `greengate` accepts `set mode rnd` in a scratch
   repository. → <observed>
 - Phase 3: the skill text read against `ci.mode-decides-green` and
-  `ci.red-rnd-main-is-fixed-forward`. → <observed>
+  `ci.red-rnd-main-is-fixed-forward`. → green is the `greensummit/push-gate`
+  status alone and a timeout never merges (the "Green" and "Missing"
+  bullets); a red main is filed and the PR still merges ("Before the merge,
+  read main"). The inbox recipe in a scratch repository: failure A filed,
+  "A C" in the same streak filed, A again skipped, an empty description
+  filed nothing, and a description holding `$(touch pwned)` and backticks
+  was filed verbatim with no file created. The snippet matches the
+  template's line for line (indentation aside).
+
+## Implementation review
+
+- implementation-review (amont): round 1 approve-with-changes (96k, 148 s). Fixed: phases ticked, Verification observed, the untrusted mode line in the stage banner (with a hook test), the `run --stamp` assertion (exit 0 or 4 only), `d`/`m` renamed. Deliberate: the push-gate body is built with `printf` from constant strings and the run URL, not `node`; the pack refresh is its own commit (df3e850b); `mode_declared` is documented in `docs/ci.md` as an additive `greengate-list-v1` field.
+- architect: approve-with-changes (44k, 329 s). Fixed: the declared-mode reader moved into `manifest.rs` (no `manifest`↔`project_mode` cycle), the banner reads the repository root, `skips_by_source` says the mode is announced apart, `TEST_GATES` names `HEAVY` as its sibling. Deliberate: the skill's copy of the snippet is checked by hand (another repository; lines identical, indentation differs).
+- backend: approve-with-changes (64k, 111 s). Fixed (with the ticket-vision plan panel's platform seat: `greensummit/main-tests` turns `failure` when tests passed but another step failed, via `job.status`): `greensummit/main-tests` is posted on every `rnd` main run, `failure` `no status computed (label step …)` when labelling failed; the `rnd` test step runs on main only, so a tag runs as today; a `concurrency` group per ref.
+- lang:rust: approve-with-changes (44k, 31 s). Fixed: the stamp assertion, the CI-only tool requirement in `ci_templates.rs`, `mode_paragraph` returns `&'static str`. Deliberate: `KEY`, `TEST_GATES` stay `pub`: the module is the Maintenance build's (t12) extension point; `machine_skips` read twice per listing.
+- platform: approve-with-changes (39k, 40 s). Fixed: `!cancelled()` on the `rnd` test step, the token through curl's config on stdin, a comment on why one verified gate means the push gate ran, the fork-PR and cache-eviction notes in `docs/ci.md`. Deliberate: the vitest line is marked to adapt, not generalised.
+- unix: approve-with-changes (44k, 71 s). Fixed: a failed status post's body goes to stderr. Deliberate: the mode and skip lines stay on stdout like the existing `hook.skip` line (a later cleanup of the whole `say` family).
+- implementation-review (skills): approve-with-changes (25k, 35 s), the CI description now read from the API instead of pasted into a quoted string (98a0adb); deltas approve-with-changes, skill shippable after: the inbox deduped by the whole description, not the streak's `since` sha, which skipped a new failure in a red streak (191f431, found by Codex on the ticket-vision plan), an empty description files nothing (964552b), and no ADR number in published text (24b61d7, the repository's CI check). Deliberate: the skill prints `waiting for greensummit/push-gate` once and again on a state change, not at each poll as Behaviour says: same information over a 30-minute wait, less noise.
 
 ## Outcome
 

@@ -78,20 +78,23 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// What the snippet says for a commit holding `files`.
 fn snippet_mode(snippet: &str, files: &[(&str, &str)]) -> String {
-    let d = scratch("mode");
-    git(&d, &["init", "-q"]);
+    let scratch_dir = scratch("mode");
+    git(&scratch_dir, &["init", "-q"]);
     for (name, body) in files {
-        std::fs::write(d.join(name), body).unwrap();
+        std::fs::write(scratch_dir.join(name), body).unwrap();
     }
-    std::fs::write(d.join("README"), "x\n").unwrap();
-    git(&d, &["add", "-A"]);
-    git(&d, &["commit", "-q", "--no-verify", "-m", "fixture"]);
+    std::fs::write(scratch_dir.join("README"), "x\n").unwrap();
+    git(&scratch_dir, &["add", "-A"]);
+    git(
+        &scratch_dir,
+        &["commit", "-q", "--no-verify", "-m", "fixture"],
+    );
     let mut cmd = Command::new("bash");
     crate::common::Repo::strip_git_env_impl(&mut cmd);
     let out = cmd
         .arg("-c")
         .arg(format!("set -euo pipefail\n{snippet}gg_mode HEAD\n"))
-        .current_dir(&d)
+        .current_dir(&scratch_dir)
         .output()
         .unwrap();
     assert!(
@@ -99,8 +102,19 @@ fn snippet_mode(snippet: &str, files: &[(&str, &str)]) -> String {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let _ = std::fs::remove_dir_all(&d); // best-effort cleanup
+    let _ = std::fs::remove_dir_all(&scratch_dir); // best-effort cleanup
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Whether `tool` is missing, so a local run skips the test. On CI the
+/// tool is required: a skipped run there would pass without running.
+fn tool_absent(tool: &str) -> bool {
+    let absent = crate::common::missing(tool);
+    assert!(
+        !(absent && std::env::var_os("CI").is_some()),
+        "{tool} is required on CI to run the template scripts"
+    );
+    absent
 }
 
 /// What greengate's strict parser makes of the same manifest text.
@@ -126,7 +140,7 @@ fn every_copy_of_the_snippets_is_identical() {
 #[cfg(unix)]
 #[test]
 fn the_mode_snippet_never_reads_rnd_where_greengate_does_not() {
-    if crate::common::missing("bash") {
+    if tool_absent("bash") {
         return;
     }
     let snippet = between(&template("github"), "greengate project mode");
@@ -224,14 +238,14 @@ fn report(dir: &Path, failing: &[&str]) {
 #[cfg(unix)]
 #[test]
 fn the_labels_follow_main_from_red_to_green() {
-    if crate::common::missing("node") || crate::common::missing("bash") {
+    if tool_absent("node") || tool_absent("bash") {
         return;
     }
     let script = between(&template("github"), "greengate red-main labels");
-    let d = scratch("label");
+    let scratch_dir = scratch("label");
 
-    report(&d, &["adds up"]);
-    let (status, log) = label(&script, &d, "aaaaaaa1111", "failure");
+    report(&scratch_dir, &["adds up"]);
+    let (status, log) = label(&script, &scratch_dir, "aaaaaaa1111", "failure");
     assert!(
         log.contains("new (no baseline): app/a.test.ts > adds up"),
         "{log}"
@@ -243,8 +257,8 @@ fn the_labels_follow_main_from_red_to_green() {
     );
 
     // `.ci/baseline` now holds what the cache would restore for the next run.
-    report(&d, &["adds up", "subtracts"]);
-    let (status, log) = label(&script, &d, "bbbbbbb2222", "failure");
+    report(&scratch_dir, &["adds up", "subtracts"]);
+    let (status, log) = label(&script, &scratch_dir, "bbbbbbb2222", "failure");
     assert!(
         log.contains("still failing since aaaaaaa: app/a.test.ts > adds up"),
         "{log}"
@@ -259,17 +273,17 @@ fn the_labels_follow_main_from_red_to_green() {
         "{status}"
     );
 
-    report(&d, &[]);
-    let (status, _) = label(&script, &d, "ccccccc3333", "success");
+    report(&scratch_dir, &[]);
+    let (status, _) = label(&script, &scratch_dir, "ccccccc3333", "success");
     assert!(
         status.contains(r#""state":"success""#) && status.contains("main green"),
         "{status}"
     );
 
-    std::fs::remove_file(d.join(".ci/test-report.json")).unwrap();
-    let (status, _) = label(&script, &d, "ddddddd4444", "skipped");
+    std::fs::remove_file(scratch_dir.join(".ci/test-report.json")).unwrap();
+    let (status, _) = label(&script, &scratch_dir, "ddddddd4444", "skipped");
     assert!(status.contains("no report (test step skipped)"), "{status}");
-    let out = std::fs::read_to_string(d.join("out.txt")).unwrap();
+    let out = std::fs::read_to_string(scratch_dir.join("out.txt")).unwrap();
     assert!(
         out.trim_end().ends_with("save=false"),
         "no report must not replace the baseline: {out}"
@@ -278,9 +292,9 @@ fn the_labels_follow_main_from_red_to_green() {
     // Forty failures: the description stays within 140 characters.
     let many: Vec<String> = (0..40).map(|i| format!("case {i}")).collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    let _ = std::fs::remove_dir_all(d.join(".ci/baseline")); // a fresh baseline
-    report(&d, &many);
-    let (status, _) = label(&script, &d, "eeeeeee5555", "failure");
+    let _ = std::fs::remove_dir_all(scratch_dir.join(".ci/baseline")); // a fresh baseline
+    report(&scratch_dir, &many);
+    let (status, _) = label(&script, &scratch_dir, "eeeeeee5555", "failure");
     let desc = status
         .split(r#""description":""#)
         .nth(1)
@@ -290,5 +304,5 @@ fn the_labels_follow_main_from_red_to_green() {
         desc.chars().count() <= 140 && desc.contains(" more"),
         "{desc}"
     );
-    let _ = std::fs::remove_dir_all(&d); // best-effort cleanup
+    let _ = std::fs::remove_dir_all(&scratch_dir); // best-effort cleanup
 }

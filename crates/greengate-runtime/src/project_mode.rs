@@ -11,7 +11,6 @@
 //! list, so the Maintenance build (t12) can give `maintenance` its own
 //! behaviour without touching the callers.
 
-use crate::manifest::{Line, PolicyLine};
 use crate::policy::Policy;
 
 /// The full git key a `set mode` line stores under.
@@ -20,7 +19,8 @@ pub const KEY: &str = "greengate.mode";
 /// The short names of the test gates: the four built-in ones, and any
 /// declared check of the same short name (amont's own `pre-commit cargo-test`
 /// moves the Rust suite to commit). clippy, go-vet and pyright are Heavy but
-/// not tests: ADR-0094 keeps them in `rnd`.
+/// not tests: ADR-0094 keeps them in `rnd`. Its sibling list is
+/// `host_slots::HEAVY`; a test below keeps this one inside it.
 pub const TEST_GATES: &[&str] = &["run-tests-js", "cargo-test", "go-test", "pytest"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,24 +82,6 @@ impl std::fmt::Display for ProjectMode {
     }
 }
 
-/// What the manifest's lines declare, trusted or not: for text that
-/// describes the repository (the AGENTS.md block) and for saying that a
-/// declared mode is not applied. Never for deciding what runs.
-pub fn declared(lines: &[Line]) -> Option<ProjectMode> {
-    lines.iter().find_map(|l| match l {
-        Line::Policy {
-            what: PolicyLine::Set { key, value },
-            ..
-        } if key == KEY => ProjectMode::parse(value),
-        _ => None,
-    })
-}
-
-/// [`declared`] for the repository at `root`, read from disk.
-pub fn declared_in(root: &std::path::Path) -> Option<ProjectMode> {
-    declared(&crate::manifest::read_lines(root))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,8 +138,14 @@ mod tests {
     #[test]
     fn declared_reads_the_line_whatever_the_trust() {
         let lines = crate::manifest::parse_lines("set mode RND\n");
-        assert_eq!(declared(&lines), Some(ProjectMode::Rnd));
-        assert_eq!(declared(&crate::manifest::parse_lines("")), None);
+        assert_eq!(
+            crate::manifest::declared_mode(&lines),
+            Some(ProjectMode::Rnd)
+        );
+        assert_eq!(
+            crate::manifest::declared_mode(&crate::manifest::parse_lines("")),
+            None
+        );
     }
 
     #[test]

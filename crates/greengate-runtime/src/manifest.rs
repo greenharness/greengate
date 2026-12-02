@@ -2340,6 +2340,24 @@ pub fn read_lines(root: &Path) -> Vec<Line> {
         .unwrap_or_default()
 }
 
+/// What the manifest's lines declare, trusted or not: for text that
+/// describes the repository (the AGENTS.md block) and for saying that a
+/// declared mode is not applied. Never for deciding what runs.
+pub fn declared_mode(lines: &[Line]) -> Option<crate::project_mode::ProjectMode> {
+    lines.iter().find_map(|l| match l {
+        Line::Policy {
+            what: PolicyLine::Set { key, value },
+            ..
+        } if key == crate::project_mode::KEY => crate::project_mode::ProjectMode::parse(value),
+        _ => None,
+    })
+}
+
+/// [`declared_mode`] for the repository at `root`, read from disk.
+pub fn declared_mode_in(root: &std::path::Path) -> Option<crate::project_mode::ProjectMode> {
+    declared_mode(&read_lines(root))
+}
+
 /// Everything one repository's manifest declares, parsed and trust-gated
 /// ONCE, owned by the entrypoint that loaded it and lent down through `Ctx`.
 ///

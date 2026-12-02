@@ -74,18 +74,19 @@ fn rnd_does_not_owe_the_dropped_gate() {
     trust(&r);
     r.commit("chore: manifest");
     let rnd = r.run(&["run", "--stamp"]);
-    assert_ne!(
-        rnd.code,
-        1,
+    // 0 (every owed gate stamped) or 4 (one had nothing to judge in a bare
+    // scratch repository); never 1 (a gate failed) nor 2 (refused).
+    assert!(
+        matches!(rnd.code, 0 | 4),
         "no owed gate may fail in rnd: {}",
         rnd.output()
     );
 
-    let m = Repo::new();
-    write_manifest(&m, FAILING_SUITE);
-    trust(&m);
-    m.commit("chore: manifest");
-    let maint = m.run(&["run", "--stamp"]);
+    let maintenance_repo = Repo::new();
+    write_manifest(&maintenance_repo, FAILING_SUITE);
+    trust(&maintenance_repo);
+    maintenance_repo.commit("chore: manifest");
+    let maint = maintenance_repo.run(&["run", "--stamp"]);
     assert_eq!(
         maint.code,
         1,
@@ -123,6 +124,21 @@ fn list_names_the_mode_and_an_untrusted_one_is_not_applied() {
     assert!(trusted.contains("skipped via mode rnd"), "{trusted}");
     let text = r.run(&["list"]);
     assert!(text.says("rnd  (greengate.conf)"), "{}", text.output());
+}
+
+/// Untrusted, the stage banner says the declared mode is not applied, and
+/// the suite runs.
+#[test]
+fn an_untrusted_rnd_is_announced_at_the_stage_and_not_applied() {
+    let r = Repo::new();
+    write_manifest(&r, &format!("set mode rnd\n{FAILING_SUITE}"));
+    let run = r.hook("pre-commit", &[]);
+    assert!(
+        run.says("declares rnd, not trusted, so not applied"),
+        "{}",
+        run.output()
+    );
+    assert!(!run.says("skipped by mode rnd"), "{}", run.output());
 }
 
 /// A repository without the key: `mode` is `maintenance`, nothing declared,

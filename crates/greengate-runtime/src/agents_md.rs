@@ -43,10 +43,10 @@ pub fn generate_block(settings: &crate::config::Settings) -> String {
 /// a mode: every repository without the key keeps its block byte for byte.
 /// It describes what the file declares, trusted or not, so the block does
 /// not differ between a machine that trusts the file and one that does not.
-fn mode_paragraph(mode: Option<crate::project_mode::ProjectMode>) -> String {
+fn mode_paragraph(mode: Option<crate::project_mode::ProjectMode>) -> &'static str {
     use crate::project_mode::ProjectMode;
     match mode {
-        None => String::new(),
+        None => "",
         Some(ProjectMode::Rnd) => {
             "This repository runs in project mode `rnd` (decisions ADR-0094): commit\n\
 and push run every gate except the test gates. A pull request's CI only\n\
@@ -55,14 +55,12 @@ status `greensummit/push-gate`, which is its green; the full suite runs on\n\
 each merge to main, and a red main is fixed forward. Run the tests your\n\
 change needs yourself before pushing.\n\
 \n"
-            .to_string()
         }
         Some(ProjectMode::Maintenance) => {
             "This repository runs in project mode `maintenance` (decisions ADR-0094):\n\
 every gate runs at commit and push, and CI runs the full suite on every\n\
 pull request.\n\
 \n"
-            .to_string()
         }
     }
 }
@@ -312,7 +310,7 @@ fn declared_mode_beside(path: &Path) -> Option<crate::project_mode::ProjectMode>
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    crate::project_mode::declared_in(root)
+    crate::manifest::declared_mode_in(root)
 }
 
 /// Write the CLAUDE.md signpost.
@@ -604,12 +602,12 @@ mod tests {
         let para = rnd.find("project mode `rnd`").unwrap();
         assert!(para < rnd.find("Never bypass").unwrap());
         assert_eq!(
-            rnd.replace(&mode_paragraph(Some(ProjectMode::Rnd)), ""),
+            rnd.replace(mode_paragraph(Some(ProjectMode::Rnd)), ""),
             plain
         );
         let maint = generate_block_for(&test_settings(), Some(ProjectMode::Maintenance));
         assert_eq!(
-            maint.replace(&mode_paragraph(Some(ProjectMode::Maintenance)), ""),
+            maint.replace(mode_paragraph(Some(ProjectMode::Maintenance)), ""),
             plain
         );
         for line in ProjectMode::ALL.into_iter().flat_map(|m| {

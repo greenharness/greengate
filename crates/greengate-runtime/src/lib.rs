@@ -589,19 +589,29 @@ pub fn print_mode(
     declared: Option<project_mode::ProjectMode>,
     file: &str,
 ) {
-    let Some(declared) = declared else {
-        return;
-    };
-    println!();
-    if declared == effective {
-        println!("{}  {effective}  ({file})", ui::highlight("mode"));
+    if let Some(line) = mode_line(effective, declared, file) {
+        println!();
+        println!("{line}");
+    }
+}
+
+/// The `mode` line `list` and each stage banner print, or `None` when the
+/// manifest declares no mode.
+pub fn mode_line(
+    effective: project_mode::ProjectMode,
+    declared: Option<project_mode::ProjectMode>,
+    file: &str,
+) -> Option<String> {
+    let declared = declared?;
+    Some(if declared == effective {
+        format!("{}  {effective}  ({file})", ui::highlight("mode"))
     } else {
-        println!(
+        format!(
             "{}  {effective}  ({file} declares {declared}, not trusted, so not applied — \
              `{BIN} trust` to review and accept it)",
             ui::highlight("mode")
-        );
-    }
+        )
+    })
 }
 
 /// What `commit-msg` will enforce here, and where each answer came from.
@@ -903,7 +913,7 @@ pub fn list_checks(opts: ListOptions) -> i32 {
     let downgrades = downgrade::read();
     let conventions_apply = dispatch::conventions_apply(&settings, &manifest);
     let declared_mode =
-        project_mode::declared_in(std::path::Path::new(&hooks::common::repo_root()));
+        manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root()));
     if opts.json {
         print_json(
             &settings,
@@ -1069,6 +1079,8 @@ pub fn configured_skips(settings: &config::Settings) -> Vec<String> {
 
 /// `(machine, policy)` — the split the announcements need: "you decided
 /// this" and "your team decided this" are different things to be told.
+/// The project mode's drops are in neither list: callers that announce by
+/// source ask `ProjectMode::drops_check` (`announce_skips`, `gather_checks`).
 pub fn skips_by_source(settings: &config::Settings) -> (Vec<String>, Vec<String>) {
     (machine_skips(), settings.policy().skips.clone())
 }

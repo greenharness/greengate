@@ -299,6 +299,19 @@ fn announce_policy_state(settings: &crate::config::Settings, manifest: &crate::m
     for note in &manifest.policy_notes {
         println!("{} {}", warning_sign(), note);
     }
+    // A declared mode the policy does not carry (the manifest is not
+    // trusted): the stage runs in `maintenance`, and says why.
+    if manifest.policy_withheld.is_some() {
+        let declared = crate::manifest::declared_mode_in(std::path::Path::new(
+            &crate::hooks::common::repo_root(),
+        ));
+        let effective = crate::project_mode::ProjectMode::of(settings.policy());
+        if declared.is_some_and(|d| d != effective) {
+            if let Some(line) = crate::mode_line(effective, declared, manifest.file_name()) {
+                println!("{} {line}", warning_sign());
+            }
+        }
+    }
     // The version floor rides the same two call sites: once per stage,
     // beside the other "this repository expects something you lack" lines.
     crate::skew::announce_minimum(settings);

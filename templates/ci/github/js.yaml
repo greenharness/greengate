@@ -95,6 +95,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # amont signs the note only once every pre-push block gate passed on
+          # this tree, so one verified gate means the whole push gate ran.
           if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
             state=success desc="push gate verified on this tree"
           else
@@ -103,12 +105,13 @@ jobs:
           body=$(printf '{"state":"%s","context":"greensummit/push-gate","description":"%s","target_url":"%s"}' \
             "$state" "$desc" "$RUN_URL")
           api="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
-          code=$(curl -sS -o status.out -w '%{http_code}' -X POST \
-            -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+          # The token rides curl's config on stdin, not argv.
+          code=$(printf 'header = "Authorization: token %s"\n' "$TOKEN" | curl -K - -sS -o status.out -w '%{http_code}' -X POST \
+            -H "Content-Type: application/json" \
             -d "$body" "$api/repos/$GITHUB_REPOSITORY/statuses/$SHA")
           case "$code" in
             2*) echo "greensummit/push-gate: $state on ${SHA:0:7}" ;;
-            *) echo "::error::posting greensummit/push-gate failed: HTTP $code"; cat status.out; exit 1 ;;
+            *) echo "::error::posting greensummit/push-gate failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
           echo "$desc" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           [ "$state" = success ]
@@ -116,6 +119,11 @@ jobs:
   js:
     needs: mode
     if: needs.mode.outputs.full == 'true'
+    # One run per ref at a time: two main runs would race on the red-main
+    # baseline below.
+    concurrency:
+      group: js-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -156,11 +164,13 @@ jobs:
       - run: npm run test:unit --if-present
         if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test --if-present
-        if: ${{ needs.mode.outputs.mode != 'rnd' && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
-      # rnd: the same suite, with a JSON report the labelling step reads.
-      # Shown for vitest; for jest use `-- --json --outputFile=.ci/test-report.json`.
+        if: ${{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+      # rnd main: the same suite, with a JSON report the labelling step reads,
+      # run even when a step above failed so the status names the red tests.
+      # Shown for vitest: adapt this line to the runner the package uses
+      # (jest: `-- --json --outputFile=.ci/test-report.json`).
       - id: test
-        if: ${{ needs.mode.outputs.mode == 'rnd' }}
+        if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
         run: mkdir -p .ci && npm run test -- --reporter=default --reporter=json --outputFile=.ci/test-report.json
 
       # rnd main only: label each failing test new or still failing against
@@ -249,20 +259,33 @@ jobs:
         with:
           path: .ci/baseline
           key: rnd-main-failures-${{ github.sha }}
+      # Posted on every rnd main run: when the labelling step itself failed,
+      # a failure says so, so main never keeps a stale or missing status.
       - name: greensummit/main-tests
-        if: ${{ always() && steps.label.outcome == 'success' }}
+        if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
         shell: bash
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LABEL_OUTCOME: ${{ steps.label.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
+          if [ "$LABEL_OUTCOME" != success ] || [ ! -s .ci/status.json ]; then
+            mkdir -p .ci
+            printf '{"state":"failure","context":"greensummit/main-tests","description":"no status computed (label step %s)"}' \
+              "$LABEL_OUTCOME" > .ci/status.json
+          elif [ "$JOB_STATUS" != success ] && grep -q '"state":"success"' .ci/status.json; then
+            # The tests passed but another step (lint, build) failed: main is red.
+            printf '{"state":"failure","context":"greensummit/main-tests","description":"tests green, a non-test step failed (see the run)"}' \
+              > .ci/status.json
+          fi
           api="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
-          code=$(curl -sS -o status.out -w '%{http_code}' -X POST \
-            -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+          code=$(printf 'header = "Authorization: token %s"\n' "$TOKEN" | curl -K - -sS -o status.out -w '%{http_code}' -X POST \
+            -H "Content-Type: application/json" \
             --data @.ci/status.json "$api/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA")
           case "$code" in
             2*) ;;
-            *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out; exit 1 ;;
+            *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
 
   # pre-push-audit-js's split: advisory on branches, blocking on a v* release.
