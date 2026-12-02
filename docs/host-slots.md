@@ -34,7 +34,10 @@ relative is ignored), else `~/.local/state/greenharness-slots/waits.jsonl`,
 so a reboot that clears `/tmp` keeps it. A `GREENHARNESS_SLOT_DIR` keeps it in
 `$GREENHARNESS_SLOT_DIR/waits.jsonl`, as does a host with no usable home. Rows
 written before 6.4, and by a greengate older than 6.4 that is still running,
-are in `<slot dir>/waits.jsonl` (`/tmp/greenharness-slots-<uid>/`, or `$XDG_RUNTIME_DIR/greenharness-slots/` on Linux): read both. A state directory that cannot be made or written falls back to `<slot dir>/waits.jsonl`, so the journal never costs a slot. Growth: the
+are in `<slot dir>/waits.jsonl` (`/tmp/greenharness-slots-<uid>/`, or
+`$XDG_RUNTIME_DIR/greenharness-slots/` on Linux): read both. A state
+directory that cannot be made or written falls back to `<slot dir>/waits.jsonl`,
+so the journal never costs a slot. Growth: the
 journal held about 3,500 lines (840 KB) from 2026-11-27 to 2026-12-02, about
 170 KB a day; `repo` adds the path length (about 60 bytes) to each line. Rotation is still
 open; a rotation must keep the last 24 h of `promoted` lines.

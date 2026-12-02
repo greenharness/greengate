@@ -1556,8 +1556,8 @@ fn open_journal_at(dir: &Path, path: &Path) -> io::Result<File> {
 /// The legacy journal of `dir`, `<dir>/waits.jsonl`, when the journal now
 /// lives elsewhere: rows an older greengate wrote, and still writes while it
 /// runs. Readers that count rows (the promotion budget) read it too.
-// holds-until: the release after the one that moved the journal drops this
-// read and `reorder::moves_in_window`'s use of it.
+// Kept for good: a state directory that cannot be written falls back to this
+// file ([`open_journal`]), so the budget always reads both.
 pub(crate) fn legacy_journal(dir: &Path) -> Option<PathBuf> {
     let legacy = dir.join(JOURNAL);
     (journal_path(dir) != legacy).then_some(legacy)

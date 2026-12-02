@@ -901,14 +901,14 @@ mod tests {
     /// one together, summed, and a missing file counts none.
     #[test]
     fn the_budget_sums_the_legacy_and_the_new_journal() {
-        let d = scratch("both");
+        let journal_dir = scratch("both");
         let row = |at: u128| {
             format!("{{\"at_ms\":{at},\"tool\":\"t\",\"pid\":1,\"session\":\"{ME}\",\"outcome\":\"promoted\"}}\n")
         };
         let (old, new, gone) = (
-            d.join("old.jsonl"),
-            d.join("new.jsonl"),
-            d.join("gone.jsonl"),
+            journal_dir.join("old.jsonl"),
+            journal_dir.join("new.jsonl"),
+            journal_dir.join("gone.jsonl"),
         );
         fs::write(&old, row(10) + &row(20)).unwrap();
         fs::write(&new, row(30)).unwrap();
