@@ -308,7 +308,7 @@ fn announce_policy_state(settings: &crate::config::Settings, manifest: &crate::m
         let effective = crate::project_mode::ProjectMode::of(settings.policy());
         if declared.is_some_and(|d| d != effective) {
             if let Some(line) = crate::mode_line(effective, declared, manifest.file_name()) {
-                println!("{} {line}", warning_sign());
+                eprintln!("{} {line}", warning_sign());
             }
         }
     }
