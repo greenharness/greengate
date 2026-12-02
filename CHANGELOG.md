@@ -14,7 +14,8 @@ greengate 6.3.0 was tagged but never published: its release guard refused,
 because `greenharness.toml` `[extension] version` still said 6.2.0 (the
 version bump touched `Cargo.toml` only). 6.3.1 carries everything 6.3.0
 announced, below, and sets both version files to 6.3.1. Install 6.3.1; there
-is no 6.3.0 build.
+is no 6.3.0 build. The v6.3.0 git tag stays on its commit and is never moved; it names
+no release.
 
 ## v6.3.0
 
