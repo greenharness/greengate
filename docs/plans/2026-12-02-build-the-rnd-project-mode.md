@@ -222,7 +222,11 @@ holds a line for that sha), and still merges, printing one line `filed red main 
 - Phase 1: unit and integration tests named in the phase, each seen to fail
   with the drop reverted. → `cargo test -p greengate --test it --
   project_mode ci_templates agents_md`: 23 passed; with `drops()` reverted,
-  3 of the project-mode tests failed.
+  3 of the project-mode tests failed. The first land's full suite (2,754 s
+  under load): 866 passed, 4 failed: the JSON contract test (the new
+  envelope fields were missing from `docs/checks.md`, fixed in fe447ed4) and
+  three timing tests (two `busy_defers`, `tree_lint_lines_fit_eighty_columns`)
+  that touch no changed code and passed on a rerun (29 passed).
 - Phase 2: `actionlint` on both templates; the mode snippet and the
   labelling script run locally over fixtures: three main runs (one failing
   test, the same, fixed) give `new (no baseline)`, `still failing since`,
