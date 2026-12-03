@@ -943,10 +943,11 @@ impl Staged {
                 ControlFlow::Break(Box::new(report))
             }
             Prestage::AnswerNeeded(again) => {
+                eprintln!("{BIN}: land: nothing was pushed; test-selected needs an answer");
                 eprintln!(
-                    "{BIN}: land: nothing was pushed; test-selected asks which tests cover this change"
+                    "{BIN}: land: the request is in {}",
+                    crate::test_select::REQUEST
                 );
-                eprintln!("{BIN}: land: request: {}", crate::test_select::REQUEST);
                 report.status = Status::AnswerNeeded;
                 report.next = vec![again];
                 ControlFlow::Break(Box::new(report))
@@ -1125,6 +1126,11 @@ fn prestage(
     if let Some(sig) = signal_of(&status) {
         return Staged::ended(owed, PrestageState::Interrupted, Prestage::Interrupted(sig));
     }
+    // An exit 1 is an ask-back when a blocking selector wrote a request for
+    // this tree during the pre-stage; any other exit keeps its meaning.
+    let asked = status.code() == Some(1)
+        && selector_blocks(&settings, &owed)
+        && crate::test_select::asked_back(&request_path, request_before, tree_of(sha).as_deref());
     match status.code() {
         Some(0) => {
             // `ran` when gates ran meanwhile: a rehearsal this pre-stage
@@ -1140,14 +1146,7 @@ fn prestage(
             };
             Staged::ended(owed, state, Prestage::Ready)
         }
-        Some(1)
-            if selector_blocks(&settings, &owed)
-                && crate::test_select::asked_back(
-                    &request_path,
-                    request_before,
-                    &tree_of(sha).unwrap_or_default(),
-                ) =>
-        {
+        Some(1) if asked => {
             Staged::ended(owed, PrestageState::Failed, Prestage::AnswerNeeded(again))
         }
         Some(1) => Staged::ended(

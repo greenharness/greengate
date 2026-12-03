@@ -262,9 +262,11 @@ whatever the branch is called; any commands worth running next are printed
 in full on the lines before it. One status adds a line after it: on
 `answer-needed` the last line is
 `answer in .greengate/test-selection.md, then run: greengate land` (the same
-land, `--tag` included), never wrapped, so `tail -n1` reads it whole. The
-request to answer is `.greengate/test-selection-request.md`; land without an
-answer exits 5 again, and with one runs the selected tests. `--json` prints
+land, `--tag` included), never wrapped, so `tail -n1` reads it whole, even
+past 80 columns for a long tag; `land --wait <receipt>` ends the same way.
+Both paths are relative to the repository root. The request to answer is
+`.greengate/test-selection-request.md`; land without an answer exits 5
+again, and with one runs the selected tests. `--json` prints
 `{branch, remote, push_url, pushed, remote_before, remote_after, retried,
 status}` on stdout and nothing else.
 

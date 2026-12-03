@@ -718,7 +718,7 @@ fn an_ask_back_at_land_exits_5_and_ends_on_the_answer_file() {
     assert_eq!(last_stderr_line(&out), ANSWER_LINE, "{said}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("request: .greengate/test-selection-request.md"),
+        stderr.contains("the request is in .greengate/test-selection-request.md"),
         "{stderr}"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -747,6 +747,40 @@ fn an_ask_back_at_land_exits_5_and_ends_on_the_answer_file() {
     let (code, out) = land(&repo, &bin, None, &[]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(remote_tip(&bare), Some(tip), "{out}");
+}
+
+/// t22: a detached land that asks back records `answer-needed` in its
+/// receipt, and `land --wait` exits 5 and ends on the answer line.
+#[test]
+fn a_detached_ask_back_waits_to_exit_5_and_says_what_to_answer() {
+    let (repo, bin) = repo();
+    let bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 28; }\n");
+    repo.commit("feat: unstamped");
+    let launched = land_output(&repo, &bin, None, &[], &["--detach", "--json"]);
+    let said = combined(&launched);
+    assert_eq!(launched.status.code(), Some(0), "{said}");
+    let stdout = String::from_utf8_lossy(&launched.stdout);
+    let receipt = stdout
+        .split("\"receipt\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a receipt path")
+        .to_string();
+    let mut cmd = common::amont_cmd();
+    cmd.args(["land", "--wait", &receipt])
+        .current_dir(&repo.dir)
+        .env("PATH", path_with(&bin))
+        .stdin(Stdio::null());
+    let waited = cmd.output().expect("wait");
+    let said = combined(&waited);
+    assert_eq!(waited.status.code(), Some(5), "{said}");
+    // `--wait` prints its verdict on stdout; the answer line follows it.
+    let stdout = String::from_utf8_lossy(&waited.stdout);
+    assert_eq!(stdout.lines().last(), Some(ANSWER_LINE), "{said}");
+    let body = std::fs::read_to_string(&receipt).expect("receipt");
+    assert!(body.contains("\"status\":\"answer-needed\""), "{body}");
+    assert_eq!(remote_tip(&bare), None, "nothing was pushed: {said}");
 }
 
 /// t22: an answer naming a test id nextest does not list asks back again,

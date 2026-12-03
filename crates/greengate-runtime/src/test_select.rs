@@ -242,7 +242,7 @@ pub fn render_request(request: &Request, cap: Option<usize>) -> Vec<String> {
     };
     out.extend(fit(&head));
     out.push("# Test selection needed".into());
-    out.push(format!("tree {}", request.tree));
+    out.push(tree_line(request.tree));
     if let Some(cause) = &request.cause {
         out.extend(fit(cause));
     }
@@ -300,19 +300,29 @@ pub fn render_request(request: &Request, cap: Option<usize>) -> Vec<String> {
     out
 }
 
-/// Which file sits at `path`: `None` when absent. Every request is written
-/// through a temporary file renamed over the old one while it still exists
-/// ([`write_atomic`]), so each write is a new file, and two identical
-/// requests in a row still differ here: the inode on unix, the mtime and
-/// length elsewhere (where two identical writes within one mtime tick look
-/// the same).
+/// The line that binds a request, or an answer, to the gated tree.
+fn tree_line(tree: &str) -> String {
+    format!("tree {tree}")
+}
+
+/// Which file a request is: compared before and after a run to see whether
+/// the run wrote one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Identity {
+pub(crate) struct Identity {
     file: u64,
     modified: Option<std::time::SystemTime>,
 }
 
-pub fn request_identity(path: &Path) -> Option<Identity> {
+/// Which file sits at `path`: `None` when absent. Every request is written
+/// through a temporary file renamed over the old one while it still exists
+/// ([`write_atomic`]), so each write is a new file, and two identical
+/// requests in a row still differ here: the inode on unix, the mtime and
+/// length elsewhere.
+// holds-until: a file id on Windows. Until then, two identical requests
+// written there within one mtime tick read as one, and land exits 1 (a
+// refusal) for the second instead of 5. One land per worktree at a time is
+// assumed everywhere: a concurrent land's request could be read as this one's.
+pub(crate) fn request_identity(path: &Path) -> Option<Identity> {
     let meta = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
     let file = std::os::unix::fs::MetadataExt::ino(&meta);
@@ -327,12 +337,15 @@ pub fn request_identity(path: &Path) -> Option<Identity> {
 /// Whether the request at `path` was written since `before` was read, and
 /// binds `tree`: how `greengate land` tells an ask-back from a failed gate,
 /// since the pre-push hook between them keeps only pass or fail.
-pub fn asked_back(path: &Path, before: Option<Identity>, tree: &str) -> bool {
+pub(crate) fn asked_back(path: &Path, before: Option<Identity>, tree: Option<&str>) -> bool {
+    let Some(tree) = tree else {
+        return false;
+    };
     let now = request_identity(path);
-    if now.is_none() || now == before || tree.is_empty() {
+    if now.is_none() || now == before {
         return false;
     }
-    let want = format!("tree {tree}");
+    let want = tree_line(tree);
     std::fs::read_to_string(path).is_ok_and(|text| text.lines().any(|l| l == want))
 }
 
@@ -340,7 +353,8 @@ pub fn asked_back(path: &Path, before: Option<Identity>, tree: &str) -> bool {
 struct Ask<'a> {
     tree: &'a str,
     context: &'a Context,
-    changed: &'a [(String, String)],
+    /// The changed paths; their `+a -d` is read only when a request is written.
+    files: &'a [String],
     stack: Stack,
 }
 
@@ -348,10 +362,11 @@ impl Ask<'_> {
     /// Ask again because the answer itself is wrong: `cause` says how, so
     /// the request file, not only stderr, names the ids to fix.
     fn bad_answer(&self, selection: &Selection, cause: String) -> i32 {
+        let changed = numstat(self.context, self.files);
         let req = Request {
             tree: self.tree,
             stage: &self.context.stage,
-            changed: self.changed,
+            changed: &changed,
             selection,
             cause: Some(cause),
             no_list: None,
@@ -743,11 +758,10 @@ pub fn command(raw: &[OsString]) -> i32 {
         }
     };
     let answered = ids.len();
-    let changed = numstat(&context, &files);
     let ask = Ask {
         tree: &tree,
         context: &context,
-        changed: &changed,
+        files: &files,
         stack: args.stack,
     };
     let code = match args.stack {
@@ -1033,20 +1047,43 @@ mod tests {
     fn an_ask_back_is_a_new_request_for_the_pushed_tree() {
         let dir = scratch("identity");
         let path = dir.0.join(REQUEST);
-        let text = "# Test selection needed\ntree abc\n";
+        // A request as the gate renders it, so the two cannot drift apart.
+        let (stage, selection) = (Stage::Manual, Selection::default());
+        let request = Request {
+            tree: "abc",
+            stage: &stage,
+            changed: &[],
+            selection: &selection,
+            cause: None,
+            no_list: None,
+            stack: Stack::Rust,
+        };
+        let text = render_request(&request, None).join("\n") + "\n";
         let before = request_identity(&path);
         assert_eq!(before, None);
-        assert!(!asked_back(&path, before, "abc"), "absent stays absent");
-        write_atomic(&dir.0, REQUEST, text).expect("write");
-        assert!(asked_back(&path, before, "abc"), "absent → present");
+        assert!(
+            !asked_back(&path, before, Some("abc")),
+            "absent stays absent"
+        );
+        write_atomic(&dir.0, REQUEST, &text).expect("write");
+        assert!(asked_back(&path, before, Some("abc")), "absent → present");
         let first = request_identity(&path);
-        assert!(!asked_back(&path, first, "abc"), "the same file is old");
-        assert!(!asked_back(&path, before, "abd"), "another tree's request");
-        assert!(!asked_back(&path, before, ""), "no tree to bind");
+        assert!(
+            !asked_back(&path, first, Some("abc")),
+            "the same file is old"
+        );
+        assert!(
+            !asked_back(&path, before, Some("abd")),
+            "another tree's request"
+        );
+        assert!(!asked_back(&path, before, None), "no tree to bind");
         // The same text again is a new file: two asks in a row both count.
-        write_atomic(&dir.0, REQUEST, text).expect("rewrite");
+        write_atomic(&dir.0, REQUEST, &text).expect("rewrite");
         #[cfg(unix)]
-        assert!(asked_back(&path, first, "abc"), "an identical rewrite");
+        assert!(
+            asked_back(&path, first, Some("abc")),
+            "an identical rewrite"
+        );
     }
 
     /// A runner killed by a signal is 128 + it, never folded into 1.
