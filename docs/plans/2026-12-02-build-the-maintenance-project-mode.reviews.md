@@ -76,6 +76,9 @@ All seats ran on sonnet. Round 1 on body `6f9b3e6b0b7d`, round 2 on
   one PR is acceptable.
 - **lang:rust**, approve-with-changes: the same two highs (accepted, as
   above); the newline-path rule is covered by unit tests only (carried).
+- **backend**, final-body re-run on `21a887532162`: **approve** (the spawn test's
+  control is a `skip` line beside one kept gate, which isolates the policy
+  read).
 - Backend's patches were applied as written; the body then changed by those
   four edits only, and no further round was run (a delta is one round).
 
