@@ -8,6 +8,28 @@ missing here.
 
 ## Unreleased
 
+## v6.7.0
+
+- **A push-stage test-selection request names `greengate land` as its escape.**
+  The request `test-selected` prints at push said `GREENGATE_SELECTION=full
+  git push ...`, which the default `greengate.pushGates refuse` turns away
+  before the gate runs, so the request only ever appears inside a rehearsal.
+  It now says `` `GREENGATE_SELECTION=full greengate land` (or `rehearse`) ``.
+  Tests now prove the push-twin ask-back and the full escape through
+  `greengate land` (project-modes t16).
+
+- **An `rnd` release reuses main's evidence (ADR-0041, ADR-0094).** In the JS
+  CI templates, a `v*` tag in project mode `rnd` no longer runs the `js` job.
+  A new `evidence` job looks for main's `greensummit/main-tests` status of
+  `success` on a commit of main's first-parent line (its last 50) with the
+  tagged tree, and prints `release reuses main's evidence for tree <tree>`.
+  It waits up to 30 minutes for main's run, then refuses; it refuses at once
+  when main failed on that tree, when the commit is `[skip ci]`, when the tree
+  is not on main, or when the token gets HTTP 401, 403 or 404. `audit` still
+  runs on the tag. A job you add to publish what ships should need `evidence`.
+  The snippet sits between `# >>> greengate release evidence` markers; copy it
+  verbatim.
+
 ## v6.6.0
 
 - **Maintenance narrows the tests once a selector is declared (ADR-0094).**
