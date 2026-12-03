@@ -701,20 +701,32 @@ fn commit_style_json(style: &commit_style::Style, rows: &[commit_style::Setting]
 /// object shape below was already for.
 pub const LIST_FORMAT: &str = crate::names::LIST_FORMAT;
 
+/// The scalar facts `list --json` reports beside the checks, resolved by the
+/// caller so the printer reads nothing itself.
+pub struct ListHeader {
+    pub stage_filter: Option<check::Stage>,
+    pub pushed: bool,
+    pub conventions_apply: bool,
+    /// The `set mode` line as written, trusted or not.
+    pub declared_mode: Option<project_mode::ProjectMode>,
+}
+
 /// `{"format": "greengate-list-v1", "stage_filter": ..., "checks": [...]}` — an
 /// object, not a bare array, so a field can be added later without changing
 /// the top-level shape.
 pub fn print_json(
     settings: &crate::config::Settings,
-    stage_filter: Option<check::Stage>,
-    pushed: bool,
+    header: &ListHeader,
     listings: &[CheckListing],
     bypasses: &bypass::Ledger,
     downgrades: &downgrade::Ledger,
-    conventions_apply: bool,
 ) {
-    let declared_mode =
-        manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root()));
+    let ListHeader {
+        stage_filter,
+        pushed,
+        conventions_apply,
+        declared_mode,
+    } = *header;
     let checks: Vec<String> = listings
         .iter()
         .map(|l| {
@@ -913,21 +925,21 @@ pub fn list_checks(opts: ListOptions) -> i32 {
     let bypasses = bypass::read();
     let downgrades = downgrade::read();
     let conventions_apply = dispatch::conventions_apply(&settings, &manifest);
+    let declared_mode =
+        manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root()));
     if opts.json {
-        print_json(
-            &settings,
-            opts.stage,
-            opts.pushed,
-            &listings,
-            &bypasses,
-            &downgrades,
+        let header = ListHeader {
+            stage_filter: opts.stage,
+            pushed: opts.pushed,
             conventions_apply,
-        );
+            declared_mode,
+        };
+        print_json(&settings, &header, &listings, &bypasses, &downgrades);
     } else {
         print_text(&listings, opts.all);
         print_mode(
             project_mode::ProjectMode::of(settings.policy()),
-            manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root())),
+            declared_mode,
             manifest.file_name(),
         );
         // Not filtered by `--stage`: commit style belongs to no stage, and
