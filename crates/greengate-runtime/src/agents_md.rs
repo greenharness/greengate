@@ -48,18 +48,26 @@ fn mode_paragraph(mode: Option<crate::project_mode::ProjectMode>) -> &'static st
     match mode {
         None => "",
         Some(ProjectMode::Rnd) => {
-            "This repository runs in project mode `rnd` (decisions ADR-0094): commit\n\
-and push run every gate except the test gates. A pull request's CI only\n\
-verifies the push gate's signed attestation of its head and posts the\n\
-status `greensummit/push-gate`, which is its green; the full suite runs on\n\
-each merge to main, and a red main is fixed forward. Run the tests your\n\
-change needs yourself before pushing.\n\
+            "This repository runs in project mode `rnd` (decisions ADR-0094): the\n\
+test gates (cargo-test, run-tests-js, go-test, pytest, test-selected) run\n\
+at neither commit nor push, so the test suite named above does not run\n\
+before the push unless it is declared under another name; every other\n\
+gate runs as declared, clippy, go-vet and pyright included. Each stage\n\
+names the gates it drops once, in a `skipped by mode rnd` line. A pull\n\
+request's CI only verifies the push gate's signed attestation of its\n\
+head and posts the status `greensummit/push-gate`, which is its green;\n\
+the full suite runs on each merge to main, and a red main is fixed\n\
+forward. Run the tests your change needs yourself before pushing.\n\
 \n"
         }
         Some(ProjectMode::Maintenance) => {
             "This repository runs in project mode `maintenance` (decisions ADR-0094):\n\
-every gate runs at commit and push, and CI runs the full suite on every\n\
-pull request.\n\
+each gate runs at the stage this repository declares it, which\n\
+`greengate list --json` reports. A gate declared at both commit and push,\n\
+blocking at commit, is not repeated at push when every pushed commit, or\n\
+the pushed tip, passed it at commit; it runs when any did not, and a\n\
+commit-time run a busy host deferred to CI is deferred to CI again. CI\n\
+runs the full suite on every pull request.\n\
 \n"
         }
     }
@@ -655,7 +663,27 @@ mod tests {
             rnd.replace(mode_paragraph(Some(ProjectMode::Rnd)), ""),
             plain
         );
+        // What each mode runs, said once and correctly (t17): rnd names the
+        // test gates it drops, maintenance no longer claims every gate runs
+        // at both commit and push.
+        for gate in [
+            "cargo-test",
+            "run-tests-js",
+            "go-test",
+            "pytest",
+            "test-selected",
+        ] {
+            assert!(rnd.contains(gate), "rnd paragraph misses {gate}");
+        }
+        assert!(
+            rnd.contains("does not run\nbefore the push unless it is declared under another name")
+        );
+        assert!(rnd.contains("skipped by mode rnd"));
         let maint = generate_block_for(&test_settings(), Some(ProjectMode::Maintenance));
+        assert!(!maint.contains("every gate runs at commit and push"));
+        assert!(maint.contains("is not repeated at push when every pushed commit"));
+        assert!(maint.contains("it runs when any did not"));
+        assert!(maint.contains("full suite on every pull request"));
         assert_eq!(
             maint.replace(mode_paragraph(Some(ProjectMode::Maintenance)), ""),
             plain
