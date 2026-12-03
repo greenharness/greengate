@@ -233,18 +233,15 @@ fn pr_mode(name: &str, base_ref: &str, base: Option<&str>) -> (String, String, S
         .env("GITHUB_STEP_SUMMARY", &summary)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // Read, then clean up, then assert: a failing run leaves no scratch.
     let written = (
-        std::fs::read_to_string(&output).unwrap(),
-        std::fs::read_to_string(&summary).unwrap(),
+        std::fs::read_to_string(&output).unwrap_or_default(),
+        std::fs::read_to_string(&summary).unwrap_or_default(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     );
     let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
     let _ = std::fs::remove_dir_all(&head); // best-effort cleanup
+    assert!(out.status.success(), "{}", written.2);
     written
 }
 

@@ -66,6 +66,7 @@ jobs:
           # >>> greengate pull-request mode (keep every copy identical)
           mode=$(gg_mode HEAD)
           why="greengate.conf of this commit"
+          base_why=""
           if [ "$EVENT" = pull_request ]; then
             # A base that cannot be fetched is judged in maintenance too, and
             # says so: it is not a base that does not declare rnd. git's own

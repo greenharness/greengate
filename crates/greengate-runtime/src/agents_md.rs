@@ -666,24 +666,27 @@ mod tests {
         // What each mode runs, said once and correctly (t17): rnd names the
         // test gates it drops, maintenance no longer claims every gate runs
         // at both commit and push.
-        for gate in [
-            "cargo-test",
-            "run-tests-js",
-            "go-test",
-            "pytest",
-            "test-selected",
-        ] {
-            assert!(rnd.contains(gate), "rnd paragraph misses {gate}");
+        // Read with its line breaks folded, so a re-wrap does not fail it;
+        // the gate list is the mode's own, so a new test gate must be named.
+        let folded = |m| {
+            mode_paragraph(Some(m))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let rnd_para = folded(ProjectMode::Rnd);
+        for gate in ProjectMode::Rnd.drops() {
+            assert!(rnd_para.contains(gate), "rnd paragraph misses {gate}");
         }
-        assert!(
-            rnd.contains("does not run\nbefore the push unless it is declared under another name")
-        );
-        assert!(rnd.contains("skipped by mode rnd"));
+        assert!(rnd_para
+            .contains("does not run before the push unless it is declared under another name"));
+        assert!(rnd_para.contains("skipped by mode rnd"));
+        let maint_para = folded(ProjectMode::Maintenance);
+        assert!(!maint_para.contains("every gate runs at commit and push"));
+        assert!(maint_para.contains("is not repeated at push when every pushed commit"));
+        assert!(maint_para.contains("it runs when any did not"));
+        assert!(maint_para.contains("full suite on every pull request"));
         let maint = generate_block_for(&test_settings(), Some(ProjectMode::Maintenance));
-        assert!(!maint.contains("every gate runs at commit and push"));
-        assert!(maint.contains("is not repeated at push when every pushed commit"));
-        assert!(maint.contains("it runs when any did not"));
-        assert!(maint.contains("full suite on every pull request"));
         assert_eq!(
             maint.replace(mode_paragraph(Some(ProjectMode::Maintenance)), ""),
             plain

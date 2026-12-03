@@ -171,7 +171,7 @@ fn a_bad_value_is_a_broken_line() {
     );
 }
 
-/// How many times `text` says `checks skipped by mode rnd`.
+/// How many times `text` says `skipped by mode rnd`.
 fn mode_lines(text: &str) -> usize {
     text.matches("skipped by mode rnd").count()
 }
@@ -220,13 +220,19 @@ fn rnd_says_its_drop_once_per_stage() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(mode_lines(&text), 1, "{text}");
-    assert!(
-        text.contains(
-            "4 checks skipped by mode rnd: pre-push-run-tests-js, pre-push-cargo-test, \
-             pre-push-go-test, pre-push-pytest"
-        ),
-        "{text}"
-    );
+    let line = text
+        .lines()
+        .find(|l| l.contains("skipped by mode rnd"))
+        .unwrap();
+    assert!(line.contains("4 checks skipped by mode rnd: "), "{line}");
+    for id in [
+        "pre-push-run-tests-js",
+        "pre-push-cargo-test",
+        "pre-push-go-test",
+        "pre-push-pytest",
+    ] {
+        assert!(line.contains(id), "{line}");
+    }
 
     // `land` with the real pre-push hook: the land's own stage, then the
     // hook git runs in a process of its own.
