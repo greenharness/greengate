@@ -22,11 +22,30 @@ why.
 | `admitted-at` | the time of the last admission, in ms since the epoch, for the ramp. |
 | `queue/<nanos>-<pid>-<n>` | a waiter's ticket, flocked for as long as it waits. It is created hidden (`.new-…`), locked, then renamed into place, so a visible ticket is never unlocked. A visible ticket whose lock is free belongs to a waiter that died, and is removed. From 5.2 it holds the waiter's holder record plus `joined_ms`, written before it is visible; an empty ticket is an older client's. A waiter finds its ticket by the (dev, inode) of the file it holds, not its name, because a [promotion](#moving-a-job-ahead) renames it. `<pid>-<n>` is the job's id. |
 | `holders/slot-N.who` | who holds slot N, as a JSON object (`lease`, `pid`, `tool`, `repo`, `command`, `session`, `started_ms`, and `jobs` when the writer knows it). `lease` (`<pid>-<n>`, from 4.13) is the same in every record of one lease and survives a rename, so a reader counts a lease once. It is written after the slot is won, through a hidden temp file and a rename and removed before it is released. A reader trusts it only while `pid` is alive. A hidden `.slot-N.who.<pid>.tmp` beside it is a rename in flight; when a slot is granted, those whose `pid` is dead are removed, as dead queue tickets are. So is a `slot-N.who` whose slot's flock is free (its holder was killed, or exited through `process::exit` on a signal): the free flock, not the pid, proves the holder is gone, so a reused pid does not make it count again once a slot has been granted since. It lives in a subdirectory so an old client counting `slot-*` files never mistakes it for a slot. |
-| `waits.jsonl` | one line per acquisition and, from 4.13, one per released lease; see [The journal](#the-journal). |
+| `waits.jsonl` | one line per acquisition and, from 4.13, one per released lease; see [The journal](#the-journal). From 6.4 it lives outside this directory, in the state directory, when this is the default directory. |
 
 ## The journal
 
 `waits.jsonl` is appended by every writer, one line per write.
+
+**Where it lives (from 6.4).** With the default slot directory, the journal is
+`$XDG_STATE_HOME/greenharness-slots/waits.jsonl` (an absolute path; empty or
+relative is ignored), else `~/.local/state/greenharness-slots/waits.jsonl`,
+so a reboot that clears `/tmp` keeps it. A `GREENHARNESS_SLOT_DIR` keeps it in
+`$GREENHARNESS_SLOT_DIR/waits.jsonl`, as does a host with no usable home. Rows
+written before 6.4, and by a greengate older than 6.4 that is still running,
+are in `<slot dir>/waits.jsonl` (`/tmp/greenharness-slots-<uid>/`, or
+`$XDG_RUNTIME_DIR/greenharness-slots/` on Linux): read both. A state
+directory that cannot be made or written falls back to `<slot dir>/waits.jsonl`,
+so the journal never costs a slot. Growth: the
+journal held about 3,500 lines (840 KB) from 2026-11-27 to 2026-12-02, about
+170 KB a day; `repo` adds the path length (about 60 bytes) to each line. Rotation is still
+open; a rotation must keep the last 24 h of `promoted` lines.
+
+**`repo` (from 6.4)** is on every line: the worktree's absolute path the line
+is for (for a push rehearsal, the worktree its snapshot was taken from; for a
+`promote_refused` or marker line, the directory the caller ran in). A line
+from before 6.4 has none: treat it as unknown.
 
 **Wait lines**, one per acquisition: `at_ms`, `tool`, `pid`, `weight`,
 `cores`, `waited_ms`, `load1`, `outcome` (`admitted`, `deferred`,
@@ -72,7 +91,8 @@ Wait lines only (a release line has no `waited_ms`; `-R` with `fromjson?`
 skips a half-appended last line):
 
 ```sh
-jq -cR 'fromjson? | select(has("waited_ms"))' /tmp/greenharness-slots-$(id -u)/waits.jsonl
+cat -- /tmp/greenharness-slots-$(id -u)/waits.jsonl "${XDG_RUNTIME_DIR:-/nonexistent}/greenharness-slots/waits.jsonl" "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots/waits.jsonl" 2>/dev/null \
+  | jq -cR 'fromjson? | select(has("waited_ms"))'
 ```
 
 Each release with the first `admitted` line of the same `pid` and `tool` at
@@ -83,7 +103,7 @@ jq -sR '[split("\n")[] | fromjson? ] | sort_by(.at_ms) as $rows
   | $rows[] | select(.outcome == "released") as $r
   | {release: $r, admitted: ([$rows[] | select(.outcome == "admitted"
       and .pid == $r.pid and .tool == $r.tool and .at_ms >= $r.granted_ms)][0])}' \
-  /tmp/greenharness-slots-$(id -u)/waits.jsonl
+  /tmp/greenharness-slots-$(id -u)/waits.jsonl "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots/waits.jsonl"
 ```
 
 ## Admission

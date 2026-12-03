@@ -376,7 +376,7 @@ fn between_gates() -> greenharness_slots::Holder {
 fn holder_for(command: &str) -> greenharness_slots::Holder {
     let mut holder = greenharness_slots::Holder::here(crate::names::SLOT_HOLDER, command);
     if let Some(src) = crate::rehearsal::source_worktree() {
-        holder.repo = src.display().to_string();
+        holder.repo = src.to_string_lossy().into_owned();
     }
     holder
 }
@@ -907,6 +907,8 @@ fn record_acquisition(
 ) {
     let short = crate::short_name(name);
     let own_place = CURRENT.with(|c| c.borrow().place);
+    // A push rehearsal runs in a snapshot: the row names the worktree it came from.
+    let source = crate::rehearsal::source_worktree().map(|src| src.to_string_lossy().into_owned());
     greenharness_slots::record_wait_named(
         &greenharness_slots::dir(),
         crate::names::SLOT_HOLDER,
@@ -924,6 +926,7 @@ fn record_acquisition(
             cap: sized.map(|(cap, _)| cap),
             cores: sized.map(|(_, cores)| cores),
             end,
+            repo: source.as_deref(),
         },
         1,
         jobs,

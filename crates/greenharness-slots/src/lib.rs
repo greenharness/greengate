@@ -379,9 +379,7 @@ impl Holder {
         Holder {
             pid: std::process::id(),
             tool: tool.to_string(),
-            repo: std::env::current_dir()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default(),
+            repo: cwd_repo(),
             command: command.to_string(),
             session: session_id(),
             started_ms: now_ms(),
@@ -603,7 +601,8 @@ impl Drop for Lease {
 
 impl Release {
     /// `{"at_ms":…,"tool":…,"pid":…,"session":…,"command":…,"weight":…,
-    /// "jobs":…,"granted_ms":…,"held_ms":…,"outcome":"released"}`: one line
+    /// "jobs":…,"granted_ms":…,"held_ms":…,"outcome":"released"}`, with
+    /// `"repo"` after the session: one line
     /// per lease, however many gates it was handed across. It has no
     /// `waited_ms`, so a reader of waits selects `has("waited_ms")`.
     fn record(&self, weight: usize) {
@@ -616,8 +615,9 @@ impl Release {
         let jobs = holder
             .jobs
             .map_or(String::new(), |j| format!(",\"jobs\":{j}"));
+        let repo = repo_field(&holder.repo);
         let line = format!(
-            "{{\"at_ms\":{},\"tool\":\"{}\",\"pid\":{}{session},\"command\":\"{}\",\"weight\":{weight}{jobs},\"granted_ms\":{},\"held_ms\":{},\"outcome\":\"released\"}}\n",
+            "{{\"at_ms\":{},\"tool\":\"{}\",\"pid\":{}{session}{repo},\"command\":\"{}\",\"weight\":{weight}{jobs},\"granted_ms\":{},\"held_ms\":{},\"outcome\":\"released\"}}\n",
             now_ms(),
             escape(&holder.tool),
             std::process::id(),
@@ -1376,6 +1376,10 @@ pub struct WaitContext<'a> {
     pub cores: Option<u32>,
     /// Why a wait that did not admit ended, written as `"end"` (ADR-0022).
     pub end: Option<WaitEnd>,
+    /// The repository the acquisition is for, written as `"repo"`: for a push
+    /// rehearsal, the worktree its snapshot was taken from. `None` writes the
+    /// current directory.
+    pub repo: Option<&'a str>,
 }
 
 /// Why a wait ended without a slot: the line stalled, the caller's hard
@@ -1462,11 +1466,12 @@ pub fn record_wait_named(
         ",\"holders\":null,\"holder_jobs\":null".to_string(),
         |(slots, jobs)| format!(",\"holders\":{slots},\"holder_jobs\":{jobs}"),
     );
+    let repo = repo_field(&context.repo.map_or_else(cwd_repo, str::to_string));
     let end = context
         .end
         .map_or(String::new(), |e| format!(",\"end\":\"{}\"", e.as_str()));
     let line = format!(
-        "{{\"at_ms\":{},\"tool\":\"{}\"{name},\"pid\":{}{session},\"weight\":{weight}{jobs}{cap},\"cores\":{line_cores}{held},\"waited_ms\":{waited_ms},\"load1\":{load},\"outcome\":\"{}\"{end}{rehearsal}{prestage}}}\n",
+        "{{\"at_ms\":{},\"tool\":\"{}\"{name},\"pid\":{}{session}{repo},\"weight\":{weight}{jobs}{cap},\"cores\":{line_cores}{held},\"waited_ms\":{waited_ms},\"load1\":{load},\"outcome\":\"{}\"{end}{rehearsal}{prestage}}}\n",
         now_ms(),
         escape(tool),
         std::process::id(),
@@ -1475,17 +1480,114 @@ pub fn record_wait_named(
     append_journal(dir, &line);
 }
 
+/// The journal's file name, in the slot directory or the state directory.
+const JOURNAL: &str = "waits.jsonl";
+
+/// Where the journal of slot directory `dir` lives, from the process
+/// environment: see [`journal_path_in`].
+pub fn journal_path(dir: &Path) -> PathBuf {
+    journal_path_in(dir, &self::dir(), |k| std::env::var_os(k))
+}
+
+/// The journal of slot directory `dir`, where `default_dir` is [`dir`]'s
+/// answer and `env` reads the environment. Only the default slot directory
+/// (`dir == default_dir`, with [`DIR_ENV`] unset) keeps its journal outside
+/// it: `$XDG_STATE_HOME/greenharness-slots/waits.jsonl` for an absolute
+/// `XDG_STATE_HOME` (empty or relative is ignored, as the XDG spec says),
+/// else `$HOME/.local/state/greenharness-slots/waits.jsonl`, so a reboot
+/// that clears `/tmp` keeps it. An explicit directory, a test's, and a host
+/// with no usable home keep `<dir>/waits.jsonl`.
+pub(crate) fn journal_path_in(
+    dir: &Path,
+    default_dir: &Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    let legacy = dir.join(JOURNAL);
+    let get = |k: &str| env(k).filter(|v| !v.is_empty());
+    if cfg!(not(unix)) || get(DIR_ENV).is_some() || dir != default_dir {
+        return legacy;
+    }
+    let base = match get("XDG_STATE_HOME").map(PathBuf::from) {
+        Some(p) if p.is_absolute() => p,
+        _ => match get("HOME").map(PathBuf::from) {
+            Some(h) if h.is_absolute() => h.join(".local").join("state"),
+            _ => return legacy,
+        },
+    };
+    base.join("greenharness-slots").join(JOURNAL)
+}
+
+/// The journal opened for appending, its directory made (0700) when it is
+/// not the slot directory's own.
+///
+/// A state directory that cannot be made or opened (a read-only home, a
+/// sandbox) falls back to `<dir>/waits.jsonl`, which the slot directory
+/// always allows: the journal never costs a slot or a promotion.
+fn open_journal(dir: &Path) -> io::Result<File> {
+    open_journal_or_legacy(dir, &journal_path(dir))
+}
+
+/// [`open_journal`] for the journal `path` of slot directory `dir`.
+fn open_journal_or_legacy(dir: &Path, path: &Path) -> io::Result<File> {
+    open_journal_at(dir, path).or_else(|error| {
+        let legacy = dir.join(JOURNAL);
+        if path == legacy.as_path() {
+            Err(error)
+        } else {
+            open_journal_at(dir, &legacy)
+        }
+    })
+}
+
+/// The journal `path` of slot directory `dir` opened as it is: a
+/// journal outside `dir` gets its own directory (mode 0700, owned by this
+/// user), under ancestors made with the default mode.
+fn open_journal_at(dir: &Path, path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent().filter(|p| *p != dir) {
+        if let Some(ancestors) = parent.parent() {
+            fs::create_dir_all(ancestors)?;
+        }
+        platform::make_private(parent).map_err(io::Error::other)?;
+        platform::check_private(parent).map_err(io::Error::other)?;
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// The legacy journal of `dir`, `<dir>/waits.jsonl`, when the journal now
+/// lives elsewhere: rows an older greengate wrote, and still writes while it
+/// runs. Readers that count rows (the promotion budget) read it too.
+// Kept for good: a state directory that cannot be written falls back to this
+// file ([`open_journal`]), so the budget always reads both.
+pub(crate) fn legacy_journal(dir: &Path) -> Option<PathBuf> {
+    let legacy = dir.join(JOURNAL);
+    (journal_path(dir) != legacy).then_some(legacy)
+}
+
+/// `,"repo":"<path>"`: the repository a row is for, JSON-escaped. Empty when
+/// `repo` is: `""` is how [`Holder::repo`] says it does not know.
+pub(crate) fn repo_field(repo: &str) -> String {
+    if repo.is_empty() {
+        String::new()
+    } else {
+        format!(",\"repo\":\"{}\"", escape(repo))
+    }
+}
+
+/// The current directory as a `repo` value, a non-UTF-8 path converted
+/// lossily; empty (unknown) when it cannot be read.
+pub(crate) fn cwd_repo() -> String {
+    std::env::current_dir()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Append one line to `waits.jsonl` in a single write. Best-effort.
 // holds-until: t08 finds `waits.jsonl` past 3x its 232-lines-per-12-hours
 // baseline; then rotation becomes its own ticket (the t09 plan's Non-goals).
 // A rotation must keep the last 24 h of `promoted` rows: the promotion
 // budget is counted from them (`reorder::moves_in_window`).
 fn append_journal(dir: &Path, line: &str) {
-    if let Ok(mut f) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("waits.jsonl"))
-    {
+    if let Ok(mut f) = open_journal(dir) {
         let _ = f.write_all(line.as_bytes()); // best-effort: a lost line costs one sample
     } // else best-effort: an unopenable log costs one sample, never a slot
 }
@@ -2581,6 +2683,7 @@ mod tests {
                 cap: Some(3),
                 cores: Some(5),
                 end: None,
+                repo: None,
             },
             1,
             Some(3),
@@ -3253,5 +3356,185 @@ mod tests {
             Err(LineEnd::PollFailed { error }) => assert_eq!(error.to_string(), "busy disk"),
             other => panic!("expected the poll failure, got {other:?}"),
         }
+    }
+
+    // ---- the journal's `repo` field and path (t13) ----
+
+    fn os_env_of<'a>(
+        pairs: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| std::ffi::OsString::from(*v))
+        }
+    }
+
+    #[test]
+    fn the_default_slot_directory_keeps_its_journal_in_the_state_directory() {
+        let (slot_dir, default_dir) = (Path::new("/tmp/s-1"), Path::new("/tmp/s-1"));
+        let at = |pairs: &[(&str, &str)], dir: &Path| {
+            journal_path_in(dir, default_dir, os_env_of(pairs))
+        };
+        let legacy = slot_dir.join("waits.jsonl");
+        if cfg!(unix) {
+            let xdg = [("XDG_STATE_HOME", "/s"), ("HOME", "/h")];
+            assert_eq!(
+                at(&xdg, slot_dir),
+                Path::new("/s/greenharness-slots/waits.jsonl")
+            );
+            // Empty and relative XDG_STATE_HOME are ignored, as the XDG spec says.
+            for bad in ["", "rel/state"] {
+                let env = [("XDG_STATE_HOME", bad), ("HOME", "/h")];
+                assert_eq!(
+                    at(&env, slot_dir),
+                    Path::new("/h/.local/state/greenharness-slots/waits.jsonl")
+                );
+            }
+            // No usable home: the slot directory keeps it.
+            assert_eq!(at(&[("HOME", "")], slot_dir), legacy);
+            assert_eq!(at(&[("HOME", "rel")], slot_dir), legacy);
+        }
+        // An explicit override, or a directory that is not the default, keeps it.
+        assert_eq!(
+            at(
+                &[("GREENHARNESS_SLOT_DIR", "/tmp/s-1"), ("HOME", "/h")],
+                slot_dir
+            ),
+            legacy
+        );
+        let other = Path::new("/tmp/other");
+        assert_eq!(at(&[("HOME", "/h")], other), other.join("waits.jsonl"));
+    }
+
+    #[test]
+    fn an_absent_state_directory_is_made_private_when_the_journal_opens() {
+        let base = scratch("state");
+        let dir = base.join("slots");
+        let path = base
+            .join("state")
+            .join("greenharness-slots")
+            .join("waits.jsonl");
+        let mut f = open_journal_at(&dir, &path).unwrap();
+        f.write_all(b"x\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let _ = fs::remove_dir_all(&base); // best-effort: scratch
+    }
+
+    #[test]
+    fn a_state_directory_that_cannot_be_opened_falls_back_to_the_slot_directory() {
+        let base = scratch("fallback");
+        let dir = base.join("slots");
+        safe_dir(&dir).unwrap();
+        // The would-be journal directory is a regular file.
+        let blocker = base.join("state");
+        fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("greenharness-slots").join("waits.jsonl");
+        let mut f = open_journal_or_legacy(&dir, &path).unwrap();
+        f.write_all(b"row\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("waits.jsonl")).unwrap(),
+            "row\n"
+        );
+        let _ = fs::remove_dir_all(&base); // best-effort: scratch
+    }
+
+    #[test]
+    fn every_acquisition_and_release_row_names_its_repository() {
+        let dir = scratch("repo");
+        safe_dir(&dir).unwrap();
+        record_wait(&dir, "t", 1, 0, "admitted");
+        assert_eq!(
+            raw(&last_wait(&dir), "repo").map(|r| unescape(&r)),
+            Some(cwd_repo())
+        );
+        record_wait_named(
+            &dir,
+            "t",
+            WaitContext {
+                repo: Some("/w/snap \"q\"\nnext"),
+                ..WaitContext::default()
+            },
+            1,
+            None,
+            0,
+            "admitted",
+        );
+        // A path with a quote and a newline stays one line, and reads back whole.
+        let rows = journal(&dir);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            unescape(&raw(&rows[1], "repo").unwrap()),
+            "/w/snap \"q\"\nnext"
+        );
+        let lease = take(
+            &dir,
+            1,
+            Holder {
+                repo: "/w/released".into(),
+                ..with_jobs("clippy", 2)
+            },
+        );
+        drop(lease);
+        let rows = journal(&dir);
+        let released = rows.iter().find(|l| l.contains("\"released\"")).unwrap();
+        assert_eq!(raw(released, "repo").as_deref(), Some("/w/released"));
+        let _ = fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_repo_is_converted_lossily_and_stays_one_line() {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = std::ffi::OsStr::from_bytes(b"/w/\xff");
+        let field = repo_field(&bad.to_string_lossy());
+        assert_eq!(field, ",\"repo\":\"/w/\u{fffd}\"");
+    }
+
+    #[test]
+    fn concurrent_appenders_with_long_repo_paths_leave_whole_lines() {
+        let dir = scratch("append");
+        fs::create_dir_all(&dir).unwrap();
+        let long = format!("/w/{}", "d".repeat(3000));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        record_wait_named(
+                            &dir,
+                            "t",
+                            WaitContext {
+                                repo: Some(&long),
+                                ..WaitContext::default()
+                            },
+                            1,
+                            None,
+                            0,
+                            "admitted",
+                        );
+                    }
+                });
+            }
+        });
+        let rows = journal(&dir);
+        assert_eq!(rows.len(), 400);
+        for row in rows {
+            assert!(
+                row.starts_with("{\"at_ms\":") && row.ends_with("\"outcome\":\"admitted\"}"),
+                "{row}"
+            );
+            assert_eq!(raw(&row, "repo").as_deref(), Some(long.as_str()));
+        }
+        let _ = fs::remove_dir_all(&dir); // best-effort: scratch
     }
 }
