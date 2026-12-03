@@ -507,7 +507,7 @@ fn land(r: &Repo, bin: &Path, slots: Option<&Path>, env: &[(&str, &str)]) -> (i3
 
 /// `greengate land <extra>` as [`land`] runs it, its streams kept apart.
 fn land_output(
-    r: &Repo,
+    repo: &Repo,
     bin: &Path,
     slots: Option<&Path>,
     env: &[(&str, &str)],
@@ -517,7 +517,7 @@ fn land_output(
     cmd.env_remove("GREENGATE_SELECTION");
     cmd.arg("land")
         .args(extra)
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .env("PATH", path_with(bin))
         .stdin(Stdio::null());
     if let Some(slots) = slots {
@@ -775,9 +775,12 @@ fn a_detached_ask_back_waits_to_exit_5_and_says_what_to_answer() {
     let waited = cmd.output().expect("wait");
     let said = combined(&waited);
     assert_eq!(waited.status.code(), Some(5), "{said}");
-    // `--wait` prints its verdict on stdout; the answer line follows it.
+    assert_eq!(last_stderr_line(&waited), ANSWER_LINE, "{said}");
     let stdout = String::from_utf8_lossy(&waited.stdout);
-    assert_eq!(stdout.lines().last(), Some(ANSWER_LINE), "{said}");
+    assert!(
+        !stdout.contains("answer in"),
+        "the line is stderr's: {stdout}"
+    );
     let body = std::fs::read_to_string(&receipt).expect("receipt");
     assert!(body.contains("\"status\":\"answer-needed\""), "{body}");
     assert_eq!(remote_tip(&bare), None, "nothing was pushed: {said}");

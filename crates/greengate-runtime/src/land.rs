@@ -552,6 +552,16 @@ pub(crate) fn finish(report: &Report, json_out: bool) -> i32 {
     report.status.code()
 }
 
+/// The land to run again for a push to `dst`: the tag's own land for
+/// `refs/tags/<t>`, the branch's otherwise. The tag is one shell word, so
+/// the line that names it pastes whole (a tag may hold `;` or `$`).
+pub(crate) fn again_for(dst: &str) -> String {
+    match dst.strip_prefix("refs/tags/") {
+        Some(tag) => format!("{BIN} land --tag {}", shell_word(tag)),
+        None => format!("{BIN} land"),
+    }
+}
+
 /// The last line of an ask-back: where to answer, and what to run then.
 pub(crate) fn answer_line(again: &str) -> String {
     format!(
@@ -993,12 +1003,7 @@ fn prestage(
     (remote, url): (&str, &str),
 ) -> Staged {
     // What to run again after a refusal: the same land.
-    let again = match dst.strip_prefix("refs/tags/") {
-        // One shell word, so the line that names it pastes whole (a tag
-        // may hold `;` or `$`).
-        Some(tag) => format!("{BIN} land --tag {}", shell_word(tag)),
-        None => format!("{BIN} land"),
-    };
+    let again = again_for(dst);
     let root = match crate::hooks::common::repo_root_checked() {
         Ok(root) => root,
         Err(e) => return Staged::refused(Vec::new(), PrestageState::Refused, e),
@@ -1669,6 +1674,11 @@ mod tests {
         let line = super::answer_line(&tag);
         assert!(line.ends_with(&tag), "never cut: {line}");
         assert!(!line.contains('\n'), "never wrapped: {line}");
+        assert_eq!(super::again_for("refs/heads/feat/x"), "greengate land");
+        assert_eq!(
+            super::again_for("refs/tags/v1;false"),
+            "greengate land --tag 'v1;false'"
+        );
         assert_eq!(super::Status::AnswerNeeded.code(), 5);
         assert_eq!(super::Status::AnswerNeeded.as_str(), "answer-needed");
     }

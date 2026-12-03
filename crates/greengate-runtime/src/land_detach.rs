@@ -518,13 +518,12 @@ pub(crate) fn wait(receipt: &str) -> i32 {
                 verdict_word(&view.status, &view.remote_before, &view.remote_after, shown)
             );
             // As a foreground land ends: where to answer, and the land to
-            // run again, the tag included.
+            // run again, the tag included. Talk, so stderr.
             if view.status == Status::AnswerNeeded.as_str() {
-                let again = match view.dst.strip_prefix("refs/tags/") {
-                    Some(tag) => format!("{BIN} land --tag {}", shell_word(tag)),
-                    None => format!("{BIN} land"),
-                };
-                println!("{}", crate::land::answer_line(&again));
+                eprintln!(
+                    "{}",
+                    crate::land::answer_line(&crate::land::again_for(&view.dst))
+                );
             }
             return view.exit.unwrap_or_else(|| code_of_word(&view.status));
         }
