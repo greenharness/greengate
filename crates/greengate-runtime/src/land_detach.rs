@@ -30,23 +30,7 @@ const LAUNCH_LOCK_BUDGET: Duration = Duration::from_secs(10);
 /// refusal, as the plan says; the died lines tell it apart.
 const WORKER_DIED: i32 = 1;
 
-/// `word` single-quoted, so it pastes into any shell.
-fn quoted(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
-/// `word` as one shell word, single-quoted when it needs it.
-fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=:".contains(c));
-    if plain {
-        word.to_string()
-    } else {
-        quoted(word)
-    }
-}
+use crate::land::{quoted, shell_word};
 
 fn wait_command(receipt: &Path) -> String {
     format!("{BIN} land --wait {}", quoted(&receipt.to_string_lossy()))
@@ -121,6 +105,7 @@ fn code_of_word(word: &str) -> i32 {
         "usage" => 2,
         "unreachable" | "unverified" => 3,
         "not-observed" => 4,
+        "answer-needed" => 5,
         "interrupted" => 130,
         _ => 1,
     }
@@ -554,4 +539,16 @@ fn died(view: &View) -> i32 {
     let flags: Vec<String> = view.flags.iter().map(|f| shell_word(f)).collect();
     println!("  rerun: {BIN} land --detach {}", flags.join(" "));
     WORKER_DIED
+}
+
+#[cfg(test)]
+mod tests {
+    /// `land --wait` exits with the code of the receipt's word; a word this
+    /// version does not know stays a refusal.
+    #[test]
+    fn a_receipt_word_maps_to_its_exit_code() {
+        assert_eq!(super::code_of_word("answer-needed"), 5);
+        assert_eq!(super::code_of_word("not-observed"), 4);
+        assert_eq!(super::code_of_word("a-word-from-later"), 1);
+    }
 }

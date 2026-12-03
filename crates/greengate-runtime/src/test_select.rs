@@ -300,6 +300,68 @@ pub fn render_request(request: &Request, cap: Option<usize>) -> Vec<String> {
     out
 }
 
+/// Which file sits at `path`: `None` when absent. Every request is written
+/// through a temporary file renamed over the old one while it still exists
+/// ([`write_atomic`]), so each write is a new file, and two identical
+/// requests in a row still differ here: the inode on unix, the mtime and
+/// length elsewhere (where two identical writes within one mtime tick look
+/// the same).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    file: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+pub fn request_identity(path: &Path) -> Option<Identity> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let file = meta.len();
+    Some(Identity {
+        file,
+        modified: meta.modified().ok(),
+    })
+}
+
+/// Whether the request at `path` was written since `before` was read, and
+/// binds `tree`: how `greengate land` tells an ask-back from a failed gate,
+/// since the pre-push hook between them keeps only pass or fail.
+pub fn asked_back(path: &Path, before: Option<Identity>, tree: &str) -> bool {
+    let now = request_identity(path);
+    if now.is_none() || now == before || tree.is_empty() {
+        return false;
+    }
+    let want = format!("tree {tree}");
+    std::fs::read_to_string(path).is_ok_and(|text| text.lines().any(|l| l == want))
+}
+
+/// What a request needs that a runner does not otherwise have.
+struct Ask<'a> {
+    tree: &'a str,
+    context: &'a Context,
+    changed: &'a [(String, String)],
+    stack: Stack,
+}
+
+impl Ask<'_> {
+    /// Ask again because the answer itself is wrong: `cause` says how, so
+    /// the request file, not only stderr, names the ids to fix.
+    fn bad_answer(&self, selection: &Selection, cause: String) -> i32 {
+        let req = Request {
+            tree: self.tree,
+            stage: &self.context.stage,
+            changed: self.changed,
+            selection,
+            cause: Some(cause),
+            no_list: None,
+            stack: self.stack,
+        };
+        publish_request(&self.context.worktree, &req);
+        EXIT_ANSWER
+    }
+}
+
 /// Write the full request under `worktree` and say its capped form on stderr.
 /// A failed write is said, never swallowed: the person is told to read a file.
 fn publish_request(worktree: &Path, req: &Request) {
@@ -681,9 +743,16 @@ pub fn command(raw: &[OsString]) -> i32 {
         }
     };
     let answered = ids.len();
+    let changed = numstat(&context, &files);
+    let ask = Ask {
+        tree: &tree,
+        context: &context,
+        changed: &changed,
+        stack: args.stack,
+    };
     let code = match args.stack {
-        Stack::Rust => run_rust(&args, &selection, &ids),
-        Stack::Vitest => run_vitest_selection(&selection, &ids, &tree, &context, &args),
+        Stack::Rust => run_rust(&args, &selection, &ids, &ask),
+        Stack::Vitest => run_vitest_selection(&selection, &ids, &ask, &args),
     };
     // vitest's silent empty selection asks back after the run: the summary
     // says so, every changed file it found no test for counted unmapped.
@@ -752,7 +821,7 @@ fn run_or_tool(program: &str, args: &[String], install: &str) -> i32 {
     })
 }
 
-fn run_rust(args: &Args, selection: &Selection, ids: &[String]) -> i32 {
+fn run_rust(args: &Args, selection: &Selection, ids: &[String], ask: &Ask) -> i32 {
     if !nextest_present() {
         say("test-selected: cargo-nextest is missing: cargo install cargo-nextest --locked, or run the full suite with GREENGATE_SELECTION=full");
         return EXIT_TOOL;
@@ -782,10 +851,18 @@ fn run_rust(args: &Args, selection: &Selection, ids: &[String]) -> i32 {
                 unknown.len(),
                 if unknown.len() == 1 { "" } else { "s" }
             ));
-            for id in unknown {
+            for id in &unknown {
                 say(&format!("  {id}"));
             }
-            return EXIT_ANSWER;
+            return ask.bad_answer(
+                selection,
+                format!(
+                    "{} answered id{} in {ANSWER} match no test: {}.",
+                    unknown.len(),
+                    if unknown.len() == 1 { "" } else { "s" },
+                    unknown.join(", ")
+                ),
+            );
         }
         filters.extend(ids.iter().map(|id| rust::id_filter(id)));
     }
@@ -840,13 +917,8 @@ fn run_vitest(extra: &[String]) -> i32 {
     })
 }
 
-fn run_vitest_selection(
-    selection: &Selection,
-    ids: &[String],
-    tree: &str,
-    context: &Context,
-    args: &Args,
-) -> i32 {
+fn run_vitest_selection(selection: &Selection, ids: &[String], ask: &Ask, args: &Args) -> i32 {
+    let (tree, context) = (ask.tree, ask.context);
     // An answered id is a path inside the tree under test (the cwd): an
     // absolute or `..` path is never one, whatever the answer file says.
     let inside = |f: &str| {
@@ -859,10 +931,17 @@ fn run_vitest_selection(
     let missing: Vec<&String> = ids.iter().filter(|f| !inside(f)).collect();
     if !missing.is_empty() {
         say("test-selected: answered test files that do not exist here:");
-        for f in missing {
+        for f in &missing {
             say(&format!("  {f}"));
         }
-        return EXIT_ANSWER;
+        let listed: Vec<&str> = missing.iter().map(|f| f.as_str()).collect();
+        return ask.bad_answer(
+            selection,
+            format!(
+                "answered test files that do not exist here: {}.",
+                listed.join(", ")
+            ),
+        );
     }
     if !selection.picks.is_empty() {
         let report =
@@ -931,6 +1010,44 @@ fn run_vitest_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scratch worktree removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0); // best effort: a scratch dir
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("greengate-ask-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // a leftover from a killed run
+        std::fs::create_dir_all(&dir).expect("scratch");
+        Scratch(dir)
+    }
+
+    /// Land's check: a request written since `before` that binds the tree is
+    /// an ask-back; none, the same file, or another tree's is not.
+    #[test]
+    fn an_ask_back_is_a_new_request_for_the_pushed_tree() {
+        let dir = scratch("identity");
+        let path = dir.0.join(REQUEST);
+        let text = "# Test selection needed\ntree abc\n";
+        let before = request_identity(&path);
+        assert_eq!(before, None);
+        assert!(!asked_back(&path, before, "abc"), "absent stays absent");
+        write_atomic(&dir.0, REQUEST, text).expect("write");
+        assert!(asked_back(&path, before, "abc"), "absent → present");
+        let first = request_identity(&path);
+        assert!(!asked_back(&path, first, "abc"), "the same file is old");
+        assert!(!asked_back(&path, before, "abd"), "another tree's request");
+        assert!(!asked_back(&path, before, ""), "no tree to bind");
+        // The same text again is a new file: two asks in a row both count.
+        write_atomic(&dir.0, REQUEST, text).expect("rewrite");
+        #[cfg(unix)]
+        assert!(asked_back(&path, first, "abc"), "an identical rewrite");
+    }
 
     /// A runner killed by a signal is 128 + it, never folded into 1.
     #[cfg(unix)]
