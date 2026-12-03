@@ -77,12 +77,35 @@ fn declared_mode(settings: &crate::config::Settings) -> bool {
 }
 
 /// The checks for a stage, minus `hook.skip` and minus anything that declares
-/// it does not run during an operation currently in progress.
+/// it does not run during an operation currently in progress. The stage run
+/// calls this; it says what was skipped.
 fn selected_during<'a>(
     settings: &crate::config::Settings,
     stage: Stage,
     in_progress: &[crate::check::GitState],
     manifest: &'a crate::manifest::Manifest,
+) -> Vec<&'a dyn Check> {
+    select(settings, stage, in_progress, manifest, true)
+}
+
+/// [`selected_during`] for a question about a stage that is not its run
+/// (what a push owes, its audits): the same checks, and none of the skip,
+/// pause or held-back lines, which the stage run prints once.
+fn selected_quietly<'a>(
+    settings: &crate::config::Settings,
+    stage: Stage,
+    in_progress: &[crate::check::GitState],
+    manifest: &'a crate::manifest::Manifest,
+) -> Vec<&'a dyn Check> {
+    select(settings, stage, in_progress, manifest, false)
+}
+
+fn select<'a>(
+    settings: &crate::config::Settings,
+    stage: Stage,
+    in_progress: &[crate::check::GitState],
+    manifest: &'a crate::manifest::Manifest,
+    announce: bool,
 ) -> Vec<&'a dyn Check> {
     let skips = configured_skips(settings);
     // Externals are included here, so `hook.skip` and the severity override
@@ -93,7 +116,9 @@ fn selected_during<'a>(
         .into_iter()
         .partition(|c| !skips.iter().any(|s| crate::skip_suppresses(c.name(), s)));
     let names: Vec<&str> = dropped.iter().map(|c| c.name()).collect();
-    announce_skips(settings, manifest.file_name(), &names);
+    if announce {
+        announce_skips(settings, manifest.file_name(), &names);
+    }
 
     // Announced separately from `hook.skip`, and with the operation named: "not
     // during a rebase" is a property of the moment and will be true again in a
@@ -106,7 +131,7 @@ fn selected_during<'a>(
             .iter()
             .any(|state| in_progress.contains(state))
     });
-    if !paused.is_empty() {
+    if announce && !paused.is_empty() {
         let what = in_progress
             .iter()
             .map(|s| s.as_str())
@@ -136,7 +161,7 @@ fn selected_during<'a>(
     let (kept, held): (Vec<_>, Vec<_>) = kept
         .into_iter()
         .partition(|check| check.reach() == crate::check::Reach::Safety);
-    if !held.is_empty() {
+    if announce && !held.is_empty() {
         println!(
             "{} {} convention check(s) held back — no {} here and \
              greengate.conventions is `declared`; the safety net still runs",
@@ -248,6 +273,11 @@ fn ordered_by_evidence<'a>(
 /// One line, only when something was actually skipped, so a normal commit is
 /// unchanged. This reaches every skip however it was created — hand-edited
 /// config included — which no dashboard can claim.
+///
+/// Only the stage run itself says it. The questions asked about a stage
+/// beside it (the stamps a push owes, its audits, what a land must run
+/// first) select the same checks and stay quiet: each used to print the
+/// same line, two to four times a stage (t17).
 fn announce_skips(settings: &crate::config::Settings, manifest_file: &str, dropped: &[&str]) {
     if dropped.is_empty() {
         return;
@@ -2285,7 +2315,7 @@ pub fn scoped_push_gates(
 ) -> Vec<String> {
     let in_progress = crate::git_states_in_progress();
     let tracked = crate::tracked_paths();
-    selected_during(settings, Stage::PrePush, &in_progress, manifest)
+    selected_quietly(settings, Stage::PrePush, &in_progress, manifest)
         .into_iter()
         .filter(|c| stamped_push_gate(*c) && c.scope().touches(changed))
         // The same opt-in gate `pre_push` applies: a suite the repository
@@ -2306,7 +2336,7 @@ pub fn owed_audits(
 ) -> Vec<String> {
     let in_progress = crate::git_states_in_progress();
     let tracked = crate::tracked_paths();
-    selected_during(settings, Stage::PrePush, &in_progress, manifest)
+    selected_quietly(settings, Stage::PrePush, &in_progress, manifest)
         .into_iter()
         .filter(|c| crate::hooks::audit::is_audit(c.name()))
         .filter(|c| c.scope().opted_in(&tracked))

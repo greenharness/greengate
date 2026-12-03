@@ -47,6 +47,7 @@ fn rnd_drops_a_declared_commit_time_suite() {
         "{}",
         run.output()
     );
+    assert_eq!(mode_lines(&run.output()), 1, "{}", run.output());
 }
 
 /// Without the key the same declaration runs, and blocks: the mode, not
@@ -168,4 +169,111 @@ fn a_bad_value_is_a_broken_line() {
         "{}",
         run.output()
     );
+}
+
+/// How many times `text` says `checks skipped by mode rnd`.
+fn mode_lines(text: &str) -> usize {
+    text.matches("skipped by mode rnd").count()
+}
+
+/// The pre-push stage asks for its checks more than once (the stamps it
+/// owes, the audits, the run itself); it says what the mode dropped once.
+#[test]
+fn rnd_says_its_drop_once_per_stage() {
+    let fx = crate::land::fixture("feat/x");
+    let r = &fx.r;
+    write_manifest(r, "set mode rnd\n");
+    r.stage(
+        "Cargo.toml",
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    );
+    r.stage("src/lib.rs", "pub fn f() {}\n");
+    trust(r);
+    r.commit("feat: rnd");
+    let tip = crate::land::head(&fx);
+    let line = format!(
+        "refs/heads/feat/x {tip} refs/heads/feat/x {}\n",
+        "0".repeat(40)
+    );
+    let mut cmd = common::amont_cmd();
+    cmd.arg("--hooks-dir")
+        .arg(r.dir.join(".git/hooks"))
+        .args(["pre-push", "origin", fx.bare.to_str().unwrap()])
+        .current_dir(&r.dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("pre-push");
+    {
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(mode_lines(&text), 1, "{text}");
+    assert!(
+        text.contains(
+            "4 checks skipped by mode rnd: pre-push-run-tests-js, pre-push-cargo-test, \
+             pre-push-go-test, pre-push-pytest"
+        ),
+        "{text}"
+    );
+
+    // `land` with the real pre-push hook: the land's own stage, then the
+    // hook git runs in a process of its own.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shim = r.path(".git/hooks/pre-push");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        std::fs::copy(common::template_hook("pre-push"), &shim).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cmd = common::amont_cmd();
+        cmd.arg("land")
+            .current_dir(&r.dir)
+            .env("GIT_HOOKS_BIN", env!("CARGO_BIN_EXE_greengate"))
+            .stdin(std::process::Stdio::null());
+        let out = cmd.output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{text}");
+        assert_eq!(mode_lines(&text), 1, "{text}");
+
+        // A land that owes a gate rehearses it first.
+        write_manifest(
+            r,
+            "set mode rnd\npre-push  slow  *.txt  block  heavy true\n",
+        );
+        r.stage("c.txt", "more\n");
+        trust(r);
+        r.commit("feat: owes a gate");
+        let out = cmd.output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{text}");
+        // Two stage runs, one line each: the rehearsal's, inside its own
+        // `rehearsing` .. `rehearsal of` frame, then the hook's.
+        assert_eq!(mode_lines(&text), 2, "{text}");
+        let first = text.find("skipped by mode rnd").unwrap();
+        assert!(
+            text.find("rehearsing ").unwrap() < first
+                && first < text.find("rehearsal of ").unwrap(),
+            "{text}"
+        );
+    }
 }
