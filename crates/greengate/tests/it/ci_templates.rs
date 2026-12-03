@@ -317,7 +317,8 @@ fn the_labels_follow_main_from_red_to_green() {
 #[test]
 fn an_rnd_tag_runs_evidence_and_audit_not_the_tests() {
     for forge in ["github", "forgejo"] {
-        let template_text = template(forge);
+        // A Windows checkout may carry CRLF line ends.
+        let template_text = template(forge).replace("\r\n", "\n");
         for want in [
             "    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))\n",
             "  evidence:\n    needs: mode\n    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')\n",
