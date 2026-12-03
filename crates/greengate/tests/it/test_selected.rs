@@ -513,25 +513,42 @@ fn land(r: &Repo, bin: &Path, slots: Option<&Path>, env: &[(&str, &str)]) -> (i3
         cmd.env(k, v);
     }
     let out = cmd.output().expect("land");
-    (
-        out.status.code().unwrap_or(-1),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ),
+    (out.status.code().unwrap_or(-1), combined(&out))
+}
+
+/// A child's stdout then stderr, as one text.
+fn combined(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     )
 }
 
-fn remote_tip(bare: &Path) -> String {
+/// `feat/x` on the bare remote, `None` when the ref is absent. Any other
+/// failure of git panics, so "nothing was pushed" never rests on a broken
+/// read.
+fn remote_tip(bare: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new("git");
     cmd.args(["rev-parse", "--verify", "-q", "refs/heads/feat/x"])
         .current_dir(bare)
         .stdin(Stdio::null());
     Repo::strip_git_env_impl(&mut cmd);
-    String::from_utf8_lossy(&cmd.output().expect("git").stdout)
-        .trim()
-        .to_string()
+    let out = cmd.output().expect("git");
+    match out.status.code() {
+        Some(0) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Some(1) => None,
+        _ => panic!("git rev-parse on the bare remote: {}", combined(&out)),
+    }
+}
+
+/// A host-slot directory removed when the test ends, on a panic too.
+struct SlotDir(PathBuf);
+
+impl Drop for SlotDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0); // best-effort: a scratch dir
+    }
 }
 
 fn rev(r: &Repo, what: &str) -> String {
@@ -557,19 +574,19 @@ fn tree_stamps(r: &Repo, tree: &str) -> String {
 /// id CI could skip on.
 #[test]
 fn the_full_escape_lands_and_stamps_test_selected() {
-    let (r, bin) = repo();
-    let bare = with_origin(&r);
-    r.stage("crates/a/src/x.rs", "pub fn f() { let _ = 17; }\n");
-    r.commit("feat: unstamped");
-    let tip = rev(&r, "HEAD");
-    let tree = rev(&r, "HEAD^{tree}");
+    let (repo, bin) = repo();
+    let bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 17; }\n");
+    repo.commit("feat: unstamped");
+    let tip = rev(&repo, "HEAD");
+    let tree = rev(&repo, "HEAD^{tree}");
 
-    let (code, out) = land(&r, &bin, None, &[("GREENGATE_SELECTION", "full")]);
+    let (code, out) = land(&repo, &bin, None, &[("GREENGATE_SELECTION", "full")]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(remote_tip(&bare), tip, "{out}");
-    assert_eq!(calls(&r), "full\n", "the full suite, once: {out}");
-    assert!(!r.path(".greengate/test-selection-request.md").exists());
-    let stamps = tree_stamps(&r, &tree);
+    assert_eq!(remote_tip(&bare), Some(tip), "{out}");
+    assert_eq!(calls(&repo), "full\n", "the full suite, once: {out}");
+    assert!(!repo.path(".greengate/test-selection-request.md").exists());
+    let stamps = tree_stamps(&repo, &tree);
     assert!(stamps.contains("pre-push-test-selected"), "{stamps}\n{out}");
     assert!(!stamps.contains("cargo-test"), "{stamps}");
 }
@@ -589,34 +606,31 @@ fn the_full_escape_lands_and_stamps_test_selected() {
 #[test]
 fn a_deferred_commit_asks_back_at_land_and_lands_on_the_answer() {
     use crate::busy_defers::{release_after, slot_dir, Holder};
-    let (r, bin) = repo_with("set onBusy defer\nset slotWait 1\n", "heavy ");
-    let bare = with_origin(&r);
-    let slots = slot_dir("t16");
-    r.stage("crates/a/src/x.rs", "pub fn f() { let _ = 18; }\n");
+    let (repo, bin) = repo_with("set onBusy defer\nset slotWait 1\n", "heavy ");
+    let bare = with_origin(&repo);
+    let slot_dir = SlotDir(slot_dir("t16"));
+    let slots = slot_dir.0.as_path();
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 18; }\n");
     let holder = Holder::hold(&slots.join("slot-0"));
     let mut cmd = common::amont_cmd();
     cmd.arg("--hooks-dir")
-        .arg(r.path(".git/hooks"))
+        .arg(repo.path(".git/hooks"))
         .arg("pre-commit")
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .env("PATH", path_with(&bin))
         .stdin(Stdio::null());
-    on_host(&mut cmd, &slots);
+    on_host(&mut cmd, slots);
     let out = cmd.output().expect("pre-commit");
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let said = combined(&out);
     assert!(out.status.success(), "a deferral never blocks: {said}");
     assert!(said.contains("deferred to CI"), "{said}");
-    r.commit("feat: deferred at commit");
-    assert_eq!(calls(&r), "", "deferred, not run: {said}");
-    let tip = rev(&r, "HEAD");
-    let tree = rev(&r, "HEAD^{tree}");
+    repo.commit("feat: deferred at commit");
+    assert_eq!(calls(&repo), "", "deferred, not run: {said}");
+    let tip = rev(&repo, "HEAD");
+    let tree = rev(&repo, "HEAD^{tree}");
 
-    let releaser = release_after(holder, &slots, 1);
-    let (code, out) = land(&r, &bin, Some(&slots), &[]);
+    let releaser = release_after(holder, slots, 1);
+    let (code, out) = land(&repo, &bin, Some(slots), &[]);
     releaser.join().expect("releaser");
     assert_eq!(code, 1, "the unmapped push is refused: {out}");
     assert!(
@@ -629,30 +643,29 @@ fn a_deferred_commit_asks_back_at_land_and_lands_on_the_answer() {
     assert!(out.contains(PUSH_ESCAPE), "{out}");
     assert!(!out.contains("GREENGATE_SELECTION=full git push"), "{out}");
     assert!(out.contains("nothing was pushed"), "{out}");
-    assert!(r.path(".greengate/test-selection-request.md").is_file());
-    assert_eq!(remote_tip(&bare), "", "nothing was pushed: {out}");
-    assert_eq!(calls(&r), "", "nothing ran before the answer: {out}");
+    assert!(repo.path(".greengate/test-selection-request.md").is_file());
+    assert_eq!(remote_tip(&bare), None, "nothing was pushed: {out}");
+    assert_eq!(calls(&repo), "", "nothing ran before the answer: {out}");
 
     // An answer bound to another tree is named stale and refused again.
     let stale = "f".repeat(tree.len());
-    answer(&r, &stale, &["a::it"]);
-    let (code, out) = land(&r, &bin, Some(&slots), &[]);
+    answer(&repo, &stale, &["a::it"]);
+    let (code, out) = land(&repo, &bin, Some(slots), &[]);
     assert_eq!(code, 1, "a stale answer is refused: {out}");
     assert!(out.contains("is for tree"), "{out}");
     assert!(out.contains(&stale), "{out}");
-    assert_eq!(remote_tip(&bare), "", "nothing was pushed: {out}");
-    assert_eq!(calls(&r), "", "nothing ran on a stale answer: {out}");
+    assert_eq!(remote_tip(&bare), None, "nothing was pushed: {out}");
+    assert_eq!(calls(&repo), "", "nothing ran on a stale answer: {out}");
 
-    answer(&r, &tree, &["a::it"]);
-    let (code, out) = land(&r, &bin, Some(&slots), &[]);
+    answer(&repo, &tree, &["a::it"]);
+    let (code, out) = land(&repo, &bin, Some(slots), &[]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(remote_tip(&bare), tip, "{out}");
-    let log = calls(&r);
+    assert_eq!(remote_tip(&bare), Some(tip), "{out}");
+    let log = calls(&repo);
     assert!(log.contains("test(/^x::/)"), "the tool's pick: {log}");
     assert!(log.contains("binary_id(=a::it)"), "the answer's: {log}");
     assert!(!log.contains("full"), "{log}");
-    let stamps = tree_stamps(&r, &tree);
+    let stamps = tree_stamps(&repo, &tree);
     assert!(stamps.contains("pre-push-test-selected"), "{stamps}\n{out}");
     assert!(!stamps.contains("cargo-test"), "{stamps}");
-    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }
