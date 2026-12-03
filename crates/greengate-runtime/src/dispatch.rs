@@ -76,6 +76,13 @@ fn declared_mode(settings: &crate::config::Settings) -> bool {
     })
 }
 
+/// Whether a selection says what it dropped. Only a stage's own run does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Announce {
+    Yes,
+    No,
+}
+
 /// The checks for a stage, minus `hook.skip` and minus anything that declares
 /// it does not run during an operation currently in progress. The stage run
 /// calls this; it says what was skipped.
@@ -85,7 +92,7 @@ fn selected_during<'a>(
     in_progress: &[crate::check::GitState],
     manifest: &'a crate::manifest::Manifest,
 ) -> Vec<&'a dyn Check> {
-    select(settings, stage, in_progress, manifest, true)
+    select(settings, stage, in_progress, manifest, Announce::Yes)
 }
 
 /// [`selected_during`] for a question about a stage that is not its run
@@ -97,7 +104,7 @@ fn selected_quietly<'a>(
     in_progress: &[crate::check::GitState],
     manifest: &'a crate::manifest::Manifest,
 ) -> Vec<&'a dyn Check> {
-    select(settings, stage, in_progress, manifest, false)
+    select(settings, stage, in_progress, manifest, Announce::No)
 }
 
 fn select<'a>(
@@ -105,7 +112,7 @@ fn select<'a>(
     stage: Stage,
     in_progress: &[crate::check::GitState],
     manifest: &'a crate::manifest::Manifest,
-    announce: bool,
+    announce: Announce,
 ) -> Vec<&'a dyn Check> {
     let skips = configured_skips(settings);
     // Externals are included here, so `hook.skip` and the severity override
@@ -116,7 +123,7 @@ fn select<'a>(
         .into_iter()
         .partition(|c| !skips.iter().any(|s| crate::skip_suppresses(c.name(), s)));
     let names: Vec<&str> = dropped.iter().map(|c| c.name()).collect();
-    if announce {
+    if announce == Announce::Yes {
         announce_skips(settings, manifest.file_name(), &names);
     }
 
@@ -131,7 +138,7 @@ fn select<'a>(
             .iter()
             .any(|state| in_progress.contains(state))
     });
-    if announce && !paused.is_empty() {
+    if announce == Announce::Yes && !paused.is_empty() {
         let what = in_progress
             .iter()
             .map(|s| s.as_str())
@@ -161,7 +168,7 @@ fn select<'a>(
     let (kept, held): (Vec<_>, Vec<_>) = kept
         .into_iter()
         .partition(|check| check.reach() == crate::check::Reach::Safety);
-    if announce && !held.is_empty() {
+    if announce == Announce::Yes && !held.is_empty() {
         println!(
             "{} {} convention check(s) held back — no {} here and \
              greengate.conventions is `declared`; the safety net still runs",

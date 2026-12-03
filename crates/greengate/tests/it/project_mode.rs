@@ -181,15 +181,15 @@ fn mode_lines(text: &str) -> usize {
 #[test]
 fn rnd_says_its_drop_once_per_stage() {
     let fx = crate::land::fixture("feat/x");
-    let r = &fx.r;
-    write_manifest(r, "set mode rnd\n");
-    r.stage(
+    let repo = &fx.r;
+    write_manifest(repo, "set mode rnd\n");
+    repo.stage(
         "Cargo.toml",
         "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
     );
-    r.stage("src/lib.rs", "pub fn f() {}\n");
-    trust(r);
-    r.commit("feat: rnd");
+    repo.stage("src/lib.rs", "pub fn f() {}\n");
+    trust(repo);
+    repo.commit("feat: rnd");
     let tip = crate::land::head(&fx);
     let line = format!(
         "refs/heads/feat/x {tip} refs/heads/feat/x {}\n",
@@ -197,9 +197,9 @@ fn rnd_says_its_drop_once_per_stage() {
     );
     let mut cmd = common::amont_cmd();
     cmd.arg("--hooks-dir")
-        .arg(r.dir.join(".git/hooks"))
+        .arg(repo.dir.join(".git/hooks"))
         .args(["pre-push", "origin", fx.bare.to_str().unwrap()])
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -233,13 +233,13 @@ fn rnd_says_its_drop_once_per_stage() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let shim = r.path(".git/hooks/pre-push");
+        let shim = repo.path(".git/hooks/pre-push");
         std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
         std::fs::copy(common::template_hook("pre-push"), &shim).unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut cmd = common::amont_cmd();
         cmd.arg("land")
-            .current_dir(&r.dir)
+            .current_dir(&repo.dir)
             .env("GIT_HOOKS_BIN", env!("CARGO_BIN_EXE_greengate"))
             .stdin(std::process::Stdio::null());
         let out = cmd.output().unwrap();
@@ -253,12 +253,12 @@ fn rnd_says_its_drop_once_per_stage() {
 
         // A land that owes a gate rehearses it first.
         write_manifest(
-            r,
+            repo,
             "set mode rnd\npre-push  slow  *.txt  block  heavy true\n",
         );
-        r.stage("c.txt", "more\n");
-        trust(r);
-        r.commit("feat: owes a gate");
+        repo.stage("c.txt", "more\n");
+        trust(repo);
+        repo.commit("feat: owes a gate");
         let out = cmd.output().unwrap();
         let text = format!(
             "{}{}",
