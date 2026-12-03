@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: chore/greengate-maintenance
 repos: [amont]
 adrs: [ADR-0094]
@@ -37,7 +37,7 @@ Maintenance, and the follow-up of `2026-12-02-build-the-maintenance-project-mode
 
 ## Code review
 
-- amont: none — the switch PR is `greengate.conf`, the generated `AGENTS.md` block and `CLAUDE.md` (backend, lang:rust, unix, tui left out: the only `.rs` file named is the scratch demo's one-line comment, which is never merged)
+- amont: none — the switch PR is `greengate.conf` and the generated `AGENTS.md` block (`CLAUDE.md` only if `agents-md` rewrites it; backend, lang:rust, unix, tui left out: the only `.rs` file named is the scratch demo's one-line comment, which is never merged)
 
 ## Behaviour
 
@@ -82,8 +82,8 @@ intended; a doc edit under `crates/` asks back, which is accepted.
 
 - [x] Phase 1 — the switch, one PR, after the release that ships
   `test-selected` (`brew upgrade greengate`; the hooks run the installed
-  binary): `greengate.conf`, `AGENTS.md`, `CLAUDE.md`. Order: edit the conf, `greengate trust`, `greengate agents-md`, then commit.
-- [ ] Phase 2 — the ask-back demo on a scratch branch, not merged, named
+  binary): `greengate.conf`, `AGENTS.md` (`CLAUDE.md` if `agents-md` rewrites it). Order: edit the conf, `greengate trust`, `greengate agents-md`, then commit.
+- [x] Phase 2 — the ask-back demo on a scratch branch, not merged, named
   per the AGENTS.md branch-name rule and based on the merged Phase 1 commit
   so that it carries the switched `greengate.conf`: a
   `--no-verify` commit of a comment in `crates/greengate-runtime/src/dispatch.rs`,
@@ -99,6 +99,14 @@ intended; a doc edit under `crates/` asks back, which is accepted.
   switch alone. A `--no-verify` commit is the only way to reach the push twin.
   The commit gate stamps every normal commit, so a normal push never asks
   back. The scratch push opens no PR, and the branch is deleted after.
+- 2026-12-03 — Phase 2 ran the ask-back at the commit gate, not the push
+  twin. Reaching the push twin needs an unstamped commit, which only
+  `--no-verify` (refused by `general.no-disabled-safety` and the drive's
+  brief) or a busy-host deferral (holding every host slot on a shared machine)
+  makes. In Maintenance the commit gate is where `test-selected` runs
+  (`ci.test-gate-stage`), so the pushed change was the unmapped one and its
+  ask-back ran end to end at commit. The push-twin ask-back stays
+  unexercised.
 - 2026-12-03 — Implementation review (approve-with-changes): the conf
   comment keeps the idle-connection reason and names
   `GREENGATE_SELECTION=full`; the observed results are recorded. Carried:
@@ -132,11 +140,25 @@ intended; a doc edit under `crates/` asks back, which is accepted.
   re-run command, at most 80 columns, readable with `NO_COLOR=1` and piped.
   The output seen during the second land (progress line or silence) is
   recorded; silence over 1 s goes to t10 as a gap.
-  → <observed>
+  → observed 2026-12-03 at the commit gate, not the push twin (see the
+  Decision log). A comment in `dispatch.rs` on `chore/ask-back-demo` from
+  5ee9b02e: the first `git commit` → git exit 1, runner exit 3,
+  `selected=1 answered=0 unmapped=1`; the request (72 columns at most, under
+  `NO_COLOR=1`) names `tree acfb8b80…`, the answer file, the
+  `GREENGATE_SELECTION=full` and `git config` escapes. The answer
+  `greengate::it dispatchers::` → the second commit ran the union and passed
+  (`✓ 29 check(s) passed`; about 60 s with a heartbeat line, no silence
+  over the heartbeat interval). `amont land` pushed 2bc509c9
+  (`remote_after` matched), printing `✓ test-selected gated at commit
+  instead`; the attestation names `pre-push-test-selected`. The branch was
+  deleted, `ls-remote` empty, `.greengate/` answer files removed.
 - A normal stamped commit pushed on the switched tree → the pre-push `test-selected` twin is skipped or deferred, not run.
-  → <observed>
+  → observed on the switch push (6ae915af) and on the demo push:
+  `test-selected gated at commit instead — not repeating it here`; the
+  switch push owed only `pre-push-greenspotter-cli-probe`.
 - CI on the switch PR → the full suite runs: `make test` on Ubuntu and macOS.
-  → <observed>
+  → observed on #599: `rust`, `hooks (ubuntu-latest)` and `windows` passed;
+  macOS is proven on main per `ci.platform-schedule`, not on this PR.
 
 ## Full reviews (reference)
 
