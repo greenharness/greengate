@@ -175,7 +175,7 @@ holds a line for that sha), and still merges, printing one line `filed red main 
   fragment under `changes/` (`amont changelog new`)
 - [x] Phase 3 — `merge-when-green` R&D branch (skills repository):
   `parts/gate/skills/merge-when-green/SKILL.md`
-- [ ] Phase 4 — release greengate 6.4.0 (`tag-release`): `Cargo.toml`,
+- [ ] Phase 4 — release greengate 6.5.0 (`tag-release`): `Cargo.toml`,
   `CHANGELOG.md`. The templates and the skill only read the key, so they
   merge with Phase 1; what waits for this release is ticket-vision's switch
   commit, which an older greengate refuses (`UnsettableKey`).
@@ -197,13 +197,15 @@ holds a line for that sha), and still merges, printing one line `filed red main 
   on the reduced green it introduces (`ci.mode-switch-is-a-plan`). Stricter
   than ADR-0094's "the checked-out commit", never weaker.
 - 2026-12-02 — Rollback: remove `set mode` in a plan; greengate older than
-  6.4.0 refuses a repository that keeps the line.
+  6.5.0 refuses a repository that keeps the line.
 - 2026-12-03 — CI's clippy (`--all-targets -D warnings`) refused
   `print_json`'s eighth argument, which the local clippy gate let through: the declared
   mode is read inside `print_json`, which already reads the repository for
   the install state. The full suite failed on four timing tests under a
   load of 20–50 (`busy_defers`, `cluster_gates::interrupted`, `tree_gates`,
   `flows::declared`), none touched by this branch; each passed alone.
+- 2026-12-03 — t13 (journal repo field) shipped first as greengate 6.4.0
+  (PR 592, release PR 594), so this work releases as 6.5.0.
 
 ## Verification
 

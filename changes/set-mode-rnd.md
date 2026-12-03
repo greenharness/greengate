@@ -1,4 +1,4 @@
-greengate 6.4.0 adds the project mode of decisions ADR-0094: `set mode rnd`
+greengate 6.5.0 adds the project mode of decisions ADR-0094: `set mode rnd`
 or `set mode maintenance` in a trusted `greengate.conf`, strict and set once,
 read only from the committed file (no `git config` override). `set mode rnd`
 drops the test gates at both stages (`pre-push-run-tests-js`,
@@ -14,5 +14,5 @@ JS CI templates read the mode: an `rnd` pull request runs one job that
 verifies the push gate's signed note and posts `greensummit/push-gate`, and
 main runs the full set and posts `greensummit/main-tests` with each failing
 test labelled new or still failing. A repository that declares `set mode`
-needs greengate 6.4.0 on every host that commits to it: an older greengate
+needs greengate 6.5.0 on every host that commits to it: an older greengate
 refuses the key.
