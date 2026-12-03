@@ -468,6 +468,17 @@ fn bin() -> &'static str {
 pub fn amont_cmd() -> Command {
     let mut cmd = Command::new(bin());
     Repo::strip_git_env_impl(&mut cmd);
+    // What a hook hands its commands: a test run from inside one (a release
+    // commit staging Cargo.lock, say) must not inherit the outer gate's file
+    // list or index. A test that means them sets them after this.
+    for var in [
+        "GREENGATE_FILES",
+        "GREENGATE_INDEX_FILE",
+        "GREENGATE_PUSHED_COMMIT",
+        "GREENGATE_WORKTREE",
+    ] {
+        cmd.env_remove(var);
+    }
     Repo::pin_host_env(&mut cmd);
     // Outside any repository unless the fixture says where: the binary's
     // first run migrates the repository it stands in, and a test that set no
