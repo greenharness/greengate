@@ -195,6 +195,93 @@ fn the_mode_snippet_never_reads_rnd_where_greengate_does_not() {
     assert_eq!(snippet_mode(&snippet, &[]), "maintenance");
 }
 
+/// What the mode step does for an `rnd` head whose base branch `base_ref`
+/// holds `base` (`None`: the origin has no such branch): the step's
+/// `GITHUB_OUTPUT` lines, then its summary, then its stderr.
+fn pr_mode(name: &str, base_ref: &str, base: Option<&str>) -> (String, String, String) {
+    let text = template("github");
+    let script = format!(
+        "{}{}",
+        between(&text, "greengate project mode"),
+        between(&text, "greengate pull-request mode")
+    );
+    let origin = scratch(&format!("{name}-origin"));
+    git(&origin, &["init", "-q", "-b", "main"]);
+    std::fs::write(origin.join("greengate.conf"), base.unwrap_or("\n")).unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-q", "--no-verify", "-m", "base"]);
+    let head = scratch(&format!("{name}-head"));
+    git(&head, &["init", "-q"]);
+    std::fs::write(head.join("greengate.conf"), "set mode rnd\n").unwrap();
+    git(&head, &["add", "-A"]);
+    git(&head, &["commit", "-q", "--no-verify", "-m", "head"]);
+    git(
+        &head,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    let output = head.join("output.txt");
+    let summary = head.join("summary.md");
+    let mut cmd = Command::new("bash");
+    crate::common::Repo::strip_git_env_impl(&mut cmd);
+    let out = cmd
+        .arg("-c")
+        .arg(format!("set -euo pipefail\n{script}"))
+        .current_dir(&head)
+        .env("EVENT", "pull_request")
+        .env("BASE_REF", base_ref)
+        .env("GITHUB_OUTPUT", &output)
+        .env("GITHUB_STEP_SUMMARY", &summary)
+        .output()
+        .unwrap();
+    // Read, then clean up, then assert: a failing run leaves no scratch.
+    let written = (
+        std::fs::read_to_string(&output).unwrap_or_default(),
+        std::fs::read_to_string(&summary).unwrap_or_default(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    );
+    let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
+    let _ = std::fs::remove_dir_all(&head); // best-effort cleanup
+    assert!(out.status.success(), "{}", written.2);
+    written
+}
+
+/// A pull request is `rnd` only when its base declares it too; a base that
+/// could not be fetched is judged in `maintenance` and says that, not that
+/// the base does not declare `rnd` (t17).
+#[cfg(unix)]
+#[test]
+fn a_base_that_cannot_be_fetched_says_so() {
+    if tool_absent("bash") {
+        return;
+    }
+    assert_eq!(
+        between(&template("github"), "greengate pull-request mode"),
+        between(&template("forgejo"), "greengate pull-request mode"),
+        "the pull-request block differs between the two templates"
+    );
+    let (out, summary, _) = pr_mode("pr-rnd", "main", Some("set mode rnd\n"));
+    assert_eq!(out, "mode=rnd\nfull=false\n");
+    assert!(
+        summary.starts_with("mode: rnd (greengate.conf of this commit)\n"),
+        "{summary}"
+    );
+    let (out, summary, _) = pr_mode("pr-maint", "main", Some("set mode maintenance\n"));
+    assert_eq!(out, "mode=maintenance\nfull=true\n");
+    assert_eq!(
+        summary,
+        "mode: maintenance (base does not declare rnd yet)\n"
+    );
+    // The fallback is the full run, as before; git's own error stays on
+    // the step's log.
+    let (out, summary, stderr) = pr_mode("pr-gone", "release", None);
+    assert_eq!(out, "mode=maintenance\nfull=true\n");
+    assert_eq!(
+        summary,
+        "mode: maintenance (base branch release could not be fetched)\n"
+    );
+    assert!(stderr.contains("release"), "git's error is kept: {stderr}");
+}
+
 /// Run the labelling script in `dir`, as the main run does.
 fn label(script: &str, dir: &Path, sha: &str, outcome: &str) -> (String, String) {
     let mut cmd = Command::new("bash");
