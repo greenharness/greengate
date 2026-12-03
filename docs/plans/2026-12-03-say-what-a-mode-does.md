@@ -143,6 +143,9 @@ and `full` are unchanged in every case.
 - 2026-12-03 — The mode paragraph corrects the generic block rather than
   editing it, because a repository without a mode keeps its block byte for
   byte (the existing test pins this).
+- 2026-12-03 — The fleet pack re-vendored on this branch (`chore(adr)`),
+  because `greentopo add --check` reported it one revision behind; the
+  RULES line this review reads is its sha.
 
 ## Verification
 
@@ -156,7 +159,7 @@ and `full` are unchanged in every case.
   inside the rehearsal's frame → observed: 2, first inside the frame; pass. `rnd_drops_a_declared_commit_time_suite` counts one at
   pre-commit → one line, pinned; pass.
 - Phase 2: `the_mode_paragraph_appears_only_for_a_declared_mode` checks
-  both paragraphs' wording, 80 columns, and the byte-for-byte invariant →
+  both paragraphs' wording, 80 columns, and the byte-for-byte invariant
   → observed: pass (17 agents_md unit tests); `greengate agents-md --check`
   with the worktree's binary → up to date; pass.
 - Phase 3: `a_base_that_cannot_be_fetched_says_so` runs the extracted
@@ -183,18 +186,12 @@ and `full` are unchanged in every case.
 - code-review backend, lang:rust, platform, unix, tui (sonnet, round 1):
   approve or approve-with-changes; every change above traces to one of them.
   Carried: the fork-PR and real-terminal checks listed below.
-- Round 2 (delta) re-ran implementation-review on the renames and test
-  tightening, see the closing commit.
+- implementation-review delta (opus): approve; 1 low fixed (one Decision
+  log, a doubled arrow).
 
 Carried, to check after the merge: a real fork pull request whose base
 cannot be fetched behaves as in the fixture; the Forgejo runner's log shows
 git's error; `greengate pre-push` in a real terminal prints the one line.
-
-## Decision log
-
-- 2026-12-03 — The fleet pack re-vendored on this branch (`chore(adr)`),
-  because `greentopo add --check` reported it one revision behind; the
-  RULES line this review reads is its sha.
 
 ## Outcome
 
