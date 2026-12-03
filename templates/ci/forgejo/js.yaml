@@ -345,7 +345,7 @@ jobs:
                       if (x.context === "greensummit/main-tests") st = x.state || x.status || "none";
                   } catch { st = "unreadable"; }
                   console.log(st);
-                });' < "$body"
+                });' < "$body" || echo unreadable
             fi
             rm -f "$body"
           }
@@ -397,7 +397,7 @@ jobs:
                 if [ "$open" = false ]; then
                   echo "main's CI failed or never runs on this tree: fix main, then tag the new merge commit" >&2
                 else
-                  echo "main's CI has not passed this tree yet: re-run this release once it has, or tag a later merge commit" >&2
+                  echo "main's CI has not passed this tree within main's last 50 commits: re-run this release once it has, or tag a later merge commit" >&2
                 fi
                 return 1
               fi

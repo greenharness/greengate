@@ -563,9 +563,10 @@ fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
         r.stderr
     );
 
-    // No status yet: one waiting line per poll, then refused after the wait.
+    // No status yet: one waiting line per poll, then refused after the wait
+    // (5 s, so the first poll always fits in it, even on a loaded host).
     let stub = fresh_stub("m-none");
-    let r = evidence(&snippet, &origin, 'm', &stub, 1, true);
+    let r = evidence(&snippet, &origin, 'm', &stub, 5, true);
     assert_eq!(r.code, 1, "{}", r.stderr);
     assert!(
         r.stderr.contains("waiting for main's CI on tree"),
@@ -573,7 +574,7 @@ fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
         r.stderr
     );
     assert!(
-        r.stderr.contains("has not passed this tree yet"),
+        r.stderr.contains("has not passed this tree within"),
         "{}",
         r.stderr
     );
