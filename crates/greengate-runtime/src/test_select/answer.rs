@@ -12,7 +12,7 @@
 pub enum Answer {
     /// No file.
     Missing,
-    /// The path exists and could not be read (permissions, a directory).
+    /// The path exists and could not be read as text (permissions, not UTF-8).
     Unreadable(String),
     /// The file names another tree (or no `tree` line at all).
     Stale { answered: Option<String> },

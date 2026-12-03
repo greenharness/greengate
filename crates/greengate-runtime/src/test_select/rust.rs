@@ -534,13 +534,20 @@ mod tests {
     #[test]
     fn metadata_is_read_as_cargo_writes_it() {
         let dir = std::env::temp_dir().join(format!("ts-meta-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("crates/a")).unwrap();
-        std::fs::create_dir_all(dir.join("crates/b")).unwrap();
+        let a_dir = dir.join("crates").join("a");
+        let b_dir = dir.join("crates").join("b");
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
         let root = dir.canonicalize().unwrap();
-        // Paths are JSON strings: a Windows path's backslashes must be escaped.
-        let r = root.display().to_string().replace('\\', "\\\\");
+        // Every path is built with `join`, never with a `/` on a Windows
+        // verbatim path, and escaped for the JSON string it sits in.
+        let escaped = |p: &std::path::Path| p.display().to_string().replace('\\', "\\\\");
+        let a_manifest = escaped(&a_dir.join("Cargo.toml"));
+        let b_manifest = escaped(&b_dir.join("Cargo.toml"));
         let json = format!(
-            r#"{{"workspace_root":"{r}","packages":[{{"name":"a","manifest_path":"{r}/crates/a/Cargo.toml","targets":[{{"kind":["lib"],"name":"a"}},{{"kind":["test"],"name":"it"}}],"dependencies":[{{"name":"b","path":"{r}/crates/b"}},{{"name":"serde"}}]}},{{"name":"b","manifest_path":"{r}/crates/b/Cargo.toml","targets":[{{"kind":["proc-macro"],"name":"b"}}],"dependencies":[]}}]}}"#
+            r#"{{"workspace_root":"{root}","packages":[{{"name":"a","manifest_path":"{a_manifest}","targets":[{{"kind":["lib"],"name":"a"}},{{"kind":["test"],"name":"it"}}],"dependencies":[{{"name":"b","path":"{b_dir}"}},{{"name":"serde"}}]}},{{"name":"b","manifest_path":"{b_manifest}","targets":[{{"kind":["proc-macro"],"name":"b"}}],"dependencies":[]}}]}}"#,
+            root = escaped(&root),
+            b_dir = escaped(&b_dir),
         );
         let ws = workspace_from_metadata(&json, &root).expect("parsed");
         assert_eq!(ws.prefix, "");
