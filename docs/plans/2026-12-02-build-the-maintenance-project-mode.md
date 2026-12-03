@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: feat/test-selected
 repos: [amont]
 adrs: [ADR-0094, ADR-0009, ADR-0010, ADR-0087]
@@ -256,7 +256,7 @@ today.
   `crates/greengate-runtime/src/agents_md.rs`,
   `crates/greengate/tests/it/test_selected.rs`, `docs/custom-checks.md`,
   `changes/maintenance-drops-full-suite.md`
-- [ ] Phase 3 — release greengate, the minor after t09's (`tag-release`):
+- [x] Phase 3 — release greengate, the minor after t09's (`tag-release`):
   `Cargo.toml`, `CHANGELOG.md`; then `brew upgrade greengate` on this
   machine, so the hooks run the release
 - Follow-up, not a phase of this plan, touching `greengate.conf` and `AGENTS.md`: amont's switch (`set mode maintenance`, the two
@@ -409,7 +409,12 @@ today.
   with the declaration and not without it. → observed 2026-12-03 through the automated tests rather than a hand-made scratch repository: `the_replaced_suite_is_skipped_not_paired` (replaced, and `rnd` drops both), `a_maintenance_pass_stamps_the_selector_and_never_the_full_suite` (stamps name `test-selected`, never `cargo-test`), `the_selector_paragraph_appears_only_for_a_declared_selector`.
 - Numbers: on amont, time `cargo test --locked` against a selected run, and `cargo metadata` plus `cargo nextest list` alone; record the saving per commit. → observed 2026-12-03: `cargo metadata` 0.08 s, `cargo nextest list` 8.2 s warm; the answered `dispatch.rs` run 20 s against the whole `greengate::it` binary in 702-882 s. For amont the saving needs an answer: a `tests/it` change alone selects the whole binary.
 - Phase 3: the released `greengate --version` and `greengate test-selected
-  --help` from the brew install. → <observed>
+  --help` from the brew install. → observed 2026-12-03: v6.6.0 released
+  (release PR #598, after #597 kept the hook env out of test children). The
+  Release run's `brew can install what was published` job was cancelled once
+  with no step run; its rerun passed, and the run concluded `success`.
+  `brew upgrade greengate` → `greengate 6.6.0`; `greengate test-selected`
+  is in the installed help.
 
 ## Outcome
 
