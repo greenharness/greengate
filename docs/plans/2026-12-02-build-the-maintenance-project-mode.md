@@ -325,8 +325,9 @@ today.
   in `replaced_by_selection`; t09's own mode drops are read the same three
   ways).
 - 2026-12-03 — Delta re-review of 7056cb6b: the blocking weak names (`ctx`,
-  `f`, `(a, d, p)`, the shadowed `s`) renamed; `parse_args` parses the stack
-  word once; a test for the "names no stack" note. Named deliberate, not
+  `f`, `(a, d, p)`, the shadowed `s`) renamed; `parse_args` and
+  `Stack::of_command` read the stack word the same way (its double
+  `Stack::parse` lookup kept: pure, and named low); a test for the "names no stack" note. Named deliberate, not
   changed: the vitest silent-empty ask-back and its "answered file does not
   exist" twin both print `unmapped=<picks>` (both name the same files, low);
   `agents_md::selector_beside` repeats the policy's declaration scan (both
