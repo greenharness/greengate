@@ -264,6 +264,26 @@ fn announce_skips(settings: &crate::config::Settings, manifest_file: &str, dropp
     // The project mode's drops get their own line: neither this machine nor a
     // `skip` line decided them, the repository's mode did (ADR-0094).
     let mode = crate::project_mode::ProjectMode::of(settings.policy());
+    // The full gates a trusted `test-selected` replaces in `maintenance` (t12)
+    // get their own line: the selector decided them, not the mode.
+    let replaced_by = crate::project_mode::replaced_by_selection(settings.policy(), &machine);
+    let (selected, rest): (Vec<&&str>, Vec<&&str>) = rest
+        .into_iter()
+        .partition(|name| replaced_by.iter().any(|s| crate::skip_suppresses(name, s)));
+    if !selected.is_empty() {
+        let plural = if selected.len() == 1 {
+            "check"
+        } else {
+            "checks"
+        };
+        println!(
+            "{} {} {plural} replaced by {}: {}",
+            warning_sign(),
+            selected.len(),
+            highlight(crate::project_mode::SELECTOR),
+            selected.iter().map(|n| **n).collect::<Vec<_>>().join(", ")
+        );
+    }
     let (by_mode, theirs): (Vec<&&str>, Vec<&&str>) =
         rest.into_iter().partition(|name| mode.drops_check(name));
     let say = |names: &[&&str], via: &str| {

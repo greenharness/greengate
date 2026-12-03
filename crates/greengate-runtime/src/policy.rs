@@ -42,11 +42,29 @@ pub struct Policy {
     /// (`greengate.timeout`). Values are raw strings — GIT parses them at read
     /// time (`config::typed_literal`), so no second config dialect exists.
     pub settings: std::collections::BTreeMap<String, String>,
+    /// The trusted manifest's `test-selected` declarations (ADR-0094). The
+    /// Maintenance drop reads them: a blocking one for a stack replaces that
+    /// stack's full test gate. Empty when the manifest is not trusted.
+    pub selections: Vec<Selection>,
+}
+
+/// One declared `test-selected` gate, as the policy needs it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// The full check id, `pre-commit-test-selected` or `pre-push-…`.
+    pub id: String,
+    /// The stack the selector serves: `rust` or `vitest`.
+    pub stack: String,
+    /// `block` (true) or `warn`: a warning selector replaces nothing.
+    pub blocks: bool,
 }
 
 impl Policy {
     pub fn is_empty(&self) -> bool {
-        self.severities.is_empty() && self.skips.is_empty() && self.settings.is_empty()
+        self.severities.is_empty()
+            && self.skips.is_empty()
+            && self.settings.is_empty()
+            && self.selections.is_empty()
     }
 
     /// Collect the policy from parsed lines, and say which targets name
@@ -112,6 +130,30 @@ impl Policy {
                 PolicyLine::Skip { target } => policy.skips.push(target.clone()),
                 PolicyLine::Set { .. } => unreachable!("set lines have no target"),
             }
+        }
+        // A declared selector is a check line, not a policy line, so it is
+        // read from the whole file here: the stack is the word after
+        // `test-selected` in its command (`greengate test-selected rust -- …`).
+        for line in lines {
+            let Line::Usable(d) = line else {
+                continue;
+            };
+            if d.name != crate::project_mode::SELECTOR {
+                continue;
+            }
+            let Some(stack) = d
+                .args
+                .iter()
+                .position(|a| a == "test-selected")
+                .and_then(|i| d.args.get(i + 1))
+            else {
+                continue;
+            };
+            policy.selections.push(Selection {
+                id: d.id(),
+                stack: stack.clone(),
+                blocks: d.severity == Severity::Block,
+            });
         }
         (policy, notes)
     }
@@ -202,6 +244,7 @@ mod tests {
             severities: Vec::new(),
             skips: vec!["yamllint".into(), "clippy".into()],
             settings: std::collections::BTreeMap::new(),
+            selections: Vec::new(),
         };
         let got = union_skips(vec!["clippy".into()], &p);
         assert_eq!(got, vec!["clippy".to_string(), "yamllint".to_string()]);

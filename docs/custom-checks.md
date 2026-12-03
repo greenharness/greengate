@@ -650,6 +650,15 @@ The command after `--` is the full suite, run when a root build file
 changes or when someone asks for it. The pre-push line is the commit line's
 twin: it runs only for a commit that earned no stamp.
 
+**What it replaces.** Once the manifest is trusted, a blocking selector
+replaces its stack's full test gate in `maintenance`: `rust` drops
+`cargo-test` (the built-in and a declared one), `vitest` drops
+`run-tests-js`. The stage says `N checks replaced by test-selected`, and
+`greengate list` reads `replaced by test-selected`. The full gate is
+skipped, not paired, so CI still runs the whole suite on the pull request.
+A warn-only or skipped selector replaces nothing. In `rnd` the selector is
+dropped with the other test gates.
+
 **What it selects.** `rust`, with `cargo nextest`: a changed
 `crates/x/src/a/b.rs` runs crate `x`'s unit tests under `a::b::`;
 `src/lib.rs`, `src/main.rs` and `src/bin/` run all of the crate's unit

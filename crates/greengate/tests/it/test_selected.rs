@@ -290,3 +290,14 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
     assert!(calls(&r).contains("binary_id(=a::it)"), "{}", calls(&r));
     r.git(&["worktree", "remove", "--force", checkout.to_str().unwrap()]);
 }
+
+/// Phase 2: in `maintenance`, the trusted blocking selector replaces the
+/// built-in Rust suite, and `greengate list` says which source decided it.
+#[test]
+fn a_trusted_selector_replaces_cargo_test_in_maintenance() {
+    let (r, _bin) = repo();
+    let json = r.run(&["list", "--json"]);
+    let out = json.output();
+    assert!(out.contains("\"mode\":\"maintenance\""), "{out}");
+    assert!(out.contains("replaced by test-selected"), "{out}");
+}

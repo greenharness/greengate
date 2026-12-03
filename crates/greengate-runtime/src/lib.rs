@@ -339,6 +339,12 @@ pub fn gather_checks(
                 let by_machine = machine.iter().any(|s| skip_suppresses(name, s));
                 let via = if !by_machine && mode.drops_check(name) {
                     format!("skipped via mode {mode}")
+                } else if !by_machine
+                    && project_mode::replaced_by_selection(settings.policy(), &machine)
+                        .iter()
+                        .any(|s| skip_suppresses(name, s))
+                {
+                    format!("replaced by {}", project_mode::SELECTOR)
                 } else if settings
                     .policy()
                     .skips
@@ -1077,12 +1083,21 @@ fn describe(s: crate::check::Scope) -> String {
 /// two apart (the dispatcher announces them separately) use
 /// [`skips_by_source`].
 pub fn configured_skips(settings: &config::Settings) -> Vec<String> {
-    let mut all = policy::union_skips(machine_skips(), settings.policy());
+    let machine = machine_skips();
+    let mut all = policy::union_skips(machine.clone(), settings.policy());
     // The project mode's drops (ADR-0094) are one more source: every site
-    // that decides what runs and what is owed reads this list.
-    for short in project_mode::ProjectMode::of(settings.policy()).drops() {
+    // that decides what runs and what is owed reads this list. In
+    // `maintenance` that is the full gates a trusted `test-selected` replaces
+    // (t12), computed from the same machine and policy skips.
+    let mode = project_mode::ProjectMode::of(settings.policy());
+    let mut dropped = mode.drops();
+    dropped.extend(project_mode::replaced_by_selection(
+        settings.policy(),
+        &machine,
+    ));
+    for short in dropped {
         if !all.iter().any(|s| s == short) {
-            all.push((*short).to_string());
+            all.push(short.to_string());
         }
     }
     all

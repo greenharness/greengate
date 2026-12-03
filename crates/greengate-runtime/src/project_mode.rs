@@ -23,6 +23,23 @@ pub const KEY: &str = "greengate.mode";
 /// `host_slots::HEAVY`; a test below keeps this one inside it.
 pub const TEST_GATES: &[&str] = &["run-tests-js", "cargo-test", "go-test", "pytest"];
 
+/// The short name of the declared selector (ADR-0094). `rnd` drops it too:
+/// a selector is a test gate of its own, and the fast local set drops the
+/// tests. It is not in `TEST_GATES`, because it is a declaration, not a
+/// built-in Heavy gate.
+pub const SELECTOR: &str = "test-selected";
+
+/// The full test gate a stack's selector replaces in `maintenance`: `rust`
+/// narrows `cargo-test`, `vitest` narrows `run-tests-js`. Python and Go have
+/// no selector (t02), so they have no entry and keep the full suite.
+fn gate_of(stack: &str) -> Option<&'static str> {
+    match stack {
+        "rust" => Some("cargo-test"),
+        "vitest" => Some("run-tests-js"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProjectMode {
     /// The default: every gate runs, as before modes existed.
@@ -61,10 +78,14 @@ impl ProjectMode {
 
     /// The skip targets this mode adds to every stage: short names, which
     /// `names_check` matches against built-in and declared ids alike.
-    pub fn drops(self) -> &'static [&'static str] {
+    pub fn drops(self) -> Vec<&'static str> {
         match self {
-            ProjectMode::Rnd => TEST_GATES,
-            ProjectMode::Maintenance => &[],
+            ProjectMode::Rnd => TEST_GATES
+                .iter()
+                .copied()
+                .chain(std::iter::once(SELECTOR))
+                .collect(),
+            ProjectMode::Maintenance => Vec::new(),
         }
     }
 
@@ -76,6 +97,40 @@ impl ProjectMode {
     }
 }
 
+/// The full test gates a trusted, blocking `test-selected` declaration
+/// replaces in `maintenance` (ADR-0094, t12): `cargo-test` for a `rust`
+/// selector, `run-tests-js` for a `vitest` one. Empty unless the mode is
+/// `maintenance` (rnd drops the gates outright), and empty for a selector
+/// that is skipped, judged from `hook.skip` (`machine`) and the policy's
+/// skips directly. Never through `configured_skips`, which these feed.
+///
+/// A dropped gate is a skip, never a pairing: a skip leaves it out of
+/// `passed`, so the attestation never names it and CI's full PR suite never
+/// skips (`ci.attested-skip`).
+pub fn replaced_by_selection(policy: &Policy, machine: &[String]) -> Vec<&'static str> {
+    if ProjectMode::of(policy) != ProjectMode::Maintenance {
+        return Vec::new();
+    }
+    let skipped = |id: &str| {
+        machine
+            .iter()
+            .chain(policy.skips.iter())
+            .any(|s| crate::skip_suppresses(id, s))
+    };
+    let mut out: Vec<&'static str> = Vec::new();
+    for sel in &policy.selections {
+        if !sel.blocks || skipped(&sel.id) {
+            continue;
+        }
+        if let Some(gate) = gate_of(&sel.stack) {
+            if !out.contains(&gate) {
+                out.push(gate);
+            }
+        }
+    }
+    out
+}
+
 impl std::fmt::Display for ProjectMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -85,6 +140,7 @@ impl std::fmt::Display for ProjectMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::Selection;
 
     fn policy(lines: &str) -> Policy {
         Policy::from_lines(&crate::manifest::parse_lines(lines)).0
@@ -157,5 +213,54 @@ mod tests {
         assert_eq!(ProjectMode::parse("rnd"), Some(ProjectMode::Rnd));
         assert_eq!(ProjectMode::parse("r&d"), None);
         assert_eq!(ProjectMode::parse("rnd # fast"), None);
+    }
+
+    fn selector_policy(extra: &str) -> Policy {
+        let lines = crate::manifest::parse_lines(&format!(
+            "pre-commit test-selected .rs block heavy greengate test-selected rust -- cargo test\n{extra}"
+        ));
+        let (p, _) = Policy::from_lines(&lines);
+        p
+    }
+
+    #[test]
+    fn a_blocking_rust_selector_replaces_cargo_test_in_maintenance() {
+        let p = selector_policy("");
+        assert_eq!(replaced_by_selection(&p, &[]), vec!["cargo-test"]);
+    }
+
+    #[test]
+    fn a_warning_selector_replaces_nothing() {
+        let p = selector_policy("");
+        let warn = Policy {
+            selections: vec![Selection {
+                blocks: false,
+                ..p.selections[0].clone()
+            }],
+            ..p.clone()
+        };
+        assert!(replaced_by_selection(&warn, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_skipped_selector_replaces_nothing_and_a_skipped_gate_is_left_alone() {
+        let p = selector_policy("");
+        let id = p.selections[0].id.clone();
+        assert!(replaced_by_selection(&p, std::slice::from_ref(&id)).is_empty());
+        assert!(replaced_by_selection(&p, &["test-selected".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn rnd_drops_nothing_extra_from_a_selector_because_it_drops_everything() {
+        // In rnd the mode drops the gates outright; the selector adds nothing.
+        let p = selector_policy("set mode rnd\n");
+        assert!(replaced_by_selection(&p, &[]).is_empty());
+        assert!(ProjectMode::Rnd.drops().contains(&SELECTOR));
+    }
+
+    #[test]
+    fn without_a_selector_maintenance_drops_nothing() {
+        let p = Policy::default();
+        assert!(replaced_by_selection(&p, &[]).is_empty());
     }
 }
