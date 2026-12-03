@@ -8,6 +8,27 @@ missing here.
 
 ## Unreleased
 
+## v6.5.0
+
+greengate 6.5.0 adds the project mode of decisions ADR-0094: `set mode rnd`
+or `set mode maintenance` in a trusted `greengate.conf`, strict and set once,
+read only from the committed file (no `git config` override). `set mode rnd`
+drops the test gates at both stages (`pre-push-run-tests-js`,
+`pre-push-cargo-test`, `pre-push-go-test`, `pre-push-pytest`, and any declared
+check of the same short name, such as a `pre-commit cargo-test` line); clippy,
+go-vet, pyright and every other gate still run. A dropped gate is announced
+once per stage (`checks skipped by mode rnd`), is not owed by a push or `run
+--stamp`, and shows in `greengate list` as `skipped via mode rnd`; `greengate
+list --json` adds `mode` and `mode_declared`, and an untrusted declared mode
+is named as not applied. The generated AGENTS.md block gains a paragraph only
+where a mode is declared, so every other repository's block is unchanged. The
+JS CI templates read the mode: an `rnd` pull request runs one job that
+verifies the push gate's signed note and posts `greensummit/push-gate`, and
+main runs the full set and posts `greensummit/main-tests` with each failing
+test labelled new or still failing. A repository that declares `set mode`
+needs greengate 6.5.0 on every host that commits to it: an older greengate
+refuses the key.
+
 ## v6.4.0
 
 The host-slot journal now names the repository on every line. Each `waits.jsonl` row (`admitted`, `released`, `timeout`, `promoted`, marker rows, and the rest) carries `"repo"`, the worktree's absolute path; for a push rehearsal it is the worktree the snapshot was taken from. At the default slot directory the journal also moves out of `/tmp`, to `$XDG_STATE_HOME/greenharness-slots/waits.jsonl` (else `~/.local/state/greenharness-slots/waits.jsonl`), so a reboot keeps it. `GREENHARNESS_SLOT_DIR` keeps its journal beside the locks as before. Rows an older greengate wrote stay in the slot directory's own `waits.jsonl` (`/tmp/greenharness-slots-<uid>/`, or `$XDG_RUNTIME_DIR/greenharness-slots/` on Linux), and an older greengate still running appends there; read both files. A state directory that cannot be written falls back to the slot directory. The promotion budget reads both files. Upgrade with no action.
