@@ -127,8 +127,9 @@ the JS templates move the proof to main:
   CI never runs on it), when the tree is not on main, or when the token gets
   HTTP 401, 403 or 404. A version bump committed just before the tag is a
   new tree, so the release waits for main's run on it. The job holds a
-  runner while it waits, so the pool needs a second slot for main's run. `audit` still runs,
-  blocking. A job you add to publish what ships needs `evidence`. The
+  runner while it waits, so the pool needs a second slot for main's run.
+  `audit` still runs, blocking. A job you add to publish what ships needs
+  `evidence`. The
   evidence is the commit status, which anyone holding the repository's
   write token could post: the same trust as `greensummit/push-gate`.
 

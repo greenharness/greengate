@@ -336,12 +336,12 @@ fn an_rnd_tag_runs_evidence_and_audit_not_the_tests() {
 /// branch main never merged. Each commit is tagged by its letter.
 fn evidence_origin() -> (PathBuf, [(char, String); 5]) {
     let dir = scratch("evidence-origin");
-    let sha = |d: &Path| -> String {
+    let head_sha = |repo: &Path| -> String {
         let mut cmd = Command::new("git");
         crate::common::Repo::strip_git_env_impl(&mut cmd);
         let out = cmd
             .args(["rev-parse", "HEAD"])
-            .current_dir(d)
+            .current_dir(repo)
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -353,21 +353,21 @@ fn evidence_origin() -> (PathBuf, [(char, String); 5]) {
     };
     git(&dir, &["init", "-q", "-b", "main"]);
     commit("a\n", "A");
-    let a = sha(&dir);
+    let a = head_sha(&dir);
     git(&dir, &["checkout", "-q", "-b", "pr"]);
     commit("p\n", "P");
-    let p = sha(&dir);
+    let p = head_sha(&dir);
     git(&dir, &["checkout", "-q", "main"]);
     git(
         &dir,
         &["merge", "-q", "--no-ff", "--no-verify", "-m", "M", "pr"],
     );
-    let m = sha(&dir);
+    let m = head_sha(&dir);
     commit("s\n", "chore: bump chart to 1.0.1 [skip ci]");
-    let s = sha(&dir);
+    let s = head_sha(&dir);
     git(&dir, &["checkout", "-q", "-b", "side", &a]);
     commit("x\n", "X");
-    let x = sha(&dir);
+    let x = head_sha(&dir);
     git(&dir, &["checkout", "-q", "main"]);
     let all = [('a', a), ('m', m), ('p', p), ('s', s), ('x', x)];
     for (c, h) in &all {
