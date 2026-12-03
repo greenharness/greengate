@@ -8,6 +8,35 @@ missing here.
 
 ## Unreleased
 
+## v6.6.0
+
+- **Maintenance narrows the tests once a selector is declared (ADR-0094).**
+  In project mode `maintenance` (the default), a trusted, blocking
+  `test-selected` declaration replaces its stack's full test gate: a `rust`
+  selector drops `cargo-test` (the built-in and a declared one, at either
+  stage), a `vitest` selector drops `run-tests-js`. The stage says
+  `N checks replaced by test-selected: <ids>`, and `greengate list` reads
+  `replaced by test-selected`. The full gate is dropped as a skip, never
+  paired, so the attestation never names it and CI's full PR suite still
+  runs. A skipped or warn-only selector replaces nothing, and without a
+  selector `maintenance` runs the full suite as before. `rnd` now drops
+  `test-selected` with the other test gates. The generated AGENTS.md block
+  gains a paragraph on answering a test-selection request when the manifest
+  declares the gate.
+
+- **`greengate test-selected`, Maintenance's test gate (ADR-0094).** Declared
+  as `pre-commit test-selected … greengate test-selected rust -- <full suite>`,
+  it runs only the tests a change covers: Rust by module path with
+  `cargo nextest`, vitest through `vitest related`. When it cannot map a
+  change (a `src/` file an integration test may reach, a file outside every
+  module, an empty vitest selection) it refuses with a request, and the
+  pushing agent answers in `.greengate/test-selection.md`, bound to the gated
+  tree; the gate runs the union. `--full`, `GREENGATE_SELECTION=full` or
+  `git config greengate.selection full` run the full suite. Its pass is
+  stamped as `test-selected`, never as the full suite, so CI still runs it.
+  Every declared command now also receives `GREENGATE_WORKTREE` and, at
+  pre-push, `GREENGATE_PUSHED_COMMIT`.
+
 ## v6.5.0
 
 greengate 6.5.0 adds the project mode of decisions ADR-0094: `set mode rnd`
