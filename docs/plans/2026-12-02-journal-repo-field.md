@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 plan-id: p-01M8W3NV9FMM6F6NV0PMZ6ZE7R
 branch: prog/project-modes/t13-gate-journal-repo
 repos: [amont]
@@ -59,7 +59,7 @@ XDG state directory.
 ## Phases
 
 - [x] Phase 1 — slot code and docs: `crates/greenharness-slots/src/lib.rs`, `crates/greenharness-slots/src/reorder.rs`, `crates/greenharness-slots/src/marker.rs`, `crates/greengate-runtime/src/host_slots.rs`, `docs/host-slots.md`, `changes/journal-repo-field.md`; unit tests beside them, one per row builder (admitted, released, promoted, promote_refused, marker) that fails without `repo`, plus a long-path whole-line test and a test with an absent state directory
-- [ ] Phase 2 — release the next minor with `tag-release`: `Cargo.toml`, `greenharness.toml`, `CHANGELOG.md` (sibling t09 waits for it)
+- [x] Phase 2 — release the next minor with `tag-release`: `Cargo.toml`, `greenharness.toml`, `CHANGELOG.md` (sibling t09 waits for it)
 
 ## Decision log
 
@@ -81,6 +81,6 @@ XDG state directory.
 
 ## Outcome
 
-Phase 2 (the release) is next: `tag-release`.
+Phase 2: released as v6.4.0.
 
 <!-- panel: repos=amont reviewers=backend,lang:rust,unix,tui body-sha=c07432be9a40 -->
