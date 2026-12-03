@@ -99,19 +99,30 @@ intended; a doc edit under `crates/` asks back, which is accepted.
   switch alone. A `--no-verify` commit is the only way to reach the push twin.
   The commit gate stamps every normal commit, so a normal push never asks
   back. The scratch push opens no PR, and the branch is deleted after.
+- 2026-12-03 — Implementation review (approve-with-changes): the conf
+  comment keeps the idle-connection reason and names
+  `GREENGATE_SELECTION=full`; the observed results are recorded. Carried:
+  AGENTS.md says every gate runs at commit and push, which the generator
+  owns (follow-up, not this plan).
 - 2026-12-03 — `onBusy defer` is kept. A busy host defers `test-selected`
   to CI as it deferred `cargo-test`, and CI's full suite is the promise.
 
 ## Verification
 
-- Precondition: `greengate --version` → at least 6.6.0 and `greengate trust` accepted the new manifest. → <observed>
+- Precondition: `greengate --version` → at least 6.6.0 and `greengate trust` accepted the new manifest. → greengate 6.6.0 (brew, from the v6.6.0 release); `✓ trusted (4753875da659…)`.
 - `greengate list --stage pre-push` on the switched tree →
   output contains `1 check replaced by test-selected: pre-push-cargo-test` and `test-selected` is listed as running.
-  → <observed>
+  → the observed list reads `⊘ cargo-test  replaced by test-selected` and
+  `● test-selected (declared)`, with `mode  maintenance  (greengate.conf)`.
+  The wording differs from the quoted line; the replacement is the same.
+  Scope dry runs on staged changes: a crate `README.md` → exit 3, asks back
+  (77 columns at most); `.cargo/config.toml` → `full suite, .cargo/config.toml
+  changed` (a root build file forces the full suite; stopped before it ran).
 - The switch commit itself, through the released hooks → no scoped file
   changes (`greengate.conf`, `AGENTS.md`, `CLAUDE.md`), so neither
   `test-selected` nor the dropped suite runs; the commit's other gates pass.
-  → <observed>
+  → `✓ 28 check(s) passed`, no test gate ran. `greengate agents-md` rewrote
+  `CLAUDE.md` to the same signpost, so the diff has no `CLAUDE.md`.
 - The demo: `greengate test-selected rust` run directly → exit 3; the first
   `amont land` → a non-zero exit (git reports the hook failure, not the
   selector's 3; record the code), the request on stderr and in
