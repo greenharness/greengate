@@ -51,6 +51,17 @@ it is the timeout. Run both bare and check the effect (`git log --oneline
 reports the pipe's exit status, so a killed or rejected run reads as
 success.
 
+This repository runs in project mode `maintenance` (decisions ADR-0094):
+every gate runs at commit and push, and CI runs the full suite on every
+pull request.
+
+Tests run through `greengate test-selected`, which picks the tests a
+change covers. When it cannot map a change, the commit or push is refused
+(exit 3) with a request in `.greengate/test-selection-request.md`. Answer
+in `.greengate/test-selection.md`: first line `tree <sha>` as the request
+gives it, then one test id per line, or `none`. Your answer only adds
+tests. To run the whole suite instead, set `GREENGATE_SELECTION=full`.
+
 Never bypass with `--no-verify`. To change enforcement, downgrade it
 intentionally instead:
 
