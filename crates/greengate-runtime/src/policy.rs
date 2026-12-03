@@ -42,11 +42,32 @@ pub struct Policy {
     /// (`greengate.timeout`). Values are raw strings — GIT parses them at read
     /// time (`config::typed_literal`), so no second config dialect exists.
     pub settings: std::collections::BTreeMap<String, String>,
+    /// The trusted manifest's `test-selected` declarations (ADR-0094). The
+    /// Maintenance drop reads them: a blocking one for a stack replaces that
+    /// stack's full test gate. Empty when the manifest is not trusted.
+    pub selections: Vec<Selection>,
+}
+
+/// The short name of the declared selector gate (ADR-0094).
+pub const SELECTOR: &str = "test-selected";
+
+/// One declared `test-selected` gate, as the policy needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// The full check id, `pre-commit-test-selected` or `pre-push-…`.
+    pub id: String,
+    /// The stack the selector serves.
+    pub stack: Stack,
+    /// `block` (true) or `warn`: a warning selector replaces nothing.
+    pub blocks: bool,
 }
 
 impl Policy {
     pub fn is_empty(&self) -> bool {
-        self.severities.is_empty() && self.skips.is_empty() && self.settings.is_empty()
+        self.severities.is_empty()
+            && self.skips.is_empty()
+            && self.settings.is_empty()
+            && self.selections.is_empty()
     }
 
     /// Collect the policy from parsed lines, and say which targets name
@@ -113,6 +134,33 @@ impl Policy {
                 PolicyLine::Set { .. } => unreachable!("set lines have no target"),
             }
         }
+        // A declared selector is a check line, not a policy line, so it is
+        // read from the whole file here: the stack is the word after
+        // `test-selected` in its command (`greengate test-selected rust -- …`).
+        for line in lines {
+            let Line::Usable(declaration) = line else {
+                continue;
+            };
+            if declaration.name != SELECTOR {
+                continue;
+            }
+            // The same reader the subcommand parses its stack with. A
+            // declaration naming none replaces nothing, and says so: the
+            // full gate stays, and nobody is left guessing why.
+            let Some(stack) = Stack::of_command(&declaration.args) else {
+                notes.push(format!(
+                    "{manifest}:{}: {} names no stack the selector serves (rust, vitest); the full test gate stays",
+                    declaration.lineno,
+                    declaration.id()
+                ));
+                continue;
+            };
+            policy.selections.push(Selection {
+                id: declaration.id(),
+                stack,
+                blocks: declaration.severity == Severity::Block,
+            });
+        }
         (policy, notes)
     }
 }
@@ -128,6 +176,36 @@ pub fn union_skips(config_skips: Vec<String>, policy: &Policy) -> Vec<String> {
         }
     }
     all
+}
+
+/// The stack a `test-selected` declaration serves (ADR-0094). Owned here,
+/// beside the declarations it is read from; the gate imports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stack {
+    Rust,
+    Vitest,
+}
+
+impl Stack {
+    /// The word a declaration and a command line name the stack by.
+    pub fn parse(word: &str) -> Option<Stack> {
+        match word {
+            "rust" => Some(Stack::Rust),
+            "vitest" => Some(Stack::Vitest),
+            _ => None,
+        }
+    }
+
+    /// The stack a declared command line serves: the first stack word
+    /// between `test-selected` and `--`, read as the subcommand reads its own
+    /// arguments (`greengate test-selected [--full] <stack> -- ...`).
+    pub fn of_command(args: &[String]) -> Option<Stack> {
+        let at = args.iter().position(|arg| arg == "test-selected")?;
+        args[at + 1..]
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .find_map(|arg| Stack::parse(arg))
+    }
 }
 
 #[cfg(test)]
@@ -202,8 +280,22 @@ mod tests {
             severities: Vec::new(),
             skips: vec!["yamllint".into(), "clippy".into()],
             settings: std::collections::BTreeMap::new(),
+            selections: Vec::new(),
         };
         let got = union_skips(vec!["clippy".into()], &p);
         assert_eq!(got, vec!["clippy".to_string(), "yamllint".to_string()]);
+    }
+
+    #[test]
+    fn a_selector_naming_no_stack_replaces_nothing_and_says_so() {
+        let lines = crate::manifest::parse_lines(
+            "pre-commit test-selected .go block heavy greengate test-selected go -- go test\n",
+        );
+        let (policy, notes) = Policy::from_lines(&lines);
+        assert!(policy.selections.is_empty());
+        assert!(
+            notes.iter().any(|n| n.contains("names no stack")),
+            "{notes:?}"
+        );
     }
 }

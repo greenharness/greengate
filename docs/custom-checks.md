@@ -636,6 +636,79 @@ watching for grows silently until somebody turns it back on. Reach for `skip`
 when a check is genuinely inapplicable to a repository, and for `severity` when
 it applies but should not be a gate.
 
+## Running only the tests a change covers — `test-selected`
+
+A repository in Maintenance (ADR-0094) can declare the test gate that runs
+only the tests covering a change, instead of its whole suite:
+
+```
+pre-commit  test-selected  *.rs,Cargo.toml,Cargo.lock  block  heavy greengate test-selected rust -- cargo test --locked
+pre-push    test-selected  *.rs,Cargo.toml,Cargo.lock  block  heavy greengate test-selected rust -- cargo test --locked
+```
+
+The command after `--` is the full suite, run when a root build file
+changes or when someone asks for it. The pre-push line is the commit line's
+twin: it runs only for a commit that earned no stamp.
+
+**What it replaces.** Once the manifest is trusted, a blocking selector
+replaces its stack's full test gate in `maintenance`: `rust` drops
+`cargo-test` (the built-in and a declared one), `vitest` drops
+`run-tests-js`. The stage says `N checks replaced by test-selected`, and
+`greengate list` reads `replaced by test-selected`. The full gate is
+skipped, not paired, so CI still runs the whole suite on the pull request.
+A warn-only or skipped selector replaces nothing. In `rnd` the selector is
+dropped with the other test gates.
+
+**What it selects.** `rust`, with `cargo nextest`: a changed
+`crates/x/src/a/b.rs` runs crate `x`'s unit tests under `a::b::`;
+`src/lib.rs`, `src/main.rs` and `src/bin/` run all of the crate's unit
+tests; a changed file under `tests/` runs its own test binary. `Cargo.lock`,
+the root `Cargo.toml`, a member's `Cargo.toml`, `rust-toolchain(.toml)`,
+`.cargo/config(.toml)`, a `build.rs` or a proc-macro crate run the full
+suite. `*.md` is ignored. `vitest`: the changed modules go to `vitest
+related`; `package.json`, a lockfile, `vitest.config.*`, `vite.config.*`
+and `tsconfig*.json` run the full suite. Python and Go have no selector and
+keep their full test gate.
+
+**When it asks back.** Some changes cannot be mapped: a `src/` file that an
+integration test under `tests/` may reach (its crate, or a crate that
+depends on it, has one), a file inside a crate that is not a module, a file
+outside every crate, or a vitest run that selected nothing. The gate then
+refuses with a request, on stderr and in
+`.greengate/test-selection-request.md`, and the pushing agent (or a
+person) answers in `.greengate/test-selection.md`:
+
+```
+tree 3f1c0a9e5b7d2c4e6f8a0b1c3d5e7f9a1b3c5d7e
+- greengate::it dispatchers::
+- greengate-runtime dispatch::tests::the_push_refusals_fit_and_name_only_amont
+```
+
+The first line binds the answer to the gated tree: an answer for another
+tree is stale and refused. Then one id per line, as `cargo nextest list`
+prints it: a binary (`greengate::it`), a module of one (`greengate::it
+dispatchers::`) or one test; for vitest, a test file. `none` says the tool's
+selection is enough. The gate runs the tool's tests plus the answer's; an
+answer never removes one, and an id that matches no test refuses. Neither
+file is ever committed: `.greengate/` carries its own `.gitignore`.
+
+**The full suite instead.** `--full` on the command line beats
+`GREENGATE_SELECTION=full` in the environment, which beats `git config
+greengate.selection full` (sticky; undo with `git config --unset
+greengate.selection`). Any other value is a usage error.
+
+**Exit codes**: 0 passed, 1 the selected tests failed, 2 usage, 3 an answer
+is needed (none, stale, empty, or an unknown id), 4 a tool the
+selection needs is missing or cannot answer (`cargo install cargo-nextest
+--locked`; `npm i -D vitest`; `cargo metadata` or `nextest list` failing).
+A test runner killed by a signal exits `128` plus the signal. Every run ends
+with one stderr line, `test-selected: <select|select+answer|ask|full>
+selected=<n> answered=<m> unmapped=<k> <secs>s`.
+
+**What it proves.** Its pass is stamped and attested as `test-selected`,
+its own name, never as `cargo-test`: CI's full suite on the pull request
+still runs (`ci.subset-signs-its-own-name`).
+
 ## Seeing what you declared
 
 ```sh

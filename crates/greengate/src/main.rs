@@ -174,6 +174,14 @@ const USAGE: &str = concat!(
     "                 order and deletes them; `check [--base <ref>]` refuses a direct\n",
     "                 edit under `## Unreleased` and any empty fragment\n",
     "\n",
+    "  test-selected  Maintenance's test gate (ADR-0094): run the tests that cover\n",
+    "                 the change, or refuse with a request the pushing agent\n",
+    "                 answers in .greengate/test-selection.md\n",
+    "                 <rust|vitest> [--full] [-- <full-suite command>]\n",
+    "                 exits 0 passed, 1 failed, 2 usage, 3 answer needed, 4 tool\n",
+    "                 missing; GREENGATE_SELECTION=full or git config\n",
+    "                 greengate.selection full runs the full suite\n",
+    "\n",
     "  add            vendor a pack's declarations into greengate.conf — a pack is a\n",
     "                 git repository carrying a `greengate.pack` of manifest rows.\n",
     "                 Resolves the revision to a commit id, refuses anything that\n",
@@ -224,6 +232,7 @@ enum Sub {
     Migrate,
     Doctor,
     Changelog,
+    TestSelected,
 }
 
 impl Sub {
@@ -265,6 +274,7 @@ impl Sub {
             Sub::Migrate => 21,
             Sub::Doctor => 22,
             Sub::Changelog => 23,
+            Sub::TestSelected => 24,
         }
     }
 }
@@ -274,7 +284,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 24] = [
+const SUBCOMMANDS: [(&str, Sub); 25] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -299,6 +309,7 @@ const SUBCOMMANDS: [(&str, Sub); 24] = [
     ("migrate", Sub::Migrate),
     ("doctor", Sub::Doctor),
     ("changelog", Sub::Changelog),
+    ("test-selected", Sub::TestSelected),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -707,6 +718,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Migrate => (&["--reverse", "--global", "--tracked"], &[]),
         Sub::Doctor => (&[], &[]),
         Sub::Changelog => (&["--dry-run", "--help", "-h", "--"], &["--base"]),
+        Sub::TestSelected => (&["--full"], &[]),
     }
 }
 
@@ -766,7 +778,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
     // mutating action.
     // `amont slot run -- <cmd>`: everything after `--` is the command's own,
     // and `cargo test --help` there is cargo's question, not amont's.
-    let own = if sub == Sub::Slot {
+    let own = if sub == Sub::Slot || sub == Sub::TestSelected {
         greengate_runtime::slot_cmd::split_at_dashes(args).0
     } else {
         args
@@ -873,6 +885,8 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::Run => run_mode(args),
         Sub::AgentsMd => agents_md(args),
         Sub::Changelog => greengate_runtime::changelog::command(args),
+        // Maintenance's test gate: the selection, the ask-back, the run.
+        Sub::TestSelected => greengate_runtime::test_select::command(args),
         // `amont rehearse` — the push gate on a snapshot of HEAD, in the
         // background. The verb the post-commit hook spawns (`--worker`) and
         // the one a person or agent types to start, follow or stop it.
