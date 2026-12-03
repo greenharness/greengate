@@ -1,8 +1,9 @@
 //! The project-mode parts of the JS CI templates (decisions ADR-0094): the
 //! shell snippet that reads `set mode`, the script that labels a red main,
-//! and the snippet with which an `rnd` release finds main's evidence. Both are copied verbatim between markers into each template (and
-//! the mode snippet into the `merge-when-green` skill), so these tests read
-//! them out of the templates and run them.
+//! and the snippet with which an `rnd` release finds main's evidence. Each
+//! is copied verbatim between markers into each template (and the mode
+//! snippet into the `merge-when-green` skill), so these tests read them out
+//! of the templates and run them.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -316,7 +317,7 @@ fn the_labels_follow_main_from_red_to_green() {
 #[test]
 fn an_rnd_tag_runs_evidence_and_audit_not_the_tests() {
     for forge in ["github", "forgejo"] {
-        let t = template(forge);
+        let template_text = template(forge);
         for want in [
             "    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))\n",
             "  evidence:\n    needs: mode\n    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')\n",
@@ -324,11 +325,12 @@ fn an_rnd_tag_runs_evidence_and_audit_not_the_tests() {
             "          sha=$(gg_release_evidence 1800 30)\n",
             "  audit:\n    needs: mode\n    if: needs.mode.outputs.full == 'true'\n",
         ] {
-            assert!(t.contains(want), "{forge}: missing {want:?}");
+            assert!(template_text.contains(want), "{forge}: missing {want:?}");
         }
     }
 }
 
+#[cfg(unix)]
 /// A scratch `origin` whose main is: A, the merge M of a pull request
 /// whose head P has M's tree, then S, a `[skip ci]` bump. X sits on a
 /// branch main never merged. Each commit is tagged by its letter.
@@ -374,9 +376,12 @@ fn evidence_origin() -> (PathBuf, [(char, String); 5]) {
     (dir, all)
 }
 
+#[cfg(unix)]
 /// A stub `curl` that reads (and drops) its config from stdin, records its
 /// argv, answers `<stub>/<sha>.code` (default 200) with `<stub>/<sha>.json`
 /// as the body (default no status), and prints the code as `-w` would.
+/// From its second call for a sha, a `<stub>/<sha>.then.json` is served
+/// instead, with 200.
 fn stub_curl(stub: &Path) -> PathBuf {
     let bin = stub.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -397,6 +402,10 @@ while [ $# -gt 0 ]; do
 done
 sha=${url%/status*}; sha=${sha##*/}
 code=200; [ -f "$STUB/$sha.code" ] && code=$(cat "$STUB/$sha.code")
+if [ -f "$STUB/$sha.then.json" ] && [ -f "$STUB/$sha.called" ]; then
+  code=200; mv "$STUB/$sha.then.json" "$STUB/$sha.json"
+fi
+touch "$STUB/$sha.called"
 if [ -f "$STUB/$sha.json" ]; then cat "$STUB/$sha.json" > "$out"; else echo '{"statuses":[]}' > "$out"; fi
 printf '%s' "$code"
 "#,
@@ -407,6 +416,7 @@ printf '%s' "$code"
     bin
 }
 
+#[cfg(unix)]
 struct Evidence {
     code: i32,
     stdout: String,
@@ -414,6 +424,7 @@ struct Evidence {
     secs: u64,
 }
 
+#[cfg(unix)]
 /// Run the snippet in a fresh shallow clone of `origin` at tag `t-<tag>`.
 fn evidence(
     snippet: &str,
@@ -421,7 +432,7 @@ fn evidence(
     tag: char,
     stub: &Path,
     wait: u32,
-    token: bool,
+    token: Option<&str>,
 ) -> Evidence {
     let work = scratch(&format!("evidence-work-{tag}"));
     let _ = std::fs::remove_dir(&work); // clone wants to create it
@@ -462,11 +473,10 @@ fn evidence(
         .env("STUB", stub)
         .env("GG_API", "https://api.test/api/v1")
         .env("GITHUB_REPOSITORY", "o/r");
-    if token {
-        cmd.env("TOKEN", "sekret-token");
-    } else {
-        cmd.env_remove("TOKEN");
-    }
+    match token {
+        Some(token) => cmd.env("TOKEN", token),
+        None => cmd.env_remove("TOKEN"),
+    };
     let started = std::time::Instant::now();
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_dir_all(&work); // best-effort cleanup
@@ -478,6 +488,7 @@ fn evidence(
     }
 }
 
+#[cfg(unix)]
 fn main_tests(stub: &Path, sha: &str, field: &str, state: &str) {
     std::fs::write(
         stub.join(format!("{sha}.json")),
@@ -487,6 +498,10 @@ fn main_tests(stub: &Path, sha: &str, field: &str, state: &str) {
     )
     .unwrap();
 }
+
+/// The job token the tests hand the snippet; it must never reach argv.
+#[cfg(unix)]
+const TOKEN: &str = "sekret-token";
 
 #[cfg(unix)]
 #[test]
@@ -503,8 +518,13 @@ fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
     // A tag on the merge commit, GitHub's `state`: reused, the sha alone on stdout.
     let stub = fresh_stub("m-ok");
     main_tests(&stub, &m, "state", "success");
-    let r = evidence(&snippet, &origin, 'm', &stub, 30, true);
-    assert_eq!((r.code, r.stdout.as_str()), (0, m.as_str()), "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'm', &stub, 30, Some(TOKEN));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, m.as_str()),
+        "{}",
+        run.stderr
+    );
     let argv = std::fs::read_to_string(stub.join("argv.log")).unwrap();
     assert!(
         argv.contains(&format!(
@@ -512,86 +532,118 @@ fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
         )),
         "{argv}"
     );
-    assert!(!argv.contains("sekret"), "the token reached argv: {argv}");
+    assert!(!argv.contains(TOKEN), "the token reached argv: {argv}");
 
     // A tag on the pull request's head finds its merge commit (Forgejo's `status`).
     let stub = fresh_stub("p-ok");
     main_tests(&stub, &m, "status", "success");
-    let r = evidence(&snippet, &origin, 'p', &stub, 30, true);
-    assert_eq!((r.code, r.stdout.as_str()), (0, m.as_str()), "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'p', &stub, 30, Some(TOKEN));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, m.as_str()),
+        "{}",
+        run.stderr
+    );
 
     // main failed on that tree: refused at once, although the head has no status.
     let stub = fresh_stub("p-red");
     main_tests(&stub, &m, "status", "failure");
-    let r = evidence(&snippet, &origin, 'p', &stub, 30, true);
-    assert_eq!(r.code, 1, "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'p', &stub, 30, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(
-        r.stdout.is_empty() && r.secs < 10,
+        run.stdout.is_empty() && run.secs < 10,
         "{} {}s",
-        r.stdout,
-        r.secs
+        run.stdout,
+        run.secs
     );
     assert!(
-        r.stderr.contains(&format!("{}=failure", &m[..7])),
+        run.stderr.contains(&format!("{}=failure", &m[..7])),
         "{}",
-        r.stderr
+        run.stderr
     );
     assert!(
-        r.stderr.contains("main's CI failed or never runs"),
+        run.stderr.contains("main's CI failed or never runs"),
         "{}",
-        r.stderr
+        run.stderr
     );
 
     // A `[skip ci]` commit never gets main's run: refused at once.
     let stub = fresh_stub("s");
-    let r = evidence(&snippet, &origin, 's', &stub, 30, true);
-    assert_eq!(r.code, 1, "{}", r.stderr);
-    assert!(r.secs < 10, "{}s", r.secs);
+    let run = evidence(&snippet, &origin, 's', &stub, 30, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.secs < 10, "{}s", run.secs);
     assert!(
-        r.stderr.contains(&format!("{}=skipped", &s[..7])),
+        run.stderr.contains(&format!("{}=skipped", &s[..7])),
         "{}",
-        r.stderr
+        run.stderr
     );
 
     // A tree main never had: refused at once.
     let stub = fresh_stub("x");
-    let r = evidence(&snippet, &origin, 'x', &stub, 30, true);
-    assert_eq!(r.code, 1, "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'x', &stub, 30, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(
-        r.stderr.contains("not on main's first-parent line"),
+        run.stderr.contains("not on main's first-parent line"),
         "{}",
-        r.stderr
+        run.stderr
     );
 
     // No status yet: one waiting line per poll, then refused after the wait
     // (5 s, so the first poll always fits in it, even on a loaded host).
     let stub = fresh_stub("m-none");
-    let r = evidence(&snippet, &origin, 'm', &stub, 5, true);
-    assert_eq!(r.code, 1, "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'm', &stub, 5, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(
-        r.stderr.contains("waiting for main's CI on tree"),
+        run.stderr.contains("waiting for main's CI on tree"),
         "{}",
-        r.stderr
+        run.stderr
     );
     assert!(
-        r.stderr.contains("has not passed this tree within"),
+        run.stderr.contains("has not passed this tree within"),
         "{}",
-        r.stderr
+        run.stderr
     );
-    assert!(r.stdout.is_empty(), "{}", r.stdout);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+
+    // The status API fails once (HTTP 502), then main's run is green: the
+    // wait goes on past the error and reuses it.
+    let stub = fresh_stub("m-retry");
+    std::fs::write(stub.join(format!("{m}.code")), "502").unwrap();
+    main_tests(&stub, &m, "state", "success");
+    std::fs::rename(
+        stub.join(format!("{m}.json")),
+        stub.join(format!("{m}.then.json")),
+    )
+    .unwrap();
+    let run = evidence(&snippet, &origin, 'm', &stub, 30, Some(TOKEN));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, m.as_str()),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains(&format!("{}=http-502", &m[..7])),
+        "{}",
+        run.stderr
+    );
 
     // The token cannot read statuses: refused at once, naming the code.
     let stub = fresh_stub("m-403");
     std::fs::write(stub.join(format!("{m}.code")), "403").unwrap();
-    let r = evidence(&snippet, &origin, 'm', &stub, 30, true);
-    assert_eq!(r.code, 1, "{}", r.stderr);
-    assert!(r.secs < 10 && r.stderr.contains("HTTP 403"), "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'm', &stub, 30, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.secs < 10 && run.stderr.contains("HTTP 403"),
+        "{}",
+        run.stderr
+    );
 
     // No token: a usage error.
     let stub = fresh_stub("no-token");
-    let r = evidence(&snippet, &origin, 'm', &stub, 30, false);
-    assert_eq!(r.code, 2, "{}", r.stderr);
-    assert!(r.stderr.contains("TOKEN is unset"), "{}", r.stderr);
+    let run = evidence(&snippet, &origin, 'm', &stub, 30, None);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("TOKEN is unset"), "{}", run.stderr);
 
     let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
 }

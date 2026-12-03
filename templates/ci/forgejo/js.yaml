@@ -301,7 +301,8 @@ jobs:
   # run, and refuses when main failed, never runs on the tree (`[skip ci]`),
   # or the token cannot read statuses. A version bump committed just before
   # the tag is a new tree: the wait covers main's run on it. A job that
-  # publishes what ships needs `evidence` (and `audit`).
+  # publishes what ships needs `evidence` (and `audit`). It holds a runner
+  # while it waits: the pool needs a second slot for main's run.
   evidence:
     needs: mode
     if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')
@@ -332,7 +333,7 @@ jobs:
             body=$(mktemp)
             code=$(printf 'header = "Authorization: token %s"\n' "$TOKEN" \
               | curl -K - -sS --max-time 20 -o "$body" -w '%{http_code}' \
-                "$GG_API/repos/$GITHUB_REPOSITORY/commits/$1/status?per_page=100" 2> /dev/null) || code=000
+                "$GG_API/repos/$GITHUB_REPOSITORY/commits/$1/status?per_page=100") || code=000
             if [ "$code" != 200 ]; then
               echo "http-$code"
             else
@@ -358,7 +359,7 @@ jobs:
               fi
             done
             tree=$(git rev-parse 'HEAD^{tree}')
-            if ! git fetch -q --no-tags --depth=50 origin refs/heads/main 2> /dev/null; then
+            if ! git fetch -q --no-tags --depth=50 origin refs/heads/main; then
               echo "evidence: cannot fetch main from origin" >&2
               return 1
             fi
@@ -381,7 +382,7 @@ jobs:
                     echo "$sha"
                     return 0
                     ;;
-                  http-401 | http-403 | http-404)
+                  http-401 | http-403 | http-404) # the token's scope: the same for every candidate
                     echo "evidence: HTTP ${st#http-} on GET /repos/$GITHUB_REPOSITORY/commits/$sha/status: check the job token's scope" >&2
                     return 1
                     ;;
@@ -399,6 +400,7 @@ jobs:
                 else
                   echo "main's CI has not passed this tree within main's last 50 commits: re-run this release once it has, or tag a later merge commit" >&2
                 fi
+                case $seen in *=http-*) echo "the status API did not answer every poll (the http- codes above): re-run this release" >&2 ;; esac
                 return 1
               fi
               echo "waiting for main's CI on tree ${tree:0:7}:$seen ($((now - start))s of $1s)" >&2
