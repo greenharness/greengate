@@ -63,16 +63,23 @@ jobs:
             echo maintenance
           }
           # <<< greengate project mode
+          # >>> greengate pull-request mode (keep every copy identical)
           mode=$(gg_mode HEAD)
           why="greengate.conf of this commit"
           if [ "$EVENT" = pull_request ]; then
-            base=maintenance
-            if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF" 2>/dev/null; then
+            # A base that cannot be fetched is judged in maintenance too, and
+            # says so: it is not a base that does not declare rnd. git's own
+            # error stays on the log.
+            if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF"; then
               base=$(gg_mode FETCH_HEAD)
+              base_why="base does not declare rnd yet"
+            else
+              base=maintenance
+              base_why="base branch $BASE_REF could not be fetched"
             fi
             if [ "$mode" = rnd ] && [ "$base" != rnd ]; then
               mode=maintenance
-              why="base does not declare rnd yet"
+              why=$base_why
             fi
           fi
           full=true
@@ -85,6 +92,7 @@ jobs:
             echo "deferred to main: eslint, typecheck, test:unit, test, npm audit (every platform)" \
               | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
+          # <<< greengate pull-request mode
       - id: pushgate
         if: steps.mode.outputs.full == 'false'
         uses: https://github.com/greenharness/greensummit@v2
