@@ -53,10 +53,11 @@ success.
 
 This repository runs in project mode `maintenance` (decisions ADR-0094):
 each gate runs at the stage this repository declares it, which
-`greengate list --json` reports. A gate declared at both commit and push
-runs once: the push skips it for each pushed commit that passed it at
-commit, or whose commit deferred it to CI on a busy host, and runs it for
-any other. CI runs the full suite on every pull request.
+`greengate list --json` reports. A gate declared at both commit and push,
+blocking at commit, is not repeated at push when every pushed commit, or
+the pushed tip, passed it at commit; it runs when any did not, and a
+commit-time run a busy host deferred to CI is deferred to CI again. CI
+runs the full suite on every pull request.
 
 Tests run through `greengate test-selected`, which picks the tests a
 change covers. When it cannot map a change, the commit or push is refused
