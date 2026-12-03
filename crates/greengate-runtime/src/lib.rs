@@ -712,8 +712,9 @@ pub fn print_json(
     bypasses: &bypass::Ledger,
     downgrades: &downgrade::Ledger,
     conventions_apply: bool,
-    declared_mode: Option<project_mode::ProjectMode>,
 ) {
+    let declared_mode =
+        manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root()));
     let checks: Vec<String> = listings
         .iter()
         .map(|l| {
@@ -912,8 +913,6 @@ pub fn list_checks(opts: ListOptions) -> i32 {
     let bypasses = bypass::read();
     let downgrades = downgrade::read();
     let conventions_apply = dispatch::conventions_apply(&settings, &manifest);
-    let declared_mode =
-        manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root()));
     if opts.json {
         print_json(
             &settings,
@@ -923,13 +922,12 @@ pub fn list_checks(opts: ListOptions) -> i32 {
             &bypasses,
             &downgrades,
             conventions_apply,
-            declared_mode,
         );
     } else {
         print_text(&listings, opts.all);
         print_mode(
             project_mode::ProjectMode::of(settings.policy()),
-            declared_mode,
+            manifest::declared_mode_in(std::path::Path::new(&hooks::common::repo_root())),
             manifest.file_name(),
         );
         // Not filtered by `--stage`: commit style belongs to no stage, and

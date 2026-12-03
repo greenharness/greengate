@@ -198,6 +198,12 @@ holds a line for that sha), and still merges, printing one line `filed red main 
   than ADR-0094's "the checked-out commit", never weaker.
 - 2026-12-02 — Rollback: remove `set mode` in a plan; greengate older than
   6.4.0 refuses a repository that keeps the line.
+- 2026-12-03 — CI's clippy (`--all-targets -D warnings`) refused
+  `print_json`'s eighth argument, which the local clippy gate let through: the declared
+  mode is read inside `print_json`, which already reads the repository for
+  the install state. The full suite failed on four timing tests under a
+  load of 20–50 (`busy_defers`, `cluster_gates::interrupted`, `tree_gates`,
+  `flows::declared`), none touched by this branch; each passed alone.
 
 ## Verification
 
