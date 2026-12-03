@@ -285,4 +285,17 @@ mod tests {
         let got = union_skips(vec!["clippy".into()], &p);
         assert_eq!(got, vec!["clippy".to_string(), "yamllint".to_string()]);
     }
+
+    #[test]
+    fn a_selector_naming_no_stack_replaces_nothing_and_says_so() {
+        let lines = crate::manifest::parse_lines(
+            "pre-commit test-selected .go block heavy greengate test-selected go -- go test\n",
+        );
+        let (policy, notes) = Policy::from_lines(&lines);
+        assert!(policy.selections.is_empty());
+        assert!(
+            notes.iter().any(|n| n.contains("names no stack")),
+            "{notes:?}"
+        );
+    }
 }

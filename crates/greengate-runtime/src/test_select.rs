@@ -129,7 +129,9 @@ pub fn parse_args(args: &[OsString]) -> Result<Args, String> {
         let a = a.to_str().ok_or("arguments must be UTF-8")?;
         match a {
             "--full" => full_flag = true,
-            word if stack.is_none() && Stack::parse(word).is_some() => stack = Stack::parse(word),
+            word if stack.is_none() && Stack::parse(word).is_some() => {
+                stack = Stack::parse(word);
+            }
             other if other.starts_with('-') => return Err(format!("unknown flag {other:?}")),
             other => {
                 return Err(format!(
@@ -429,18 +431,18 @@ fn context() -> Context {
 }
 
 /// `+a -d` per path at commit, from the committed index against `HEAD`.
-fn numstat(ctx: &Context, files: &[String]) -> Vec<(String, String)> {
-    let stats: Vec<(String, String)> = if ctx.stage == Stage::Commit {
+fn numstat(context: &Context, files: &[String]) -> Vec<(String, String)> {
+    let stats: Vec<(String, String)> = if context.stage == Stage::Commit {
         git_out(
             &["diff", "--cached", "--numstat", "HEAD"],
-            ctx.index.as_ref(),
+            context.index.as_ref(),
         )
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
-            let mut f = l.splitn(3, '\t');
-            let (a, d, p) = (f.next()?, f.next()?, f.next()?);
-            Some((p.to_string(), format!("+{a} -{d}")))
+            let mut fields = l.splitn(3, '\t');
+            let (added, deleted, path) = (fields.next()?, fields.next()?, fields.next()?);
+            Some((path.to_string(), format!("+{added} -{deleted}")))
         })
         .collect()
     } else {
@@ -448,13 +450,13 @@ fn numstat(ctx: &Context, files: &[String]) -> Vec<(String, String)> {
     };
     files
         .iter()
-        .map(|f| {
-            let s = stats
+        .map(|file| {
+            let stat = stats
                 .iter()
-                .find(|(p, _)| p == f)
+                .find(|(listed, _)| listed == file)
                 .map(|(_, s)| s.clone())
                 .unwrap_or_default();
-            (f.clone(), s)
+            (file.clone(), stat)
         })
         .collect()
 }
@@ -577,13 +579,13 @@ pub fn command(raw: &[OsString]) -> i32 {
         }
         Ok(None) => {}
     }
-    let ctx = context();
-    let Some(tree) = ctx.tree.clone() else {
+    let context = context();
+    let Some(tree) = context.tree.clone() else {
         say("greengate test-selected: git could not name the gated tree");
         return EXIT_TOOL;
     };
-    let (files, no_list) = match &ctx.files {
-        Ok(f) => (f.clone(), None),
+    let (files, no_list) = match &context.files {
+        Ok(listed) => (listed.clone(), None),
         Err(why) => (Vec::new(), Some(*why)),
     };
     let mut selection = match args.stack {
@@ -623,7 +625,7 @@ pub fn command(raw: &[OsString]) -> i32 {
     // A path with a newline cannot travel whole in GREENGATE_FILES: at commit
     // it is read from the index and is cannot-map; at pre-push it shows as
     // pieces no selector knows, which are cannot-map as well.
-    let Some(newline_paths) = &ctx.newline_paths else {
+    let Some(newline_paths) = &context.newline_paths else {
         say("greengate test-selected: git could not list the staged paths");
         return EXIT_TOOL;
     };
@@ -633,7 +635,7 @@ pub fn command(raw: &[OsString]) -> i32 {
             why: "its name contains a newline".into(),
         });
     }
-    let answer_path = ctx.worktree.join(ANSWER);
+    let answer_path = context.worktree.join(ANSWER);
     let answer = answer::read(&answer_path, &tree);
     let needs_answer = !selection.unmapped.is_empty() || no_list.is_some();
     let ids = match (&answer, needs_answer) {
@@ -655,17 +657,17 @@ pub fn command(raw: &[OsString]) -> i32 {
                 }
                 answer::Answer::Missing | answer::Answer::Given { .. } => None,
             };
-            let changed = numstat(&ctx, &files);
+            let changed = numstat(&context, &files);
             let req = Request {
                 tree: &tree,
-                stage: &ctx.stage,
+                stage: &context.stage,
                 changed: &changed,
                 selection: &selection,
                 cause,
                 no_list,
                 stack: args.stack,
             };
-            publish_request(&ctx.worktree, &req);
+            publish_request(&context.worktree, &req);
             summary(
                 "ask",
                 selection.picks.len(),
@@ -679,7 +681,7 @@ pub fn command(raw: &[OsString]) -> i32 {
     let answered = ids.len();
     let code = match args.stack {
         Stack::Rust => run_rust(&args, &selection, &ids),
-        Stack::Vitest => run_vitest_selection(&selection, &ids, &tree, &ctx, &args),
+        Stack::Vitest => run_vitest_selection(&selection, &ids, &tree, &context, &args),
     };
     // vitest's silent empty selection asks back after the run: the summary
     // says so, every changed file it found no test for counted unmapped.
@@ -840,7 +842,7 @@ fn run_vitest_selection(
     selection: &Selection,
     ids: &[String],
     tree: &str,
-    ctx: &Context,
+    context: &Context,
     args: &Args,
 ) -> i32 {
     // An answered id is a path inside the tree under test (the cwd): an
@@ -883,7 +885,7 @@ fn run_vitest_selection(
         if vitest::ran_nothing(selection.picks.len(), ran.unwrap_or(0)) && ids.is_empty() {
             // The silent empty selection (t02): ask, unless already answered.
             let answered = matches!(
-                answer::read(&ctx.worktree.join(ANSWER), tree),
+                answer::read(&context.worktree.join(ANSWER), tree),
                 answer::Answer::Given { .. }
             );
             if !answered {
@@ -904,14 +906,14 @@ fn run_vitest_selection(
                     .collect();
                 let req = Request {
                     tree,
-                    stage: &ctx.stage,
+                    stage: &context.stage,
                     changed: &changed,
                     selection: &sel,
                     cause: None,
                     no_list: None,
                     stack: args.stack,
                 };
-                publish_request(&ctx.worktree, &req);
+                publish_request(&context.worktree, &req);
                 return EXIT_ANSWER;
             }
         }

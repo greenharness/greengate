@@ -324,6 +324,15 @@ today.
   one shared drop-result type for the three readers (the drop is computed once
   in `replaced_by_selection`; t09's own mode drops are read the same three
   ways).
+- 2026-12-03 — Delta re-review of 7056cb6b: the blocking weak names (`ctx`,
+  `f`, `(a, d, p)`, the shadowed `s`) renamed; `parse_args` parses the stack
+  word once; a test for the "names no stack" note. Named deliberate, not
+  changed: the vitest silent-empty ask-back and its "answered file does not
+  exist" twin both print `unmapped=<picks>` (both name the same files, low);
+  `agents_md::selector_beside` repeats the policy's declaration scan (both
+  call `Stack::of_command`, so they agree on the stack; a shared accessor is a
+  later cleanup); the exit-4 branch for a failed staged listing has no test
+  (three lines, reached only when git itself fails).
 - 2026-12-03 — Implementation re-review (approve-with-changes) and the four
   profiles' deltas, accepted: a signalled runner's 128+signal reached no
   caller (now a typed `Ran`, tested with `kill -TERM`); `Stack` moved into
