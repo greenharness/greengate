@@ -16,6 +16,12 @@ use std::process::Stdio;
 /// The fixture: crate `a` (lib, plus integration test binary `it`) and crate
 /// `solo` (lib, no integration test reaches it).
 fn repo() -> (Repo, PathBuf) {
+    repo_with("", "")
+}
+
+/// `repo()` with `head` lines before the declarations and `class` (`heavy `
+/// or empty) before each command.
+fn repo_with(head: &str, class: &str) -> (Repo, PathBuf) {
     let r = Repo::new();
     r.stage(
         "Cargo.toml",
@@ -30,8 +36,8 @@ fn repo() -> (Repo, PathBuf) {
     r.stage("crates/solo/src/lib.rs", "pub mod y;\n");
     r.stage("crates/solo/src/y.rs", "pub fn g() {}\n");
     let conf = format!(
-        "pre-commit  test-selected  *.rs,Cargo.toml,Cargo.lock  block  {bin} test-selected rust -- {full}\n\
-         pre-push    test-selected  *.rs,Cargo.toml,Cargo.lock  block  {bin} test-selected rust -- {full}\n",
+        "{head}pre-commit  test-selected  *.rs,Cargo.toml,Cargo.lock  block  {class}{bin} test-selected rust -- {full}\n\
+         pre-push    test-selected  *.rs,Cargo.toml,Cargo.lock  block  {class}{bin} test-selected rust -- {full}\n",
         bin = env!("CARGO_BIN_EXE_greengate"),
         full = r.path("full.sh").display(),
     );
@@ -280,7 +286,8 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
     let (code, out) = push();
     assert_eq!(code, 3, "{out}");
     assert!(out.contains(&format!("tree {tip_tree}")), "{out}");
-    assert!(out.contains("GREENGATE_SELECTION=full git push"), "{out}");
+    assert!(out.contains(PUSH_ESCAPE), "{out}");
+    assert!(!out.contains("GREENGATE_SELECTION=full git push"), "{out}");
     // Written where the person works, never in the pushed-tree checkout.
     assert!(r.path(".greengate/test-selection-request.md").is_file());
     assert!(!checkout.join(".greengate").exists());
@@ -456,4 +463,196 @@ fn a_maintenance_pass_stamps_the_selector_and_never_the_full_suite() {
         !stamps.contains("\"pre-commit-cargo-test\":\"stamped\""),
         "the replaced suite must not be stamped: {stamps}"
     );
+}
+
+// ---- t16: the push twin through `greengate land`, and the full escape ----
+
+/// The command of a push-stage request's escape line, which wraps after it.
+const PUSH_ESCAPE: &str = "Or run the whole suite: `GREENGATE_SELECTION=full greengate land`";
+
+/// A bare `origin` inside `.git` holding `main`, the hooks installed, and
+/// the repository switched to `feat/x`.
+fn with_origin(r: &Repo) -> PathBuf {
+    let bare = r.path(".git/bare");
+    std::fs::create_dir_all(&bare).expect("mkdir bare");
+    crate::land::plain_git(
+        &bare,
+        &["init", "--bare", "-q", "--initial-branch=main", "."],
+    );
+    r.git(&["remote", "add", "origin", bare.to_str().expect("utf8")]);
+    crate::land::plain_git(&r.dir, &["push", "-q", "origin", "main"]);
+    r.git(&["config", "branch.autoSetupMerge", "false"]);
+    crate::tree_gates::trust_and_install(r);
+    r.git(&["switch", "-q", "-c", "feat/x"]);
+    bare
+}
+
+/// The host knobs of a run on a host with one slot in `slots`, as
+/// `busy_defers` sets them.
+fn on_host(cmd: &mut std::process::Command, slots: &Path) {
+    cmd.env_remove("GREENHARNESS_HOST_SLOT")
+        .env_remove("GREENGATE_ON_BUSY")
+        .env("GREENGATE_IDLE_LOAD_SCALE", "1")
+        .env("GREENHARNESS_SLOT_DIR", slots)
+        .env("GREENGATE_HOST_SLOTS", "1");
+}
+
+/// `greengate land` in `r`, with the fake `cargo` first on `PATH`, on a host
+/// of one slot in `slots` when given.
+fn land(r: &Repo, bin: &Path, slots: Option<&Path>, env: &[(&str, &str)]) -> (i32, String) {
+    let mut cmd = common::amont_cmd();
+    cmd.env_remove("GREENGATE_SELECTION");
+    cmd.arg("land")
+        .current_dir(&r.dir)
+        .env("PATH", path_with(bin))
+        .stdin(Stdio::null());
+    if let Some(slots) = slots {
+        on_host(&mut cmd, slots);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("land");
+    (
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+fn remote_tip(bare: &Path) -> String {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["rev-parse", "--verify", "-q", "refs/heads/feat/x"])
+        .current_dir(bare)
+        .stdin(Stdio::null());
+    Repo::strip_git_env_impl(&mut cmd);
+    String::from_utf8_lossy(&cmd.output().expect("git").stdout)
+        .trim()
+        .to_string()
+}
+
+fn rev(r: &Repo, what: &str) -> String {
+    String::from_utf8_lossy(&r.git(&["rev-parse", what]).stdout)
+        .trim()
+        .to_string()
+}
+
+/// The stamp tokens on `tree`'s gate note.
+fn tree_stamps(r: &Repo, tree: &str) -> String {
+    let note = r.git(&["notes", "--ref", "greengate-gate", "show", tree]);
+    String::from_utf8_lossy(&note.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// t16: `GREENGATE_SELECTION=full greengate land` on a tip no hook saw (a
+/// rebase or an amend reaches the push the same way) runs the declared full
+/// suite instead of asking back, lands the branch, and stamps the pass under
+/// `test-selected`: the escape is a pass of the same gate, never a full-suite
+/// id CI could skip on.
+#[test]
+fn the_full_escape_lands_and_stamps_test_selected() {
+    let (r, bin) = repo();
+    let bare = with_origin(&r);
+    r.stage("crates/a/src/x.rs", "pub fn f() { let _ = 17; }\n");
+    r.commit("feat: unstamped");
+    let tip = rev(&r, "HEAD");
+    let tree = rev(&r, "HEAD^{tree}");
+
+    let (code, out) = land(&r, &bin, None, &[("GREENGATE_SELECTION", "full")]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(remote_tip(&bare), tip, "{out}");
+    assert_eq!(calls(&r), "full\n", "the full suite, once: {out}");
+    assert!(!r.path(".greengate/test-selection-request.md").exists());
+    let stamps = tree_stamps(&r, &tree);
+    assert!(stamps.contains("pre-push-test-selected"), "{stamps}\n{out}");
+    assert!(!stamps.contains("cargo-test"), "{stamps}");
+}
+
+/// t16: the push twin asks back through `greengate land`. A busy host
+/// defers the commit gate (`onBusy defer`): the pre-commit hook runs here by
+/// hand on a held slot, says so and stamps nothing, and the commit only
+/// records the tree, as `git commit` would after that hook.
+///
+/// Land's pre-stage waits for a slot rather than defer (ADR-0013): the slot
+/// stays held into the first land, past `slotWait`, and is released once land
+/// queues. The twin then runs, and the unmapped tip is refused before
+/// `git push`: exit 1, the request bound to the tip's tree and written in the
+/// person's worktree, nothing run, nothing on the remote. A stale answer is
+/// refused the same way. The answer for the tip's tree lands the branch, runs
+/// the union, and stamps `pre-push-test-selected`, never the full suite.
+#[test]
+fn a_deferred_commit_asks_back_at_land_and_lands_on_the_answer() {
+    use crate::busy_defers::{release_after, slot_dir, Holder};
+    let (r, bin) = repo_with("set onBusy defer\nset slotWait 1\n", "heavy ");
+    let bare = with_origin(&r);
+    let slots = slot_dir("t16");
+    r.stage("crates/a/src/x.rs", "pub fn f() { let _ = 18; }\n");
+    let holder = Holder::hold(&slots.join("slot-0"));
+    let mut cmd = common::amont_cmd();
+    cmd.arg("--hooks-dir")
+        .arg(r.path(".git/hooks"))
+        .arg("pre-commit")
+        .current_dir(&r.dir)
+        .env("PATH", path_with(&bin))
+        .stdin(Stdio::null());
+    on_host(&mut cmd, &slots);
+    let out = cmd.output().expect("pre-commit");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "a deferral never blocks: {said}");
+    assert!(said.contains("deferred to CI"), "{said}");
+    r.commit("feat: deferred at commit");
+    assert_eq!(calls(&r), "", "deferred, not run: {said}");
+    let tip = rev(&r, "HEAD");
+    let tree = rev(&r, "HEAD^{tree}");
+
+    let releaser = release_after(holder, &slots, 1);
+    let (code, out) = land(&r, &bin, Some(&slots), &[]);
+    releaser.join().expect("releaser");
+    assert_eq!(code, 1, "the unmapped push is refused: {out}");
+    assert!(
+        !out.contains("deferring it here too"),
+        "never deferred: {out}"
+    );
+    assert!(out.contains("for a host slot"), "land waited: {out}");
+    assert!(out.contains("# Test selection needed"), "{out}");
+    assert!(out.contains(&format!("tree {tree}")), "{out}");
+    assert!(out.contains(PUSH_ESCAPE), "{out}");
+    assert!(!out.contains("GREENGATE_SELECTION=full git push"), "{out}");
+    assert!(out.contains("nothing was pushed"), "{out}");
+    assert!(r.path(".greengate/test-selection-request.md").is_file());
+    assert_eq!(remote_tip(&bare), "", "nothing was pushed: {out}");
+    assert_eq!(calls(&r), "", "nothing ran before the answer: {out}");
+
+    // An answer bound to another tree is named stale and refused again.
+    let stale = "f".repeat(tree.len());
+    answer(&r, &stale, &["a::it"]);
+    let (code, out) = land(&r, &bin, Some(&slots), &[]);
+    assert_eq!(code, 1, "a stale answer is refused: {out}");
+    assert!(out.contains("is for tree"), "{out}");
+    assert!(out.contains(&stale), "{out}");
+    assert_eq!(remote_tip(&bare), "", "nothing was pushed: {out}");
+    assert_eq!(calls(&r), "", "nothing ran on a stale answer: {out}");
+
+    answer(&r, &tree, &["a::it"]);
+    let (code, out) = land(&r, &bin, Some(&slots), &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(remote_tip(&bare), tip, "{out}");
+    let log = calls(&r);
+    assert!(log.contains("test(/^x::/)"), "the tool's pick: {log}");
+    assert!(log.contains("binary_id(=a::it)"), "the answer's: {log}");
+    assert!(!log.contains("full"), "{log}");
+    let stamps = tree_stamps(&r, &tree);
+    assert!(stamps.contains("pre-push-test-selected"), "{stamps}\n{out}");
+    assert!(!stamps.contains("cargo-test"), "{stamps}");
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }

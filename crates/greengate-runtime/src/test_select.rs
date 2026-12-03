@@ -104,7 +104,7 @@ impl Stage {
     fn escape(&self) -> &'static str {
         match self {
             Stage::Commit => "GREENGATE_SELECTION=full git commit ...",
-            Stage::Push(_) => "GREENGATE_SELECTION=full git push ...",
+            Stage::Push(_) => "`GREENGATE_SELECTION=full greengate land` (or `rehearse`)",
             Stage::Manual => "greengate test-selected <stack> --full -- <cmd>",
         }
     }
