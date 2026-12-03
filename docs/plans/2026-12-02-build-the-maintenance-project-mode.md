@@ -324,6 +324,16 @@ today.
   one shared drop-result type for the three readers (the drop is computed once
   in `replaced_by_selection`; t09's own mode drops are read the same three
   ways).
+- 2026-12-03 — CI on #596 failed in three places and was fixed before merge:
+  `Ran::Signalled` is `#[cfg(unix)]` (the cross-target lint saw it dead);
+  the unreadable-answer test reads a non-UTF-8 file (Windows does not report
+  a directory as unreadable); the metadata fixture builds every path with
+  `join` and escapes it for JSON. Named deliberate: the fixture's directories
+  are made through the raw temp path while the root is canonical, because
+  `workspace_from_metadata` canonicalizes every path it reads (`rel`), so
+  the mix is what a real checkout under a symlinked temp dir looks like. A
+  macOS `git::probe_tests` failure and a Windows `staged_only` flake in the
+  same run touch no file of this branch; main was green on the same base.
 - 2026-12-03 — Delta re-review of 7056cb6b: the blocking weak names (`ctx`,
   `f`, `(a, d, p)`, the shadowed `s`) renamed; `parse_args` and
   `Stack::of_command` read the stack word the same way (its double
