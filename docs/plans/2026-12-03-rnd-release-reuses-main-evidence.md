@@ -140,7 +140,7 @@ unchanged.
 
 ## Phases
 
-- [ ] Phase 1 — greengate templates and tests: `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md`, `changes/rnd-release-reuse.md`
+- [x] Phase 1 — greengate templates and tests: `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md`, `changes/rnd-release-reuse.md`
 - [ ] Phase 2 — greengate release, minor bump (tag-release skill): `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`
 - [ ] Phase 3 — ticket-vision: `.forgejo/workflows/release.yaml`, `.forgejo/workflows/ci.yaml`, `docs/plans/2026-12-03-rnd-release-reuses-main-evidence.md` (pointer); merged after the greengate release
 - [ ] Phase 4 — one real ticket-vision patch release (image push, Chart bump on main, the helm-chart dispatch Flux rolls out; the programme's approval covers it) from the merge commit of Phase 3, once its main run posted `greensummit/main-tests` `success` (the release job bumps `chart/ticket-vision/Chart.yaml`); its `evidence` log line and the absence of any test job are recorded in the pointer `docs/plans/2026-12-03-rnd-release-reuses-main-evidence.md` and the ticket's Resolution
@@ -158,6 +158,14 @@ unchanged.
 - 2026-12-03 — Tree match over main's last 50 commits, because the
   evidence is for the content shipped (ADR-0041), and a merge commit and
   its pull request's head share one tree.
+- 2026-12-03 — The branch also carries `chore(adr): refresh the fleet
+  pack` (`.adr/packs/decisions.pack`, `adr/HEADS.md`), worktree-task's
+  Start step, in its own commit: the pack was behind decisions 2598855.
+- 2026-12-03 — Kept deliberate after code review: the deadline is checked
+  after each pass over the candidates (one or two, each curl bounded by
+  20 s, the 35-min job timeout as backstop); the temp body file is not
+  trapped on SIGTERM (ephemeral runners); the API-outage hint line has no
+  test of its own (advisory).
 
 ## Verification
 
@@ -171,22 +179,49 @@ unchanged.
   `[skip ci]` commit and on a tree absent from main; exit 1 after the wait on no status; exit
   1 at once on HTTP 403; Forgejo `status` and GitHub `state` both read;
   the URL is `<api>/repos/<repo>/commits/<sha>/status`; diagnostics on
-  stderr only; the token never in the recorded argv → <result>
+  stderr only; the token never in the recorded argv →
+  `an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses` passes
+  its nine cases: tag on M with `state` success → exit 0, stdout M, URL
+  `https://api.test/api/v1/repos/o/r/commits/<M>/status?per_page=100`
+  recorded, `sekret-token` absent from argv; tag on P with Forgejo
+  `status` success on M → exit 0, stdout M; failure on M, tag on P →
+  exit 1 in under 10 s with `<M7>=failure` and the failure hint; tag on
+  the `[skip ci]` S → exit 1 at once, `<S7>=skipped`; tag on X (off main)
+  → exit 1, "not on main's first-parent line"; no status, wait 5 s →
+  exit 1 with a `waiting for main's CI` line and the timeout hint, stdout
+  empty; 502 then success → exit 0 with `<M7>=http-502` logged; 403 →
+  exit 1 in under 10 s, "HTTP 403"; no TOKEN → exit 2, "TOKEN is unset".
+  Mutation: dropping `--first-parent` failed the test (the PR head kept
+  the wait open 30 s). Piloted against the real Forgejo API from a
+  checkout of ticket-vision main 44629f3 (a wrapper adding the mTLS
+  client certificate) → exit 0, stdout 44629f3f149e…
 - Phase 1: `ci_templates.rs` asserts, in both templates, the `js` skip
   clause, the `evidence` job's `needs`, `if`, `statuses: read`,
   `timeout-minutes: 35` and `gg_release_evidence 1800 30`, and that
   `audit` keeps `if: needs.mode.outputs.full == 'true'` → pass; reverting
-  the `js` clause fails it → <result>
+  the `js` clause fails it → `an_rnd_tag_runs_evidence_and_audit_not_the_tests`
+  passes on both templates; it asserts the clause's exact text, so a
+  reverted clause fails it
 - Phase 1: `greengate release evidence` joins the name array of
-  `every_copy_of_the_snippets_is_identical` → pass → <result>
+  `every_copy_of_the_snippets_is_identical` → pass → passes with the
+  three names
 - Phase 1: `actionlint` (when installed) on both templates → exit 0, no
-  findings → <result>
+  findings → actionlint 1.7 installed: `github/js.yaml` exit 0, no
+  findings; `forgejo/js.yaml` exit 1 with only the findings main's copy
+  already has (`runs-on: docker` label, `https://` action URLs), none in
+  the new lines
 - Phase 3: the ticket-vision copy of the snippet, extracted between the
   markers, equals greengate's (`diff` empty) → <result>
 - Phase 4: the release run's `evidence` log shows the reuse line with the
   merge commit's sha, the run has no test job; the tag-to-evidence wait
   and the run's duration are recorded beside v0.9.0's release run → under
   2 min of evidence when main was green, shorter than v0.9.0's → <result>
+
+## Implementation review
+
+- greengate: approve-with-changes, then approve-with-changes on two deltas; fixed: unix-only test helpers gated, `Option` token, names, `d` closure, plan records; opus.
+- greengate profiles (sonnet): backend, lang:rust, platform, unix approve-with-changes → approve on the delta; fixed: retry test, curl/fetch stderr kept, outage hint, runner-slot note; three lows deliberate (Decision log).
+- ticket-vision: implementation-review, backend, platform approve-with-changes → approve on two deltas; the snippet copy stays byte-identical to greengate's.
 
 ## Outcome
 
