@@ -220,18 +220,21 @@ fn rnd_says_its_drop_once_per_stage() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(mode_lines(&text), 1, "{text}");
-    let line = text
+    let skip_line = text
         .lines()
-        .find(|l| l.contains("skipped by mode rnd"))
+        .find(|text_line| text_line.contains("skipped by mode rnd"))
         .unwrap();
-    assert!(line.contains("4 checks skipped by mode rnd: "), "{line}");
-    for id in [
+    assert!(
+        skip_line.contains("4 checks skipped by mode rnd: "),
+        "{skip_line}"
+    );
+    for check_id in [
         "pre-push-run-tests-js",
         "pre-push-cargo-test",
         "pre-push-go-test",
         "pre-push-pytest",
     ] {
-        assert!(line.contains(id), "{line}");
+        assert!(skip_line.contains(check_id), "{skip_line}");
     }
 
     // `land` with the real pre-push hook: the land's own stage, then the

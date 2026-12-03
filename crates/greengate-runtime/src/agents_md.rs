@@ -668,8 +668,8 @@ mod tests {
         // at both commit and push.
         // Read with its line breaks folded, so a re-wrap does not fail it;
         // the gate list is the mode's own, so a new test gate must be named.
-        let folded = |m| {
-            mode_paragraph(Some(m))
+        let folded = |mode| {
+            mode_paragraph(Some(mode))
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
