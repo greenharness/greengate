@@ -57,7 +57,7 @@ pub struct Selection {
     /// The full check id, `pre-commit-test-selected` or `pre-push-…`.
     pub id: String,
     /// The stack the selector serves.
-    pub stack: crate::test_select::Stack,
+    pub stack: Stack,
     /// `block` (true) or `warn`: a warning selector replaces nothing.
     pub blocks: bool,
 }
@@ -138,27 +138,27 @@ impl Policy {
         // read from the whole file here: the stack is the word after
         // `test-selected` in its command (`greengate test-selected rust -- …`).
         for line in lines {
-            let Line::Usable(d) = line else {
+            let Line::Usable(declaration) = line else {
                 continue;
             };
-            if d.name != SELECTOR {
+            if declaration.name != SELECTOR {
                 continue;
             }
             // The same reader the subcommand parses its stack with. A
             // declaration naming none replaces nothing, and says so: the
             // full gate stays, and nobody is left guessing why.
-            let Some(stack) = crate::test_select::Stack::of_command(&d.args) else {
+            let Some(stack) = Stack::of_command(&declaration.args) else {
                 notes.push(format!(
                     "{manifest}:{}: {} names no stack the selector serves (rust, vitest); the full test gate stays",
-                    d.lineno,
-                    d.id()
+                    declaration.lineno,
+                    declaration.id()
                 ));
                 continue;
             };
             policy.selections.push(Selection {
-                id: d.id(),
+                id: declaration.id(),
                 stack,
-                blocks: d.severity == Severity::Block,
+                blocks: declaration.severity == Severity::Block,
             });
         }
         (policy, notes)
@@ -176,6 +176,36 @@ pub fn union_skips(config_skips: Vec<String>, policy: &Policy) -> Vec<String> {
         }
     }
     all
+}
+
+/// The stack a `test-selected` declaration serves (ADR-0094). Owned here,
+/// beside the declarations it is read from; the gate imports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stack {
+    Rust,
+    Vitest,
+}
+
+impl Stack {
+    /// The word a declaration and a command line name the stack by.
+    pub fn parse(word: &str) -> Option<Stack> {
+        match word {
+            "rust" => Some(Stack::Rust),
+            "vitest" => Some(Stack::Vitest),
+            _ => None,
+        }
+    }
+
+    /// The stack a declared command line serves: the first stack word
+    /// between `test-selected` and `--`, read as the subcommand reads its own
+    /// arguments (`greengate test-selected [--full] <stack> -- ...`).
+    pub fn of_command(args: &[String]) -> Option<Stack> {
+        let at = args.iter().position(|arg| arg == "test-selected")?;
+        args[at + 1..]
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .find_map(|arg| Stack::parse(arg))
+    }
 }
 
 #[cfg(test)]

@@ -546,6 +546,6 @@ mod tests {
         assert_eq!(ws.members[0].test_targets, ["it"]);
         assert_eq!(ws.members[0].deps, ["b"]);
         assert!(ws.members[1].proc_macro);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // test scratch: a leftover is harmless
     }
 }

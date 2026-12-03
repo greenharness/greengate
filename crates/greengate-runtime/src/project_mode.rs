@@ -32,10 +32,10 @@ pub use crate::policy::SELECTOR;
 /// The full test gate a stack's selector replaces in `maintenance`: `rust`
 /// narrows `cargo-test`, `vitest` narrows `run-tests-js`. Python and Go have
 /// no selector (t02), so they have no entry and keep the full suite.
-fn gate_of(stack: crate::test_select::Stack) -> &'static str {
+fn gate_of(stack: crate::policy::Stack) -> &'static str {
     match stack {
-        crate::test_select::Stack::Rust => "cargo-test",
-        crate::test_select::Stack::Vitest => "run-tests-js",
+        crate::policy::Stack::Rust => "cargo-test",
+        crate::policy::Stack::Vitest => "run-tests-js",
     }
 }
 
@@ -217,48 +217,48 @@ mod tests {
         let lines = crate::manifest::parse_lines(&format!(
             "pre-commit test-selected .rs block heavy greengate test-selected rust -- cargo test\n{extra}"
         ));
-        let (p, _) = Policy::from_lines(&lines);
-        p
+        let (policy, _) = Policy::from_lines(&lines);
+        policy
     }
 
     #[test]
     fn a_blocking_rust_selector_replaces_cargo_test_in_maintenance() {
-        let p = selector_policy("");
-        assert_eq!(replaced_by_selection(&p, &[]), vec!["cargo-test"]);
+        let policy = selector_policy("");
+        assert_eq!(replaced_by_selection(&policy, &[]), vec!["cargo-test"]);
     }
 
     #[test]
     fn a_warning_selector_replaces_nothing() {
-        let p = selector_policy("");
+        let policy = selector_policy("");
         let warn = Policy {
             selections: vec![Selection {
                 blocks: false,
-                ..p.selections[0].clone()
+                ..policy.selections[0].clone()
             }],
-            ..p.clone()
+            ..policy.clone()
         };
         assert!(replaced_by_selection(&warn, &[]).is_empty());
     }
 
     #[test]
     fn a_skipped_selector_replaces_nothing_and_a_skipped_gate_is_left_alone() {
-        let p = selector_policy("");
-        let id = p.selections[0].id.clone();
-        assert!(replaced_by_selection(&p, std::slice::from_ref(&id)).is_empty());
-        assert!(replaced_by_selection(&p, &["test-selected".to_string()]).is_empty());
+        let policy = selector_policy("");
+        let id = policy.selections[0].id.clone();
+        assert!(replaced_by_selection(&policy, std::slice::from_ref(&id)).is_empty());
+        assert!(replaced_by_selection(&policy, &["test-selected".to_string()]).is_empty());
     }
 
     #[test]
     fn rnd_drops_nothing_extra_from_a_selector_because_it_drops_everything() {
         // In rnd the mode drops the gates outright; the selector adds nothing.
-        let p = selector_policy("set mode rnd\n");
-        assert!(replaced_by_selection(&p, &[]).is_empty());
+        let policy = selector_policy("set mode rnd\n");
+        assert!(replaced_by_selection(&policy, &[]).is_empty());
         assert!(ProjectMode::Rnd.drops().contains(&SELECTOR));
     }
 
     #[test]
     fn without_a_selector_maintenance_drops_nothing() {
-        let p = Policy::default();
-        assert!(replaced_by_selection(&p, &[]).is_empty());
+        let policy = Policy::default();
+        assert!(replaced_by_selection(&policy, &[]).is_empty());
     }
 }

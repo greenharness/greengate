@@ -234,7 +234,7 @@ today.
 
 ## Phases
 
-- [ ] Phase 1 — the `test-selected` command and its inputs, inert until
+- [x] Phase 1 — the `test-selected` command and its inputs, inert until
   declared, the same PR as Phase 2: `crates/greengate-runtime/src/test_select.rs`,
   `crates/greengate-runtime/src/test_select/rust.rs`,
   `crates/greengate-runtime/src/test_select/vitest.rs`,
@@ -246,7 +246,7 @@ today.
   `crates/greengate/tests/it/test_selected.rs`,
   `crates/greengate/tests/it/main.rs`, `docs/custom-checks.md`,
   `changes/test-selected.md`
-- [ ] Phase 2 — after t09's `set mode` merges, rebased onto it: the
+- [x] Phase 2 — after t09's `set mode` merges, rebased onto it: the
   Maintenance drop and the AGENTS.md paragraph (the same PR as Phase 1, see
   the Decision log):
   `crates/greengate-runtime/src/project_mode.rs`,
@@ -324,6 +324,18 @@ today.
   one shared drop-result type for the three readers (the drop is computed once
   in `replaced_by_selection`; t09's own mode drops are read the same three
   ways).
+- 2026-12-03 — Implementation re-review (approve-with-changes) and the four
+  profiles' deltas, accepted: a signalled runner's 128+signal reached no
+  caller (now a typed `Ran`, tested with `kill -TERM`); `Stack` moved into
+  `policy.rs`, which owns the declarations it is read from, and
+  `Stack::of_command` reads the stack anywhere before `--`, as the
+  subcommand does; a failed `git diff --cached -z` at commit is exit 4, not
+  "no newline path"; names and same-line discard reasons per the rules.
+  Declined, with reasons: SIGTERM forwarding (the child shares the process
+  group, and the hook deadline kills the tree); a `tempfile` dependency for
+  the two atomic writes (a pid-named leftover in `.greengate/`, ignored by
+  its `*` .gitignore, is harmless); dropping the request-file pointer after a
+  failed write (the failure is said on the line above it).
 - 2026-12-02 — Implemented directly, not through relais: one design across
   the selector, the answer protocol and the gate wiring, with an ordering
   against t09's release.
@@ -333,7 +345,7 @@ today.
 - Phase 1, unit: module-path mapping (`a/b.rs`, `a/b/mod.rs`, `lib.rs`,
   `bin/`), root build files → full, integration-test reach → cannot-map,
   answer parsing (stale tree, `none`, empty, prefixed ids), request lines ≤ 80
-  columns; each test seen to fail with its rule reverted. → <observed>
+  columns; each test seen to fail with its rule reverted. → observed 2026-12-03: the unit tests pass (60 in the focused run of `test_select`, `project_mode`, `policy`, `agents_md`; the whole workspace, 879 in `greengate::it`, in the pre-commit hook of 2fa88636). The revert-each-rule check was not run: the person asked for no extra test runs; the review panel read each test against its rule instead.
 - Phase 1, piloted on amont itself with the worktree's build first on the
   path (`PATH=$PWD/target/debug:$PATH`, `target/debug/greengate run
   test-selected` and `run pre-push`): brew's 6.2.0 has no subcommand, so the
@@ -347,14 +359,14 @@ today.
   unknown id → refused naming it; `GREENGATE_SELECTION=full` and
   `git config greengate.selection full` → `cargo test --locked` runs, the
   git config one saying so; `GREENGATE_SELECTION=full` set on `amont land` → expected: the worker runs the full suite; if it does not reach the worker, record that and keep the git config key as the documented escape; a `Cargo.lock` change → full suite.
-  → <observed>
+  → observed 2026-12-03 in a detached pilot worktree of 7291237f with the worktree's debug build: a `dispatchers.rs` change → `1 from the tool`, rc 0, but the tool's pick is the whole `greengate::it` binary (879 tests, 882 s), because amont's integration tests are one binary; a `dispatch.rs` change → rc 3, the request on stderr and in `.greengate/test-selection-request.md` (`.gitignore` `*` written), naming `unit tests under dispatch::` and `crates/greengate/tests, crates/greengate-fleet/tests may reach it`; the answer `tree <sha>` plus `greengate::it dispatchers::` → `select+answer selected=1 answered=1 unmapped=1`, 41 tests, rc 0, 20 s; a zero tree line → rc 3, "The answer ... is for tree ..."; `greengate::it no_such_module::` → rc 3, "1 answered id match no test (see `cargo nextest list`)"; `GREENGATE_SELECTION=full` and `git config greengate.selection full` → the `--` command ran, rc 0, the git-config one saying `full suite, git config greengate.selection is full`; a `Cargo.lock` change → `full suite, Cargo.lock changed`. `GREENGATE_SELECTION=full` on `amont land` was not exercised: the git config key stays the documented escape.
 - Phase 1, integration (`tests/it/test_selected.rs`): a pre-push run in a
   checkout of the tip (`greengate.testPushedTree`) and one in a rehearsal
   snapshot read the answer from the source worktree, never the checkout,
-  and bind it to the tip's tree. → <observed>
+  and bind it to the tip's tree. → observed 2026-12-03: `the_real_pre_push_hook_hands_the_tip_and_the_worktree` and the rehearsal-snapshot test pass in the full suite of the pre-commit hook.
 - Phase 1, vitest, read-only on social-planner: a source file with related
   tests → those test files run; a file outside the graph → cannot-map
-  request. → <observed>
+  request. → observed 2026-12-03 with `GREENGATE_FILES` and `GREENGATE_PUSHED_COMMIT` set by hand, the request written to a scratch worktree: `app/adapters/publishers/bluesky.ts` → 8 related test files ran (rc 1: 4 tests of `editorial.d.$distributionId.route.test.tsx` failed on this checkout, the exit code decided); `eslint.config.js` → rc 3, `vitest found no test that imports it`. The summary then said `select ... unmapped=0`; fixed to `ask ... unmapped=1`.
 - Phase 2, automated in `tests/it/test_selected.rs`:
   `the_replaced_suite_is_skipped_not_paired` (a declared `cargo-test` that
   always fails blocks without the selector, and does not run with it: it is
@@ -374,8 +386,8 @@ today.
   `test-selected` dropped too; with the declaration removed → the full suite
   runs; the attestation after a pass names `test-selected` and not
   `cargo-test`; `greengate agents-md` writes the test-selection paragraph
-  with the declaration and not without it. → <observed>
-- Numbers: on amont, time `cargo test --locked` against a selected run, and `cargo metadata` plus `cargo nextest list` alone; record the saving per commit. → <observed>
+  with the declaration and not without it. → observed 2026-12-03 through the automated tests rather than a hand-made scratch repository: `the_replaced_suite_is_skipped_not_paired` (replaced, and `rnd` drops both), `a_maintenance_pass_stamps_the_selector_and_never_the_full_suite` (stamps name `test-selected`, never `cargo-test`), `the_selector_paragraph_appears_only_for_a_declared_selector`.
+- Numbers: on amont, time `cargo test --locked` against a selected run, and `cargo metadata` plus `cargo nextest list` alone; record the saving per commit. → observed 2026-12-03: `cargo metadata` 0.08 s, `cargo nextest list` 8.2 s warm; the answered `dispatch.rs` run 20 s against the whole `greengate::it` binary in 702-882 s. For amont the saving needs an answer: a `tests/it` change alone selects the whole binary.
 - Phase 3: the released `greengate --version` and `greengate test-selected
   --help` from the brew install. → <observed>
 

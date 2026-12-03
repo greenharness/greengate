@@ -130,6 +130,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_answer_is_not_a_missing_one() {
+        // A directory where the file should be: present, and not readable
+        // as text.
+        let dir = std::env::temp_dir();
+        assert!(matches!(read(&dir, T), Answer::Unreadable(_)));
+    }
+
+    #[test]
     fn a_missing_file_is_missing() {
         assert_eq!(
             read(std::path::Path::new("/nonexistent/greengate/answer.md"), T),

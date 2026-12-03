@@ -11,8 +11,9 @@
 //! under its own name, `test-selected`, never a full-suite gate's
 //! (`ci.subset-signs-its-own-name`), and CI's full suite still runs.
 //!
-//! Exit codes: 0 passed, 1 the selected tests failed (or a tool could not
-//! judge), 2 usage, 3 an answer is needed, 4 a tool is missing.
+//! Exit codes: 0 passed, 1 the selected tests failed, 2 usage, 3 an answer
+//! is needed, 4 a tool is missing or could not judge, 128+N the runner was
+//! killed by signal N.
 
 pub mod answer;
 pub mod rust;
@@ -33,6 +34,8 @@ pub const SELECTION_KEY: &str = "greengate.selection";
 // Set by `External::execute`, which owns them (the executor is the inner
 // mechanism; this gate is one reader of it).
 pub use crate::manifest::{PUSHED_COMMIT_ENV, WORKTREE_ENV};
+/// The stack a selector serves; the policy owns it, the gate reads it.
+pub use crate::policy::Stack;
 
 /// The exit codes are the subcommand's contract (docs/custom-checks.md):
 /// `1` only ever means the selected tests failed; a tool or fact the
@@ -86,31 +89,6 @@ impl Selection {
 
     fn force_full(&mut self, why: String) {
         self.full.get_or_insert(why);
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stack {
-    Rust,
-    Vitest,
-}
-
-impl Stack {
-    /// The word a declaration and a command line name the stack by.
-    pub fn parse(word: &str) -> Option<Stack> {
-        match word {
-            "rust" => Some(Stack::Rust),
-            "vitest" => Some(Stack::Vitest),
-            _ => None,
-        }
-    }
-
-    /// The stack a declared command line serves: the word after
-    /// `test-selected` in `greengate test-selected <stack> -- ...`. One
-    /// reader, shared by the subcommand's own parse and by the policy.
-    pub fn of_command(args: &[String]) -> Option<Stack> {
-        let at = args.iter().position(|a| a == "test-selected")?;
-        Stack::parse(args.get(at + 1)?)
     }
 }
 
@@ -184,8 +162,8 @@ pub fn parse_args(args: &[OsString]) -> Result<Args, String> {
 pub fn full_requested(
     sources: [(Option<&str>, &'static str); 3],
 ) -> Result<Option<&'static str>, String> {
-    for (value, source) in sources {
-        match value.map(str::trim) {
+    for (setting, source) in sources {
+        match setting.map(str::trim) {
             None | Some("") => continue,
             Some("full") => return Ok(Some(source)),
             Some(other) => return Err(format!("{source} is {other:?}; the one value is `full`")),
@@ -198,18 +176,18 @@ pub fn full_requested(
 /// word longer than a line is shortened in its middle.
 fn fit(line: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let shorten = |w: &str, room: usize| -> String {
-        let chars: Vec<char> = w.chars().collect();
+    let shorten = |word: &str, room: usize| -> String {
+        let chars: Vec<char> = word.chars().collect();
         if chars.len() <= room {
-            return w.to_string();
+            return word.to_string();
         }
         let keep = room.saturating_sub(3);
         let head = keep / 2;
         let tail = keep - head;
-        let mut s: String = chars[..head].iter().collect();
-        s.push_str("...");
-        s.extend(&chars[chars.len() - tail..]);
-        s
+        let mut shortened: String = chars[..head].iter().collect();
+        shortened.push_str("...");
+        shortened.extend(&chars[chars.len() - tail..]);
+        shortened
     };
     let mut cur = String::new();
     for word in line.split(' ') {
@@ -249,53 +227,53 @@ pub struct Request<'a> {
 
 /// The request, as lines of at most 80 columns. `cap` limits the changed
 /// list (stderr); `None` lists every file (the request file).
-pub fn render_request(r: &Request, cap: Option<usize>) -> Vec<String> {
+pub fn render_request(request: &Request, cap: Option<usize>) -> Vec<String> {
     let mut out = Vec::new();
-    let short = &r.tree[..r.tree.len().min(12)];
-    let n = r.selection.unmapped.len();
-    let head = match r.no_list {
+    let short = &request.tree[..request.tree.len().min(12)];
+    let unmapped_count = request.selection.unmapped.len();
+    let head = match request.no_list {
         Some(why) => format!("greengate: test-selected: no change list on {short} ({why})."),
         None => format!(
-            "greengate: test-selected: the selector could not map {n} file{} on {short}.",
-            if n == 1 { "" } else { "s" }
+            "greengate: test-selected: the selector could not map {unmapped_count} file{} on {short}.",
+            if unmapped_count == 1 { "" } else { "s" }
         ),
     };
     out.extend(fit(&head));
     out.push("# Test selection needed".into());
-    out.push(format!("tree {}", r.tree));
-    if let Some(cause) = &r.cause {
+    out.push(format!("tree {}", request.tree));
+    if let Some(cause) = &request.cause {
         out.extend(fit(cause));
     }
-    out.push(format!("## Changed ({} files)", r.changed.len()));
-    let shown = cap.unwrap_or(usize::MAX).min(r.changed.len());
-    for (path, stat) in &r.changed[..shown] {
+    out.push(format!("## Changed ({} files)", request.changed.len()));
+    let shown = cap.unwrap_or(usize::MAX).min(request.changed.len());
+    for (path, stat) in &request.changed[..shown] {
         out.extend(fit(format!("{path}  {stat}").trim_end()));
     }
-    if shown < r.changed.len() {
+    if shown < request.changed.len() {
         out.extend(fit(&format!(
             "... and {} more, see {REQUEST}",
-            r.changed.len() - shown
+            request.changed.len() - shown
         )));
     }
     out.push("## Selected by the tool".into());
-    if r.selection.picks.is_empty() {
+    if request.selection.picks.is_empty() {
         out.push("nothing".into());
     }
-    for p in &r.selection.picks {
+    for p in &request.selection.picks {
         out.extend(fit(&p.label));
     }
-    if !r.selection.unmapped.is_empty() {
+    if !request.selection.unmapped.is_empty() {
         out.push("## Could not map".into());
-        for u in &r.selection.unmapped {
+        for u in &request.selection.unmapped {
             out.extend(fit(&format!("{}: {}", u.path, u.why)));
         }
     }
     out.push("## Answer".into());
     out.extend(fit(&format!(
         "Write {ANSWER}: first line `tree {}`, then",
-        r.tree
+        request.tree
     )));
-    match r.stack {
+    match request.stack {
         Stack::Rust => {
             out.extend(fit(
                 "one test id per line as `cargo nextest list` prints it",
@@ -312,7 +290,7 @@ pub fn render_request(r: &Request, cap: Option<usize>) -> Vec<String> {
     ));
     out.extend(fit(&format!(
         "Or run the whole suite: {}",
-        r.stage.escape()
+        request.stage.escape()
     )));
     out.extend(fit(
         "or git config greengate.selection full (undo: git config --unset greengate.selection).",
@@ -340,13 +318,13 @@ fn write_atomic(worktree: &Path, rel: &str, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
-        let tmp = dir.join(format!(".tmp-{}-gitignore", std::process::id()));
-        std::fs::write(&tmp, "*\n")?;
-        std::fs::rename(&tmp, &ignore)?;
+        let staged_ignore = dir.join(format!(".tmp-{}-gitignore", std::process::id()));
+        std::fs::write(&staged_ignore, "*\n")?;
+        std::fs::rename(&staged_ignore, &ignore)?;
     }
-    let tmp = dir.join(format!(".tmp-{}-request", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
+    let staged_request = dir.join(format!(".tmp-{}-request", std::process::id()));
+    std::fs::write(&staged_request, text)?;
+    std::fs::rename(&staged_request, &path)
 }
 
 /// What greengate handed the gate, or what a person running it by hand has.
@@ -361,7 +339,8 @@ struct Context {
     /// Staged paths holding a newline, which `GREENGATE_FILES` (one path a
     /// line) cannot carry whole. Read from the index with `-z`, at commit
     /// only: at pre-push the list arrives already split, and the limit stands.
-    newline_paths: Vec<String>,
+    /// `None`: git could not list the index, so the check could not be made.
+    newline_paths: Option<Vec<String>>,
 }
 
 fn git_out(args: &[&str], index: Option<&OsString>) -> Option<String> {
@@ -436,9 +415,8 @@ fn context() -> Context {
                 .filter(|p| p.contains('\n'))
                 .map(str::to_string)
                 .collect()
-        })
-        .unwrap_or_default(),
-        _ => Vec::new(),
+        }),
+        _ => Some(Vec::new()),
     };
     Context {
         stage,
@@ -481,21 +459,48 @@ fn numstat(ctx: &Context, files: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Run a child with no stdin, its output on ours; its exit code, or `None`
-/// when it could not be started.
-fn run(program: &str, args: &[String]) -> Option<i32> {
+/// How a child run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ran {
+    Passed,
+    Failed,
+    /// Killed by this signal: the gate exits 128 + it, the shell's reading,
+    /// told apart from a runner that chose to exit 130 itself.
+    Signalled(i32),
+    NotStarted,
+}
+
+impl Ran {
+    /// The gate's exit code for a run that started.
+    fn exit(self) -> Option<i32> {
+        match self {
+            Ran::Passed => Some(EXIT_PASS),
+            Ran::Failed => Some(EXIT_FAILED),
+            Ran::Signalled(sig) => Some(128 + sig),
+            Ran::NotStarted => None,
+        }
+    }
+}
+
+/// Run a child with no stdin, its output on ours.
+fn run(program: &str, args: &[String]) -> Ran {
     let mut cmd = Command::new(crate::hooks::common::program(program));
     cmd.args(args).stdin(Stdio::null());
-    let status = cmd.status().ok()?;
+    let Ok(status) = cmd.status() else {
+        return Ran::NotStarted;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
         if let Some(sig) = status.signal() {
-            // The shell's own reading: a child killed by a signal is 128 + it.
-            return Some(128 + sig);
+            return Ran::Signalled(sig);
         }
     }
-    Some(status.code().unwrap_or(EXIT_FAILED))
+    if status.success() {
+        Ran::Passed
+    } else {
+        Ran::Failed
+    }
 }
 
 /// Run what `--` names, as the full suite.
@@ -504,21 +509,16 @@ fn run_full(args: &Args) -> i32 {
         say("test-selected: the full suite needs its command after `--`");
         return EXIT_USAGE;
     };
-    match run(program, rest) {
-        Some(0) => EXIT_PASS,
-        Some(_) => EXIT_FAILED,
-        None => {
-            say(&format!("test-selected: could not start {program}"));
-            EXIT_TOOL
-        }
-    }
+    run(program, rest).exit().unwrap_or_else(|| {
+        say(&format!("test-selected: could not start {program}"));
+        EXIT_TOOL
+    })
 }
 
 /// Every line greengate says goes to stderr; a closed pipe is not a panic.
 fn say(line: &str) {
     use std::io::Write;
-    // A closed stderr (EPIPE) must not turn a verdict into a panic.
-    let _ = writeln!(std::io::stderr(), "{}", crate::ui::sanitize(line));
+    let _ = writeln!(std::io::stderr(), "{}", crate::ui::sanitize(line)); // EPIPE must not turn a verdict into a panic
 }
 
 fn summary(
@@ -550,8 +550,7 @@ pub fn command(raw: &[OsString]) -> i32 {
         Ok(a) => a,
         Err(why) => {
             say(&format!("greengate test-selected: {why}"));
-            // Best effort, as `say`: the exit code is the verdict.
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), USAGE.as_bytes());
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), USAGE.as_bytes()); // best effort, as `say`: the exit code is the verdict
             return EXIT_USAGE;
         }
     };
@@ -624,7 +623,11 @@ pub fn command(raw: &[OsString]) -> i32 {
     // A path with a newline cannot travel whole in GREENGATE_FILES: at commit
     // it is read from the index and is cannot-map; at pre-push it shows as
     // pieces no selector knows, which are cannot-map as well.
-    for path in &ctx.newline_paths {
+    let Some(newline_paths) = &ctx.newline_paths else {
+        say("greengate test-selected: git could not list the staged paths");
+        return EXIT_TOOL;
+    };
+    for path in newline_paths {
         selection.unmapped.push(Unmapped {
             path: path.replace('\n', "\\n"),
             why: "its name contains a newline".into(),
@@ -678,17 +681,18 @@ pub fn command(raw: &[OsString]) -> i32 {
         Stack::Rust => run_rust(&args, &selection, &ids),
         Stack::Vitest => run_vitest_selection(&selection, &ids, &tree, &ctx, &args),
     };
-    summary(
-        if answered > 0 {
-            "select+answer"
-        } else {
-            "select"
-        },
-        selection.picks.len(),
-        answered,
-        selection.unmapped.len(),
-        started,
-    );
+    // vitest's silent empty selection asks back after the run: the summary
+    // says so, every changed file it found no test for counted unmapped.
+    let (mode, unmapped) = if code == EXIT_ANSWER && args.stack == Stack::Vitest {
+        ("ask", selection.picks.len())
+    } else if code == EXIT_ANSWER {
+        ("ask", selection.unmapped.len())
+    } else if answered > 0 {
+        ("select+answer", selection.unmapped.len())
+    } else {
+        ("select", selection.unmapped.len())
+    };
+    summary(mode, selection.picks.len(), answered, unmapped, started);
     code
 }
 
@@ -738,14 +742,10 @@ fn run_or_tool(program: &str, args: &[String], install: &str) -> i32 {
         ));
         return EXIT_TOOL;
     }
-    match run(program, args) {
-        Some(0) => EXIT_PASS,
-        Some(_) => EXIT_FAILED,
-        None => {
-            say(&format!("test-selected: could not start {program}"));
-            EXIT_TOOL
-        }
-    }
+    run(program, args).exit().unwrap_or_else(|| {
+        say(&format!("test-selected: could not start {program}"));
+        EXIT_TOOL
+    })
 }
 
 fn run_rust(args: &Args, selection: &Selection, ids: &[String]) -> i32 {
@@ -795,11 +795,12 @@ fn run_rust(args: &Args, selection: &Selection, ids: &[String]) -> i32 {
         ids.len()
     ));
     let expr = filters.join(" or ");
-    match run("cargo", &nextest_run_args(locked(args), &expr)) {
-        Some(0) => EXIT_PASS,
-        Some(_) => EXIT_FAILED,
-        None => EXIT_TOOL,
-    }
+    run("cargo", &nextest_run_args(locked(args), &expr))
+        .exit()
+        .unwrap_or_else(|| {
+            say("test-selected: could not start cargo");
+            EXIT_TOOL
+        })
 }
 
 /// `vitest` from the project, else through npx.
@@ -829,14 +830,10 @@ fn run_vitest(extra: &[String]) -> i32 {
         }
     }
     args.extend(extra.iter().cloned());
-    match run(&program, &args) {
-        Some(0) => EXIT_PASS,
-        Some(_) => EXIT_FAILED,
-        None => {
-            say("test-selected: vitest is missing: npm i -D vitest, or run the full suite with GREENGATE_SELECTION=full");
-            EXIT_TOOL
-        }
-    }
+    run(&program, &args).exit().unwrap_or_else(|| {
+        say("test-selected: vitest is missing: npm i -D vitest, or run the full suite with GREENGATE_SELECTION=full");
+        EXIT_TOOL
+    })
 }
 
 fn run_vitest_selection(
@@ -879,8 +876,7 @@ fn run_vitest_selection(
         let ran = std::fs::read_to_string(&report)
             .ok()
             .and_then(|r| vitest::files_run(&r));
-        // Best effort: the report is a temporary file, and a leftover is harmless.
-        let _ = std::fs::remove_file(&report);
+        let _ = std::fs::remove_file(&report); // a leftover temporary report is harmless
         if code != EXIT_PASS {
             return code;
         }
@@ -931,6 +927,49 @@ fn run_vitest_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A runner killed by a signal is 128 + it, never folded into 1.
+    #[cfg(unix)]
+    #[test]
+    fn a_signalled_runner_exits_128_plus_the_signal() {
+        let args = Args {
+            stack: Stack::Rust,
+            full_flag: true,
+            full_command: vec!["sh".into(), "-c".into(), "kill -TERM $$".into()],
+        };
+        assert_eq!(run_full(&args), 143);
+        let failed = Args {
+            full_command: vec!["sh".into(), "-c".into(), "exit 7".into()],
+            ..args
+        };
+        assert_eq!(run_full(&failed), EXIT_FAILED);
+    }
+
+    #[test]
+    fn the_stack_is_the_word_after_test_selected() {
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            Stack::of_command(&words("greengate test-selected rust -- cargo test")),
+            Some(Stack::Rust)
+        );
+        assert_eq!(
+            Stack::of_command(&words("./sel.sh test-selected vitest")),
+            Some(Stack::Vitest)
+        );
+        assert_eq!(
+            Stack::of_command(&words("greengate test-selected go")),
+            None
+        );
+        assert_eq!(Stack::of_command(&words("cargo test")), None);
+        assert_eq!(
+            Stack::of_command(&words("greengate test-selected --full rust -- x")),
+            Some(Stack::Rust)
+        );
+        assert_eq!(
+            Stack::of_command(&words("greengate test-selected -- cargo rust")),
+            None
+        );
+    }
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
