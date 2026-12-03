@@ -468,6 +468,7 @@ enum Ran {
     Failed,
     /// Killed by this signal: the gate exits 128 + it, the shell's reading,
     /// told apart from a runner that chose to exit 130 itself.
+    #[cfg(unix)]
     Signalled(i32),
     NotStarted,
 }
@@ -478,6 +479,7 @@ impl Ran {
         match self {
             Ran::Passed => Some(EXIT_PASS),
             Ran::Failed => Some(EXIT_FAILED),
+            #[cfg(unix)]
             Ran::Signalled(sig) => Some(128 + sig),
             Ran::NotStarted => None,
         }

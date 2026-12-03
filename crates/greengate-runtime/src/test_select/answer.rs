@@ -131,10 +131,13 @@ mod tests {
 
     #[test]
     fn an_unreadable_answer_is_not_a_missing_one() {
-        // A directory where the file should be: present, and not readable
-        // as text.
-        let dir = std::env::temp_dir();
-        assert!(matches!(read(&dir, T), Answer::Unreadable(_)));
+        // A file that is present but not text: the same on every platform
+        // (a directory reads differently on each).
+        let path = std::env::temp_dir().join(format!("tsa-bad-{}.md", std::process::id()));
+        std::fs::write(&path, [0xff_u8, 0xfe, 0xfd]).unwrap();
+        let got = read(&path, T);
+        let _ = std::fs::remove_file(&path); // test scratch: a leftover is harmless
+        assert!(matches!(got, Answer::Unreadable(_)), "{got:?}");
     }
 
     #[test]

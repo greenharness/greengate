@@ -535,10 +535,12 @@ mod tests {
     fn metadata_is_read_as_cargo_writes_it() {
         let dir = std::env::temp_dir().join(format!("ts-meta-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("crates/a")).unwrap();
+        std::fs::create_dir_all(dir.join("crates/b")).unwrap();
         let root = dir.canonicalize().unwrap();
+        // Paths are JSON strings: a Windows path's backslashes must be escaped.
+        let r = root.display().to_string().replace('\\', "\\\\");
         let json = format!(
-            r#"{{"workspace_root":"{r}","packages":[{{"name":"a","manifest_path":"{r}/crates/a/Cargo.toml","targets":[{{"kind":["lib"],"name":"a"}},{{"kind":["test"],"name":"it"}}],"dependencies":[{{"name":"b","path":"{r}/crates/b"}},{{"name":"serde"}}]}},{{"name":"b","manifest_path":"{r}/crates/b/Cargo.toml","targets":[{{"kind":["proc-macro"],"name":"b"}}],"dependencies":[]}}]}}"#,
-            r = root.display()
+            r#"{{"workspace_root":"{r}","packages":[{{"name":"a","manifest_path":"{r}/crates/a/Cargo.toml","targets":[{{"kind":["lib"],"name":"a"}},{{"kind":["test"],"name":"it"}}],"dependencies":[{{"name":"b","path":"{r}/crates/b"}},{{"name":"serde"}}]}},{{"name":"b","manifest_path":"{r}/crates/b/Cargo.toml","targets":[{{"kind":["proc-macro"],"name":"b"}}],"dependencies":[]}}]}}"#
         );
         let ws = workspace_from_metadata(&json, &root).expect("parsed");
         assert_eq!(ws.prefix, "");
