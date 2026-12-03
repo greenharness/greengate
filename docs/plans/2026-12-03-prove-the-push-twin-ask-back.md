@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/project-modes/t16-ask-back-push-twin
 repos: [amont]
 adrs: [ADR-0094]
@@ -79,7 +79,7 @@ form). The land test asserts the new line and that `git push` is gone.
 
 ## Phases
 
-- [ ] Phase 1 — tests and the hint: `crates/greengate/tests/it/test_selected.rs` (fixture `repo_with`, `with_origin`, one `land` helper taking an optional slot dir, two land tests asserting `calls == ""` before an answer; flip the old-hint assertions at `test_selected.rs:289` and `:638` to `GREENGATE_SELECTION=full greengate land` and assert `git push ...` is gone), `crates/greengate-runtime/src/test_select.rs` (`Stage::Push` escape), `changes/<slug>.md` (a fragment from `greengate changelog new`, never an edit under `## Unreleased`)
+- [x] Phase 1 — tests and the hint: `crates/greengate/tests/it/test_selected.rs` (fixture `repo_with`, `with_origin`, one `land` helper taking an optional slot dir, two land tests asserting `calls == ""` before an answer; flip the old-hint assertions at `test_selected.rs:289` and `:638` to `GREENGATE_SELECTION=full greengate land` and assert `git push ...` is gone), `crates/greengate-runtime/src/test_select.rs` (`Stage::Push` escape), `changes/<slug>.md` (a fragment from `greengate changelog new`, never an edit under `## Unreleased`)
 
 ## Decision log
 
@@ -92,16 +92,51 @@ form). The land test asserts the new line and that `git push` is gone.
 
 ## Verification
 
-- Phase 1: `cargo test --locked -p greengate --test it -- test_selected::` →
-  `a_deferred_commit_asks_back_at_land_and_lands_on_the_answer` and
-  `the_full_escape_lands_and_stamps_test_selected` pass, and the existing
-  push tests pass with the new hint → <result>
-- Phase 1: land with a stale answer → exit 1, named stale, remote unchanged, nothing run → <result>
-- Phase 1: revert the hint alone and rerun → the two hint assertions fail
-  (the tests see the line) → <result>
-- Phase 1: `cargo clippy --locked -p greengate --tests -- -D warnings` and
-  `cargo fmt --check` → clean → <result>
+- Phase 1: land on a commit whose gate a held slot deferred, with no answer →
+  exit 1, `# Test selection needed` bound to `tree <tip tree>`, the line
+  ``Or run the whole suite: `GREENGATE_SELECTION=full greengate land` (or
+  `rehearse`)``, request file in the worktree, bare remote has no `feat/x`,
+  fake cargo log empty, land output has no "deferring it here too" and says
+  "for a host slot" → observed, all asserted in
+  `a_deferred_commit_asks_back_at_land_and_lands_on_the_answer` (11 of 11
+  `test_selected::` pass; 5 of 5 repeat runs pass).
+- Phase 1: land with an answer bound to tree `ffff…` → exit 1, "is for tree"
+  naming it, remote still absent, fake cargo log still empty → observed.
+- Phase 1: land with the answer for the tip tree → exit 0, remote tip equals
+  the commit, log holds `test(/^x::/)` and `binary_id(=a::it)` and no `full`,
+  tree stamps hold `pre-push-test-selected` and no `cargo-test` → observed.
+- Phase 1: `GREENGATE_SELECTION=full` land on a hookless commit → exit 0,
+  log is exactly `full` once, no request file, remote tip equals the commit,
+  stamp `pre-push-test-selected` → observed in
+  `the_full_escape_lands_and_stamps_test_selected`.
+- Phase 1: revert only `Stage::Push`'s string in `test_select.rs` → the two
+  tests that assert the hint (`a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree`
+  and the deferred-commit land test) fail → observed; restored.
+- Phase 1: `greengate changelog check` → exit 0 with the fragment
+  `changes/push-escape-names-land.md` and no edit under `## Unreleased` →
+  observed. `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo fmt --check` → clean.
+
+## Implementation review
+
+- implementation-review: round 1 approve-with-changes (70k, 169 s); fixed: Verification results, `r` renamed to `repo`, Phase ticked. Delta approve (43k, 75 s).
+- deliberate: the local `slot_dir` guard shadows the `slot_dir` function; it compiles and reads in place, and a rename would cost another round.
+- lang:rust: round 1 approve-with-changes (38k, 24 s); fixed: `remote_tip` returns Option, `SlotDir` guard, `combined`. Delta approve (17k, 9 s).
+- deliberate: the hint keeps `(or `rehearse`)` after the land command, as the plan's Behaviour records.
 
 ## Outcome
+
+Both paths behave as t04 decided, with no product fix beyond the hint. The
+push twin is reached at `greengate land` whenever a tip has no commit-time
+stamp (a busy-host deferral, a rebase, an amend); land's rehearsal waits for
+a slot instead of deferring, so the ask-back fires there. An inline
+`git push` would defer the twin instead. The push request's escape named
+`git push`, which the default `pushGates refuse` turns away; it now names
+`greengate land` (or `rehearse`).
+
+Carried into implementation, not done: the `greengate.conf` comment says a
+busy host defers heavy gates to CI, true at commit only; the land failure
+line does not name the answer file; `greengate rehearse` with
+`GREENGATE_SELECTION=full` has no test of its own.
 
 <!-- panel: repos=amont reviewers=backend,lang:rust,tui,unix body-sha=075961b8eb94 -->
