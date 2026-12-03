@@ -115,7 +115,23 @@ the JS templates move the proof to main:
   `greensummit/main-tests`: `main green`, or `red main since <sha>: <ids>`.
   The next agent that merges reads it and files it; nothing blocks the
   merge (`ci.red-rnd-main-is-fixed-forward`).
-- **A tag** runs the job as in `maintenance`.
+- **A `v*` tag** re-runs no test (`release.prerequisite-evidence`,
+  ADR-0041). The `js` job is skipped, and the `evidence` job fetches main's
+  last 50 commits and looks, on main's first-parent line, for a commit with
+  the tagged tree whose `greensummit/main-tests` status is `success`. A
+  merge commit shares its tree with the pull request's head, so a tag on
+  either finds it. Found: it prints `release reuses main's evidence for
+  tree <tree>` and the commit's full sha. Otherwise it waits for main's run,
+  one line per 30 s poll, up to 30 minutes, then refuses. It refuses at once
+  when main failed on that tree, when the only commit is `[skip ci]` (main's
+  CI never runs on it), when the tree is not on main, or when the token gets
+  HTTP 401, 403 or 404. A version bump committed just before the tag is a
+  new tree, so the release waits for main's run on it. The job holds a
+  runner while it waits, so the pool needs a second slot for main's run.
+  `audit` still runs, blocking. A job you add to publish what ships needs
+  `evidence`. The
+  evidence is the commit status, which anyone holding the repository's
+  write token could post: the same trust as `greensummit/push-gate`.
 
 The jobs need `statuses: write`. On Forgejo the automatic token must be
 allowed to post commit statuses. A pull request from a fork gets a
@@ -130,9 +146,9 @@ next run's labels compare with the last run that finished.
 `greengate list` prints the mode in effect and, when the manifest is not
 trusted, the mode it declares; `greengate list --json` carries both, as
 `"mode"` and `"mode_declared"` (`null` when no mode is declared), additive
-fields of `greengate-list-v1`. The mode snippet and the labelling script
-sit between `# >>>` and `# <<<` markers and are copied verbatim; greengate's
-own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
+fields of `greengate-list-v1`. The mode snippet, the labelling script and
+the release-evidence snippet sit between `# >>>` and `# <<<` markers and
+are copied verbatim; greengate's own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
 the mode for now: each other stack needs its own failure-id extraction.
 
 ## Skipping what pre-push already proved
