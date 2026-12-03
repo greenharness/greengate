@@ -8,8 +8,11 @@
 # push gate's signed note on the head and posts the commit status
 # `greensummit/push-gate`, which is that pull request's green — and the full
 # set on each push to main, where failing tests are labelled new or still
-# failing and summed up in the status `greensummit/main-tests`. Any other
-# repository (`maintenance`, or no `set mode`) runs everything everywhere.
+# failing and summed up in the status `greensummit/main-tests`. A v* tag in
+# `rnd` re-runs no test: the `evidence` job finds main's
+# `greensummit/main-tests` success for the tagged tree, or refuses, and only
+# `audit` and what you add to ship run (ADR-0041). Any other repository
+# (`maintenance`, or no `set mode`) runs everything everywhere.
 name: checks
 
 on:
@@ -118,7 +121,8 @@ jobs:
 
   js:
     needs: mode
-    if: needs.mode.outputs.full == 'true'
+    # An `rnd` tag reuses main's evidence instead (the `evidence` job).
+    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))
     # One run per ref at a time: two main runs would race on the red-main
     # baseline below. holds-until: main merges land further apart than one
     # run; a run still pending when a newer push arrives is replaced and its
@@ -289,6 +293,121 @@ jobs:
             2*) ;;
             *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
+
+  # `rnd` release: main's full run already proved this tree, so a tag
+  # re-runs no test (release.prerequisite-evidence, ADR-0041). It needs
+  # main's `greensummit/main-tests` success on a commit of main's
+  # first-parent line with the tagged tree; it waits up to 30 min for that
+  # run, and refuses when main failed, never runs on the tree (`[skip ci]`),
+  # or the token cannot read statuses. A version bump committed just before
+  # the tag is a new tree: the wait covers main's run on it. A job that
+  # publishes what ships needs `evidence` (and `audit`).
+  evidence:
+    needs: mode
+    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: main's evidence for this tree
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # >>> greengate release evidence (keep every copy identical)
+          # main's evidence for the tree a release ships
+          # (release.prerequisite-evidence): the status greensummit/main-tests
+          # of success on a commit of main's first-parent line (its last 50)
+          # with this tree. Prints that commit on stdout and returns 0;
+          # returns 1 with the reason on stderr; 2 when TOKEN, GG_API or
+          # GITHUB_REPOSITORY is unset.
+          gg_main_tests() { # <sha>: the status's state, or http-<code>
+            local body code
+            body=$(mktemp)
+            code=$(printf 'header = "Authorization: token %s"\n' "$TOKEN" \
+              | curl -K - -sS --max-time 20 -o "$body" -w '%{http_code}' \
+                "$GG_API/repos/$GITHUB_REPOSITORY/commits/$1/status?per_page=100" 2> /dev/null) || code=000
+            if [ "$code" != 200 ]; then
+              echo "http-$code"
+            else
+              node -e '
+                let s = "";
+                process.stdin.on("data", (d) => (s += d)).on("end", () => {
+                  let st = "none";
+                  try {
+                    for (const x of JSON.parse(s).statuses || [])
+                      if (x.context === "greensummit/main-tests") st = x.state || x.status || "none";
+                  } catch { st = "unreadable"; }
+                  console.log(st);
+                });' < "$body"
+            fi
+            rm -f "$body"
+          }
+          gg_release_evidence() { # <wait-s> <poll-s>
+            local v tree cands sha st seen open start now
+            for v in TOKEN GG_API GITHUB_REPOSITORY; do
+              if [ -z "${!v:-}" ]; then
+                echo "evidence: $v is unset: pass it in the step's env" >&2
+                return 2
+              fi
+            done
+            tree=$(git rev-parse 'HEAD^{tree}')
+            if ! git fetch -q --no-tags --depth=50 origin refs/heads/main 2> /dev/null; then
+              echo "evidence: cannot fetch main from origin" >&2
+              return 1
+            fi
+            cands=$(git log --first-parent -50 --format='%H %T' FETCH_HEAD | awk -v t="$tree" '$2 == t {print $1}')
+            if [ -z "$cands" ]; then
+              echo "no greensummit/main-tests success for tree ${tree:0:7} after 0s" >&2
+              echo "this tree is not on main's first-parent line within 50 commits: tag a main merge commit" >&2
+              return 1
+            fi
+            start=$(date +%s)
+            while :; do
+              open=false seen=
+              for sha in $cands; do
+                case $(git log -1 --format=%B "$sha") in
+                  *"[skip ci]"* | *"[ci skip]"*) st=skipped ;;
+                  *) st=$(gg_main_tests "$sha") ;;
+                esac
+                case $st in
+                  success)
+                    echo "$sha"
+                    return 0
+                    ;;
+                  http-401 | http-403 | http-404)
+                    echo "evidence: HTTP ${st#http-} on GET /repos/$GITHUB_REPOSITORY/commits/$sha/status: check the job token's scope" >&2
+                    return 1
+                    ;;
+                  failure | error | skipped) ;;
+                  *) open=true ;;
+                esac
+                seen="$seen ${sha:0:7}=$st"
+              done
+              now=$(date +%s)
+              if [ "$open" = false ] || [ $((now - start)) -ge "$1" ]; then
+                echo "no greensummit/main-tests success for tree ${tree:0:7} after $((now - start))s:" >&2
+                for v in $seen; do echo "  $v" >&2; done
+                if [ "$open" = false ]; then
+                  echo "main's CI failed or never runs on this tree: fix main, then tag the new merge commit" >&2
+                else
+                  echo "main's CI has not passed this tree yet: re-run this release once it has, or tag a later merge commit" >&2
+                fi
+                return 1
+              fi
+              echo "waiting for main's CI on tree ${tree:0:7}:$seen ($((now - start))s of $1s)" >&2
+              sleep "$2"
+            done
+          }
+          # <<< greengate release evidence
+          GG_API="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
+          sha=$(gg_release_evidence 1800 30)
+          printf "release reuses main's evidence for tree %s\n  greensummit/main-tests success on %s; no test job runs\n" \
+            "$(git rev-parse --short=7 'HEAD^{tree}')" "$sha" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   # pre-push-audit-js's split: advisory on branches, blocking on a v* release.
   # An `rnd` pull request skips it (the push gate ran audit-js); main runs it.
