@@ -1192,6 +1192,12 @@ fn files_to_judge(scope: &Scope, files: bool, in_scope: &[String]) -> Option<Vec
     Some(matched)
 }
 
+/// Set on every declared command: the worktree the person works in (a
+/// rehearsal snapshot's source, else the root), where an answer is written.
+pub const WORKTREE_ENV: &str = "GREENGATE_WORKTREE";
+/// Set on a declared command at pre-push: the pushed tip.
+pub const PUSHED_COMMIT_ENV: &str = "GREENGATE_PUSHED_COMMIT";
+
 /// What `External::execute` hands a declared command beyond its files.
 struct Handed<'a> {
     /// The pushed tip, at pre-push.
@@ -1255,10 +1261,10 @@ impl External {
         // them: the worktree a person answers in, and the pushed tip. A
         // command that judges a tree (`greengate test-selected`) reads them;
         // every other command ignores them.
-        cmd.env(crate::test_select::WORKTREE_ENV, handed.worktree);
+        cmd.env(WORKTREE_ENV, handed.worktree);
         match handed.pushed {
-            Some(oid) => cmd.env(crate::test_select::PUSHED_COMMIT_ENV, oid),
-            None => cmd.env_remove(crate::test_select::PUSHED_COMMIT_ENV),
+            Some(oid) => cmd.env(PUSHED_COMMIT_ENV, oid),
+            None => cmd.env_remove(PUSHED_COMMIT_ENV),
         };
         // The one thing the strip above must not take from a commit-time
         // gate: WHICH index is being committed. `git commit -a` and `git

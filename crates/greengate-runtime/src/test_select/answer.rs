@@ -12,6 +12,8 @@
 pub enum Answer {
     /// No file.
     Missing,
+    /// The path exists and could not be read (permissions, a directory).
+    Unreadable(String),
     /// The file names another tree (or no `tree` line at all).
     Stale { answered: Option<String> },
     /// The right tree, and neither an id nor `none`: half written.
@@ -65,7 +67,9 @@ pub fn parse(text: &str, tree: &str) -> Answer {
 pub fn read(path: &std::path::Path, tree: &str) -> Answer {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text, tree),
-        Err(_) => Answer::Missing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Answer::Missing,
+        // A permission error or a directory is not "no answer": say what it is.
+        Err(e) => Answer::Unreadable(e.to_string()),
     }
 }
 

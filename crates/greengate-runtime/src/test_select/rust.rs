@@ -200,10 +200,12 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
             sel.force_full(format!("{path} is a build script"));
             continue;
         }
-        if path.ends_with(".md") {
-            continue;
-        }
         let Some((member, in_member)) = ws.owner(rel) else {
+            // Documentation outside every crate cannot change a test; a
+            // `.md` inside one may be `include_str!`-ed, so it is judged below.
+            if path.ends_with(".md") {
+                continue;
+            }
             sel.unmapped.push(Unmapped {
                 path: path.clone(),
                 why: "outside every crate".into(),
@@ -476,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn other_files_are_cannot_map_and_markdown_is_ignored() {
+    fn other_files_are_cannot_map_and_markdown_is_ignored_outside_every_crate() {
         let s = sel(&[
             "crates/standalone/templates/x.txt",
             "crates/standalone/src/data.json",
@@ -490,7 +492,9 @@ mod tests {
             [
                 "crates/standalone/templates/x.txt",
                 "crates/standalone/src/data.json",
-                "scripts/x.sh"
+                "scripts/x.sh",
+                // Inside a crate a `.md` may be `include_str!`-ed.
+                "crates/standalone/src/README.md",
             ]
         );
         assert!(s.picks.is_empty());

@@ -9,6 +9,7 @@
 #![cfg(unix)]
 
 use crate::common::{self, Repo};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -257,7 +258,7 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
         &tip,
     ]);
     assert!(co.status.success(), "worktree for the tip");
-    let push = |answer_here: bool| -> (i32, String) {
+    let push = || -> (i32, String) {
         let mut cmd = common::amont_cmd();
         cmd.env_remove("GREENGATE_SELECTION");
         cmd.args(["test-selected", "rust", "--", "cargo", "test"])
@@ -266,7 +267,6 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
             .env("GREENGATE_PUSHED_COMMIT", &tip)
             .env("GREENGATE_WORKTREE", &r.dir)
             .stdin(Stdio::null());
-        let _ = answer_here;
         let out = cmd.output().expect("test-selected");
         (
             out.status.code().unwrap_or(-1),
@@ -277,7 +277,7 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
             ),
         )
     };
-    let (code, out) = push(false);
+    let (code, out) = push();
     assert_eq!(code, 3, "{out}");
     assert!(out.contains(&format!("tree {tip_tree}")), "{out}");
     assert!(out.contains("GREENGATE_SELECTION=full git push"), "{out}");
@@ -285,7 +285,7 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
     assert!(r.path(".greengate/test-selection-request.md").is_file());
     assert!(!checkout.join(".greengate").exists());
     answer(&r, &tip_tree, &["a::it"]);
-    let (code, out) = push(true);
+    let (code, out) = push();
     assert_eq!(code, 0, "{out}");
     assert!(calls(&r).contains("binary_id(=a::it)"), "{}", calls(&r));
     r.git(&["worktree", "remove", "--force", checkout.to_str().unwrap()]);
@@ -300,4 +300,160 @@ fn a_trusted_selector_replaces_cargo_test_in_maintenance() {
     let out = json.output();
     assert!(out.contains("\"mode\":\"maintenance\""), "{out}");
     assert!(out.contains("replaced by test-selected"), "{out}");
+}
+
+/// The wiring itself: the real pre-push hook (gates inline) hands a declared
+/// command the pushed tip and the person's worktree, so the request lands
+/// where the person works and the answer binds the tip's tree.
+#[test]
+fn the_real_pre_push_hook_hands_the_tip_and_the_worktree() {
+    let (r, bin) = repo();
+    r.git(&["config", "greengate.pushGates", "inline"]);
+    r.git(&["checkout", "-q", "-b", "feat/x"]);
+    r.stage("crates/a/src/x.rs", "pub fn f() { let _ = 7; }\n");
+    r.commit("feat: unstamped");
+    let tip = String::from_utf8_lossy(&r.git(&["rev-parse", "HEAD"]).stdout)
+        .trim()
+        .to_string();
+    let tip_tree = String::from_utf8_lossy(&r.git(&["rev-parse", "HEAD^{tree}"]).stdout)
+        .trim()
+        .to_string();
+    r.git(&["checkout", "-q", "main"]);
+    let hook = || -> (i32, String) {
+        let mut cmd = common::amont_cmd();
+        cmd.env_remove("GREENGATE_SELECTION");
+        let mut child = cmd
+            .arg("--hooks-dir")
+            .arg(r.path(".git/hooks"))
+            .arg("pre-push")
+            .current_dir(&r.dir)
+            .env("PATH", path_with(&bin))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let line = format!(
+            "refs/heads/feat/x {tip} refs/heads/feat/x {}\n",
+            "0".repeat(40)
+        );
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(line.as_bytes())
+            .expect("write");
+        let out = child.wait_with_output().expect("wait");
+        (
+            out.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let (code, out) = hook();
+    assert_ne!(code, 0, "the unmapped push must be refused: {out}");
+    assert!(out.contains(&format!("tree {tip_tree}")), "{out}");
+    assert!(r.path(".greengate/test-selection-request.md").is_file());
+    answer(&r, &tip_tree, &["a::it"]);
+    let (code, out) = hook();
+    assert_eq!(code, 0, "{out}");
+    assert!(calls(&r).contains("binary_id(=a::it)"), "{}", calls(&r));
+}
+
+/// Phase 2: a declared `cargo-test` that always fails does not run once the
+/// trusted blocking selector replaces it (a skip, never a pairing), and the
+/// stage says which source decided. Without the selector it blocks.
+#[test]
+fn the_replaced_suite_is_skipped_not_paired() {
+    let failing = "pre-commit  cargo-test  *.probe  block  false\n";
+    // The selector's own work is not under test: a script that passes, whose
+    // arguments name the stack the way the real declaration does.
+    let selector = "pre-commit  test-selected  *.probe  block  ./sel.sh test-selected rust\n";
+    let seed = |r: &Repo, conf: &str| {
+        r.stage("greengate.conf", conf);
+        r.stage("a.probe", "x\n");
+        r.stage("sel.sh", "#!/bin/sh\nexit 0\n");
+        common::fixture_exec(&r.path("sel.sh"), "#!/bin/sh\nexit 0\n");
+        let t = r.run(&["trust"]);
+        assert!(t.passed(), "{}", t.output());
+    };
+
+    let control = Repo::new();
+    seed(&control, failing);
+    let blocked = control.hook("pre-commit", &[]);
+    assert!(!blocked.passed(), "{}", blocked.output());
+
+    let r = Repo::new();
+    seed(&r, &format!("{failing}{selector}"));
+    let run = r.hook("pre-commit", &[]);
+    assert!(run.passed(), "{}", run.output());
+    assert!(
+        run.says("replaced by test-selected") && run.says("pre-commit-cargo-test"),
+        "{}",
+        run.output()
+    );
+
+    // Rnd drops the selector too, and says the mode did.
+    let rnd = Repo::new();
+    seed(&rnd, &format!("set mode rnd\n{failing}{selector}"));
+    let run = rnd.hook("pre-commit", &[]);
+    assert!(run.passed(), "{}", run.output());
+    assert!(run.says("skipped by mode rnd"), "{}", run.output());
+    assert!(run.says("pre-commit-test-selected"), "{}", run.output());
+}
+
+/// Phase 2: the replacement is a skip, so the tree's stamps carry
+/// `test-selected` and never `cargo-test`: a pairing would stamp it (and the
+/// signed attestation would name it, which lets CI skip its full suite).
+#[test]
+fn a_maintenance_pass_stamps_the_selector_and_never_the_full_suite() {
+    let r = Repo::new();
+    r.stage(
+        "greengate.conf",
+        "pre-commit  cargo-test  *.probe  block  false\n\
+         pre-commit  test-selected  *.probe  block  ./sel.sh test-selected rust\n",
+    );
+    common::fixture_exec(&r.path("sel.sh"), "#!/bin/sh\nexit 0\n");
+    r.stage("sel.sh", "#!/bin/sh\nexit 0\n");
+    r.stage("a.probe", "x\n");
+    r.commit("chore: seed");
+    for verb in ["trust", "init"] {
+        let out = common::amont_cmd()
+            .arg(verb)
+            .current_dir(&r.dir)
+            .stdin(Stdio::null())
+            .output()
+            .expect("greengate");
+        assert!(out.status.success(), "greengate {verb} failed");
+    }
+    let run = common::amont_cmd()
+        .args(["run", "--stamp"])
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run --stamp");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success(), "{said}");
+    let stamps = common::amont_cmd()
+        .args(["stamps", "--json"])
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("stamps");
+    let stamps = String::from_utf8_lossy(&stamps.stdout).into_owned();
+    assert!(
+        stamps.contains("\"pre-commit-test-selected\":\"stamped\""),
+        "{stamps}"
+    );
+    assert!(
+        !stamps.contains("\"pre-commit-cargo-test\":\"stamped\""),
+        "the replaced suite must not be stamped: {stamps}"
+    );
 }

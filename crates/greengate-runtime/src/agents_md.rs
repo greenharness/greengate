@@ -70,9 +70,9 @@ pull request.\n\
 /// mode paragraph it describes what the file declares, trusted or not.
 fn selector_paragraph(
     mode: Option<crate::project_mode::ProjectMode>,
-    declared: bool,
+    declared: Option<crate::test_select::Stack>,
 ) -> &'static str {
-    if !declared || mode == Some(crate::project_mode::ProjectMode::Rnd) {
+    if declared.is_none() || mode == Some(crate::project_mode::ProjectMode::Rnd) {
         return "";
     }
     "Tests run through `greengate test-selected`, which picks the tests a\n\
@@ -89,15 +89,15 @@ pub fn generate_block_for(
     settings: &crate::config::Settings,
     mode: Option<crate::project_mode::ProjectMode>,
 ) -> String {
-    generate_block_with(settings, mode, false)
+    generate_block_with(settings, mode, None)
 }
 
-/// [`generate_block_for`], also saying whether the manifest declares a
-/// `test-selected` gate.
+/// [`generate_block_for`], also saying which stack the manifest's
+/// `test-selected` gate serves, when it declares one.
 pub fn generate_block_with(
     settings: &crate::config::Settings,
     mode: Option<crate::project_mode::ProjectMode>,
-    selector: bool,
+    selector: Option<crate::test_select::Stack>,
 ) -> String {
     let mode_paragraph = format!(
         "{}{}",
@@ -332,24 +332,25 @@ fn desired_with(existing: &str, block: &str) -> Result<String, MarkerState> {
 pub fn write(settings: &crate::config::Settings, path: &Path) -> Result<(), String> {
     write_with(
         path,
-        &generate_block_with(
-            settings,
-            declared_mode_beside(path),
-            declares_selector_beside(path),
-        ),
+        &generate_block_with(settings, declared_mode_beside(path), selector_beside(path)),
     )
 }
 
-/// Does the manifest beside `path` declare a `test-selected` gate, trusted
-/// or not (the block must not differ between machines)?
-fn declares_selector_beside(path: &Path) -> bool {
+/// The stack of the `test-selected` gate the manifest beside `path`
+/// declares, trusted or not (the block must not differ between machines).
+fn selector_beside(path: &Path) -> Option<crate::test_select::Stack> {
     let root = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     crate::manifest::read_lines(root)
         .iter()
-        .any(|l| l.is_check() && l.name() == crate::project_mode::SELECTOR)
+        .find_map(|l| match l {
+            crate::manifest::Line::Usable(d) if d.name == crate::project_mode::SELECTOR => {
+                crate::test_select::Stack::of_command(&d.args)
+            }
+            _ => None,
+        })
 }
 
 /// The mode the manifest beside `path` (the repository root holding
@@ -394,11 +395,7 @@ pub enum CheckResult {
 pub fn check(settings: &crate::config::Settings, path: &Path) -> Result<CheckResult, String> {
     check_with(
         path,
-        &generate_block_with(
-            settings,
-            declared_mode_beside(path),
-            declares_selector_beside(path),
-        ),
+        &generate_block_with(settings, declared_mode_beside(path), selector_beside(path)),
     )
 }
 
@@ -679,16 +676,17 @@ mod tests {
     fn the_selector_paragraph_appears_only_for_a_declared_selector() {
         use crate::project_mode::ProjectMode;
         let s = test_settings();
-        let para = selector_paragraph(None, true);
+        let rust = Some(crate::test_select::Stack::Rust);
+        let para = selector_paragraph(None, rust);
         assert!(para.contains("test-selection.md"));
-        assert_eq!(generate_block_with(&s, None, false), generate_block(&s));
+        assert_eq!(generate_block_with(&s, None, None), generate_block(&s));
         assert_eq!(
-            generate_block_with(&s, None, true).replace(para, ""),
+            generate_block_with(&s, None, rust).replace(para, ""),
             generate_block(&s)
         );
-        let maint = generate_block_with(&s, Some(ProjectMode::Maintenance), true);
+        let maint = generate_block_with(&s, Some(ProjectMode::Maintenance), rust);
         assert!(maint.find("project mode `maintenance`").unwrap() < maint.find(para).unwrap());
-        assert!(!generate_block_with(&s, Some(ProjectMode::Rnd), true).contains(para));
+        assert!(!generate_block_with(&s, Some(ProjectMode::Rnd), rust).contains(para));
         for line in para.lines() {
             assert!(line.chars().count() <= 80, "{line:?} is wider than 80");
         }

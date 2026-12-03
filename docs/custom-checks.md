@@ -698,8 +698,10 @@ greengate.selection full` (sticky; undo with `git config --unset
 greengate.selection`). Any other value is a usage error.
 
 **Exit codes**: 0 passed, 1 the selected tests failed, 2 usage, 3 an answer
-is needed (none, stale, empty, or an unknown id), 4 a tool is missing
-(`cargo install cargo-nextest --locked`; `npm i -D vitest`). Every run ends
+is needed (none, stale, empty, or an unknown id), 4 a tool the
+selection needs is missing or cannot answer (`cargo install cargo-nextest
+--locked`; `npm i -D vitest`; `cargo metadata` or `nextest list` failing).
+A test runner killed by a signal exits `128` plus the signal. Every run ends
 with one stderr line, `test-selected: <select|select+answer|ask|full>
 selected=<n> answered=<m> unmapped=<k> <secs>s`.
 

@@ -30,12 +30,14 @@ pub const REQUEST: &str = ".greengate/test-selection-request.md";
 pub const SELECTION_ENV: &str = "GREENGATE_SELECTION";
 /// The escape, as a sticky git config key.
 pub const SELECTION_KEY: &str = "greengate.selection";
-/// Set by `External::execute` at pre-push: the pushed tip.
-pub const PUSHED_COMMIT_ENV: &str = "GREENGATE_PUSHED_COMMIT";
-/// Set by `External::execute`: the worktree the person works in, where the
-/// answer is written (a rehearsal snapshot's source, else the root).
-pub const WORKTREE_ENV: &str = "GREENGATE_WORKTREE";
+// Set by `External::execute`, which owns them (the executor is the inner
+// mechanism; this gate is one reader of it).
+pub use crate::manifest::{PUSHED_COMMIT_ENV, WORKTREE_ENV};
 
+/// The exit codes are the subcommand's contract (docs/custom-checks.md):
+/// `1` only ever means the selected tests failed; a tool or fact the
+/// selector needs and cannot get is `4`, so a hook never reads a missing
+/// tool as a red test.
 pub const EXIT_PASS: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
@@ -93,6 +95,25 @@ pub enum Stack {
     Vitest,
 }
 
+impl Stack {
+    /// The word a declaration and a command line name the stack by.
+    pub fn parse(word: &str) -> Option<Stack> {
+        match word {
+            "rust" => Some(Stack::Rust),
+            "vitest" => Some(Stack::Vitest),
+            _ => None,
+        }
+    }
+
+    /// The stack a declared command line serves: the word after
+    /// `test-selected` in `greengate test-selected <stack> -- ...`. One
+    /// reader, shared by the subcommand's own parse and by the policy.
+    pub fn of_command(args: &[String]) -> Option<Stack> {
+        let at = args.iter().position(|a| a == "test-selected")?;
+        Stack::parse(args.get(at + 1)?)
+    }
+}
+
 /// Which hook the gate runs under, read from what greengate handed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage {
@@ -130,8 +151,7 @@ pub fn parse_args(args: &[OsString]) -> Result<Args, String> {
         let a = a.to_str().ok_or("arguments must be UTF-8")?;
         match a {
             "--full" => full_flag = true,
-            "rust" if stack.is_none() => stack = Some(Stack::Rust),
-            "vitest" if stack.is_none() => stack = Some(Stack::Vitest),
+            word if stack.is_none() && Stack::parse(word).is_some() => stack = Stack::parse(word),
             other if other.starts_with('-') => return Err(format!("unknown flag {other:?}")),
             other => {
                 return Err(format!(
@@ -162,14 +182,9 @@ pub fn parse_args(args: &[OsString]) -> Result<Args, String> {
 /// greengate.selection`. Only `full` is a value; anything else is a usage
 /// error, so a typo never silently selects.
 pub fn full_requested(
-    flag: bool,
-    env: Option<&str>,
-    config: Option<&str>,
+    sources: [(Option<&str>, &'static str); 3],
 ) -> Result<Option<&'static str>, String> {
-    if flag {
-        return Ok(Some("--full"));
-    }
-    for (value, source) in [(env, SELECTION_ENV), (config, SELECTION_KEY)] {
+    for (value, source) in sources {
         match value.map(str::trim) {
             None | Some("") => continue,
             Some("full") => return Ok(Some(source)),
@@ -181,7 +196,8 @@ pub fn full_requested(
 
 /// Wrap `line` to [`WIDTH`] columns, continuation lines indented by two. A
 /// word longer than a line is shortened in its middle.
-fn fit(line: &str, out: &mut Vec<String>) {
+fn fit(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let shorten = |w: &str, room: usize| -> String {
         let chars: Vec<char> = w.chars().collect();
         if chars.len() <= room {
@@ -200,7 +216,7 @@ fn fit(line: &str, out: &mut Vec<String>) {
         let room = if cur.is_empty() {
             WIDTH
         } else {
-            WIDTH - cur.chars().count() - 1
+            WIDTH.saturating_sub(cur.chars().count() + 1)
         };
         let word = shorten(word, WIDTH - 2);
         if word.chars().count() <= room {
@@ -214,6 +230,7 @@ fn fit(line: &str, out: &mut Vec<String>) {
         }
     }
     out.push(cur);
+    out
 }
 
 /// Everything the request names.
@@ -243,68 +260,76 @@ pub fn render_request(r: &Request, cap: Option<usize>) -> Vec<String> {
             if n == 1 { "" } else { "s" }
         ),
     };
-    fit(&head, &mut out);
+    out.extend(fit(&head));
     out.push("# Test selection needed".into());
     out.push(format!("tree {}", r.tree));
     if let Some(cause) = &r.cause {
-        fit(cause, &mut out);
+        out.extend(fit(cause));
     }
     out.push(format!("## Changed ({} files)", r.changed.len()));
     let shown = cap.unwrap_or(usize::MAX).min(r.changed.len());
     for (path, stat) in &r.changed[..shown] {
-        fit(format!("{path}  {stat}").trim_end(), &mut out);
+        out.extend(fit(format!("{path}  {stat}").trim_end()));
     }
     if shown < r.changed.len() {
-        fit(
-            &format!("... and {} more, see {REQUEST}", r.changed.len() - shown),
-            &mut out,
-        );
+        out.extend(fit(&format!(
+            "... and {} more, see {REQUEST}",
+            r.changed.len() - shown
+        )));
     }
     out.push("## Selected by the tool".into());
     if r.selection.picks.is_empty() {
         out.push("nothing".into());
     }
     for p in &r.selection.picks {
-        fit(&p.label, &mut out);
+        out.extend(fit(&p.label));
     }
     if !r.selection.unmapped.is_empty() {
         out.push("## Could not map".into());
         for u in &r.selection.unmapped {
-            fit(&format!("{}: {}", u.path, u.why), &mut out);
+            out.extend(fit(&format!("{}: {}", u.path, u.why)));
         }
     }
     out.push("## Answer".into());
-    fit(
-        &format!("Write {ANSWER}: first line `tree {}`, then", r.tree),
-        &mut out,
-    );
+    out.extend(fit(&format!(
+        "Write {ANSWER}: first line `tree {}`, then",
+        r.tree
+    )));
     match r.stack {
         Stack::Rust => {
-            fit(
+            out.extend(fit(
                 "one test id per line as `cargo nextest list` prints it",
-                &mut out,
-            );
-            fit(
+            ));
+            out.extend(fit(
                 "(`<binary-id>`, `<binary-id> <test>`, or `<binary-id> <module>::`),",
-                &mut out,
-            );
-            fit("or `none`.", &mut out);
+            ));
+            out.extend(fit("or `none`."));
         }
-        Stack::Vitest => fit("one test file per line, or `none`.", &mut out),
+        Stack::Vitest => out.extend(fit("one test file per line, or `none`.")),
     }
-    fit(
+    out.extend(fit(
         "greengate runs the tool's tests plus yours; an answer never removes one.",
-        &mut out,
-    );
-    fit(
-        &format!("Or run the whole suite: {}", r.stage.escape()),
-        &mut out,
-    );
-    fit(
+    ));
+    out.extend(fit(&format!(
+        "Or run the whole suite: {}",
+        r.stage.escape()
+    )));
+    out.extend(fit(
         "or git config greengate.selection full (undo: git config --unset greengate.selection).",
-        &mut out,
-    );
+    ));
     out
+}
+
+/// Write the full request under `worktree` and say its capped form on stderr.
+/// A failed write is said, never swallowed: the person is told to read a file.
+fn publish_request(worktree: &Path, req: &Request) {
+    let full_text = render_request(req, None).join("\n") + "\n";
+    if let Err(e) = write_atomic(worktree, REQUEST, &full_text) {
+        say(&format!("test-selected: could not write {REQUEST}: {e}"));
+    }
+    for line in render_request(req, Some(LIST_CAP)) {
+        say(&line);
+    }
 }
 
 /// Write `text` to `rel` under `worktree` through a temporary file and a
@@ -333,6 +358,10 @@ struct Context {
     worktree: PathBuf,
     /// `GIT_INDEX_FILE` for this repository's commit, when it is ours.
     index: Option<OsString>,
+    /// Staged paths holding a newline, which `GREENGATE_FILES` (one path a
+    /// line) cannot carry whole. Read from the index with `-z`, at commit
+    /// only: at pre-push the list arrives already split, and the limit stands.
+    newline_paths: Vec<String>,
 }
 
 fn git_out(args: &[&str], index: Option<&OsString>) -> Option<String> {
@@ -397,12 +426,27 @@ fn context() -> Context {
         .map(PathBuf::from)
         .or_else(|| git_out(&["rev-parse", "--show-toplevel"], None).map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));
+    let newline_paths = match (&stage, &index) {
+        (Stage::Commit, Some(_)) => git_out(
+            &["diff", "--cached", "--name-only", "-z", "HEAD"],
+            index.as_ref(),
+        )
+        .map(|s| {
+            s.split('\0')
+                .filter(|p| p.contains('\n'))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default(),
+        _ => Vec::new(),
+    };
     Context {
         stage,
         files,
         tree,
         worktree,
         index,
+        newline_paths,
     }
 }
 
@@ -443,6 +487,14 @@ fn run(program: &str, args: &[String]) -> Option<i32> {
     let mut cmd = Command::new(crate::hooks::common::program(program));
     cmd.args(args).stdin(Stdio::null());
     let status = cmd.status().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            // The shell's own reading: a child killed by a signal is 128 + it.
+            return Some(128 + sig);
+        }
+    }
     Some(status.code().unwrap_or(EXIT_FAILED))
 }
 
@@ -465,6 +517,7 @@ fn run_full(args: &Args) -> i32 {
 /// Every line greengate says goes to stderr; a closed pipe is not a panic.
 fn say(line: &str) {
     use std::io::Write;
+    // A closed stderr (EPIPE) must not turn a verdict into a panic.
     let _ = writeln!(std::io::stderr(), "{}", crate::ui::sanitize(line));
 }
 
@@ -481,8 +534,13 @@ fn summary(
     ));
 }
 
-fn locked(args: &Args) -> bool {
-    args.full_command.iter().any(|a| a == "--locked")
+/// `--locked`, when the full command the repository declared uses it, so the
+/// selected run resolves dependencies the way the full one does.
+fn locked(args: &Args) -> Option<&'static str> {
+    args.full_command
+        .iter()
+        .any(|a| a == "--locked")
+        .then_some("--locked")
 }
 
 /// The command: parse, decide full or select, ask back when needed, run.
@@ -492,13 +550,18 @@ pub fn command(raw: &[OsString]) -> i32 {
         Ok(a) => a,
         Err(why) => {
             say(&format!("greengate test-selected: {why}"));
+            // Best effort, as `say`: the exit code is the verdict.
             let _ = std::io::Write::write_all(&mut std::io::stderr(), USAGE.as_bytes());
             return EXIT_USAGE;
         }
     };
     let env = std::env::var(SELECTION_ENV).ok();
     let config = crate::git::stdout(&["config", "--get", SELECTION_KEY]);
-    match full_requested(args.full_flag, env.as_deref(), config.as_deref()) {
+    match full_requested([
+        (args.full_flag.then_some("full"), "--full"),
+        (env.as_deref(), SELECTION_ENV),
+        (config.as_deref(), SELECTION_KEY),
+    ]) {
         Err(why) => {
             say(&format!("greengate test-selected: {why}"));
             return EXIT_USAGE;
@@ -518,7 +581,7 @@ pub fn command(raw: &[OsString]) -> i32 {
     let ctx = context();
     let Some(tree) = ctx.tree.clone() else {
         say("greengate test-selected: git could not name the gated tree");
-        return EXIT_FAILED;
+        return EXIT_TOOL;
     };
     let (files, no_list) = match &ctx.files {
         Ok(f) => (f.clone(), None),
@@ -535,7 +598,7 @@ pub fn command(raw: &[OsString]) -> i32 {
                 .unwrap_or_else(|| PathBuf::from("."));
             let Some(ws) = rust::workspace_from_metadata(&meta, &root) else {
                 say("greengate test-selected: could not read `cargo metadata`");
-                return EXIT_FAILED;
+                return EXIT_TOOL;
             };
             rust::select(&ws, &files)
         }
@@ -547,7 +610,7 @@ pub fn command(raw: &[OsString]) -> i32 {
             match args.stack {
                 Stack::Rust => run_or_tool(
                     "cargo",
-                    &nextest_args("run", locked(&args), Some("all()")),
+                    &nextest_run_args(locked(&args), "all()"),
                     "cargo install cargo-nextest --locked",
                 ),
                 Stack::Vitest => run_vitest(&["run".into()]),
@@ -558,8 +621,15 @@ pub fn command(raw: &[OsString]) -> i32 {
         summary("full", 0, 0, 0, started);
         return code;
     }
-    // A path with a newline cannot travel in GREENGATE_FILES; it shows as
-    // pieces no selector knows, and those are cannot-map below.
+    // A path with a newline cannot travel whole in GREENGATE_FILES: at commit
+    // it is read from the index and is cannot-map; at pre-push it shows as
+    // pieces no selector knows, which are cannot-map as well.
+    for path in &ctx.newline_paths {
+        selection.unmapped.push(Unmapped {
+            path: path.replace('\n', "\\n"),
+            why: "its name contains a newline".into(),
+        });
+    }
     let answer_path = ctx.worktree.join(ANSWER);
     let answer = answer::read(&answer_path, &tree);
     let needs_answer = !selection.unmapped.is_empty() || no_list.is_some();
@@ -577,7 +647,10 @@ pub fn command(raw: &[OsString]) -> i32 {
                 answer::Answer::Empty => Some(format!(
                     "{ANSWER} names no test id and not `none`."
                 )),
-                _ => None,
+                answer::Answer::Unreadable(why) => {
+                    Some(format!("{ANSWER} could not be read: {why}."))
+                }
+                answer::Answer::Missing | answer::Answer::Given { .. } => None,
             };
             let changed = numstat(&ctx, &files);
             let req = Request {
@@ -589,13 +662,7 @@ pub fn command(raw: &[OsString]) -> i32 {
                 no_list,
                 stack: args.stack,
             };
-            let full_text = render_request(&req, None).join("\n") + "\n";
-            if let Err(e) = write_atomic(&ctx.worktree, REQUEST, &full_text) {
-                say(&format!("test-selected: could not write {REQUEST}: {e}"));
-            }
-            for line in render_request(&req, Some(LIST_CAP)) {
-                say(&line);
-            }
+            publish_request(&ctx.worktree, &req);
             summary(
                 "ask",
                 selection.picks.len(),
@@ -608,7 +675,7 @@ pub fn command(raw: &[OsString]) -> i32 {
     };
     let answered = ids.len();
     let code = match args.stack {
-        Stack::Rust => run_rust(&args, &mut selection, &ids),
+        Stack::Rust => run_rust(&args, &selection, &ids),
         Stack::Vitest => run_vitest_selection(&selection, &ids, &tree, &ctx, &args),
     };
     summary(
@@ -637,19 +704,20 @@ fn cargo_metadata() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn nextest_args(verb: &str, locked: bool, filter: Option<&str>) -> Vec<String> {
-    let mut a: Vec<String> = vec!["nextest".into(), verb.into(), "--workspace".into()];
-    if locked {
-        a.push("--locked".into());
-    }
-    if verb == "run" {
-        a.push("--no-tests=pass".into());
-    } else {
-        a.extend(["--message-format".into(), "oneline".into()]);
-    }
-    if let Some(f) = filter {
-        a.extend(["-E".into(), f.into()]);
-    }
+/// `cargo nextest list`, one `<binary-id> <test>` a line.
+fn nextest_list_args(lock: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = vec!["nextest".into(), "list".into(), "--workspace".into()];
+    a.extend(lock.map(str::to_string));
+    a.extend(["--message-format".into(), "oneline".into()]);
+    a
+}
+
+/// `cargo nextest run` of the tests `filter` (a filterset) selects.
+fn nextest_run_args(lock: Option<&str>, filter: &str) -> Vec<String> {
+    let mut a: Vec<String> = vec!["nextest".into(), "run".into(), "--workspace".into()];
+    a.extend(lock.map(str::to_string));
+    a.push("--no-tests=pass".into());
+    a.extend(["-E".into(), filter.into()]);
     a
 }
 
@@ -673,11 +741,14 @@ fn run_or_tool(program: &str, args: &[String], install: &str) -> i32 {
     match run(program, args) {
         Some(0) => EXIT_PASS,
         Some(_) => EXIT_FAILED,
-        None => EXIT_TOOL,
+        None => {
+            say(&format!("test-selected: could not start {program}"));
+            EXIT_TOOL
+        }
     }
 }
 
-fn run_rust(args: &Args, selection: &mut Selection, ids: &[String]) -> i32 {
+fn run_rust(args: &Args, selection: &Selection, ids: &[String]) -> i32 {
     if !nextest_present() {
         say("test-selected: cargo-nextest is missing: cargo install cargo-nextest --locked, or run the full suite with GREENGATE_SELECTION=full");
         return EXIT_TOOL;
@@ -689,7 +760,7 @@ fn run_rust(args: &Args, selection: &mut Selection, ids: &[String]) -> i32 {
         .collect();
     if !ids.is_empty() {
         let out = Command::new(crate::hooks::common::program("cargo"))
-            .args(nextest_args("list", locked(args), None))
+            .args(nextest_list_args(locked(args)))
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output();
@@ -697,7 +768,7 @@ fn run_rust(args: &Args, selection: &mut Selection, ids: &[String]) -> i32 {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
             _ => {
                 say("test-selected: `cargo nextest list` failed; the answered ids cannot be checked");
-                return EXIT_FAILED;
+                return EXIT_TOOL;
             }
         };
         let unknown = rust::unknown_ids(ids, &listed);
@@ -724,7 +795,7 @@ fn run_rust(args: &Args, selection: &mut Selection, ids: &[String]) -> i32 {
         ids.len()
     ));
     let expr = filters.join(" or ");
-    match run("cargo", &nextest_args("run", locked(args), Some(&expr))) {
+    match run("cargo", &nextest_run_args(locked(args), &expr)) {
         Some(0) => EXIT_PASS,
         Some(_) => EXIT_FAILED,
         None => EXIT_TOOL,
@@ -743,6 +814,20 @@ fn vitest_command() -> (String, Vec<String>) {
 
 fn run_vitest(extra: &[String]) -> i32 {
     let (program, mut args) = vitest_command();
+    // `npx --no-install` exits 1 for an absent vitest, which would read as a
+    // red test: ask it first, quietly.
+    if program == "npx" {
+        let probe = Command::new(crate::hooks::common::program("npx"))
+            .args(["--no-install", "vitest", "--version"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !probe.is_ok_and(|s| s.success()) {
+            say("test-selected: vitest is missing: npm i -D vitest, or run the full suite with GREENGATE_SELECTION=full");
+            return EXIT_TOOL;
+        }
+    }
     args.extend(extra.iter().cloned());
     match run(&program, &args) {
         Some(0) => EXIT_PASS,
@@ -761,7 +846,16 @@ fn run_vitest_selection(
     ctx: &Context,
     args: &Args,
 ) -> i32 {
-    let missing: Vec<&String> = ids.iter().filter(|f| !Path::new(f).is_file()).collect();
+    // An answered id is a path inside the tree under test (the cwd): an
+    // absolute or `..` path is never one, whatever the answer file says.
+    let inside = |f: &str| {
+        let p = Path::new(f);
+        p.is_relative()
+            && p.components()
+                .all(|c| !matches!(c, std::path::Component::ParentDir))
+            && p.is_file()
+    };
+    let missing: Vec<&String> = ids.iter().filter(|f| !inside(f)).collect();
     if !missing.is_empty() {
         say("test-selected: answered test files that do not exist here:");
         for f in missing {
@@ -785,6 +879,7 @@ fn run_vitest_selection(
         let ran = std::fs::read_to_string(&report)
             .ok()
             .and_then(|r| vitest::files_run(&r));
+        // Best effort: the report is a temporary file, and a leftover is harmless.
         let _ = std::fs::remove_file(&report);
         if code != EXIT_PASS {
             return code;
@@ -820,11 +915,7 @@ fn run_vitest_selection(
                     no_list: None,
                     stack: args.stack,
                 };
-                let text = render_request(&req, None).join("\n") + "\n";
-                let _ = write_atomic(&ctx.worktree, REQUEST, &text);
-                for line in render_request(&req, Some(LIST_CAP)) {
-                    say(&line);
-                }
+                publish_request(&ctx.worktree, &req);
                 return EXIT_ANSWER;
             }
         }
@@ -861,18 +952,37 @@ mod tests {
 
     #[test]
     fn the_flag_beats_the_environment_which_beats_git_config() {
-        assert_eq!(full_requested(true, Some("nope"), None), Ok(Some("--full")));
+        let ask = |flag: bool, env, config| {
+            full_requested([
+                (flag.then_some("full"), "--full"),
+                (env, SELECTION_ENV),
+                (config, SELECTION_KEY),
+            ])
+        };
+        assert_eq!(ask(true, Some("nope"), None), Ok(Some("--full")));
         assert_eq!(
-            full_requested(false, Some("full"), Some("full")),
+            ask(false, Some("full"), Some("full")),
             Ok(Some(SELECTION_ENV))
         );
-        assert_eq!(
-            full_requested(false, None, Some("full")),
-            Ok(Some(SELECTION_KEY))
+        assert_eq!(ask(false, None, Some("full")), Ok(Some(SELECTION_KEY)));
+        assert_eq!(ask(false, Some(""), None), Ok(None));
+        assert!(ask(false, Some("narrow"), None).is_err());
+        assert!(ask(false, None, Some("ful")).is_err());
+    }
+
+    /// A line that exactly fills the width, followed by another word, must
+    /// wrap, never underflow the room (a word is at most `WIDTH - 2` wide, so
+    /// `a` plus one such word is exactly `WIDTH`).
+    #[test]
+    fn a_line_exactly_as_wide_as_the_width_wraps_cleanly() {
+        let long = "x".repeat(WIDTH - 2);
+        let lines = fit(&format!("a {long} q"));
+        assert_eq!(lines[0].chars().count(), WIDTH, "{lines:?}");
+        assert_eq!(lines[1], "  q", "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.chars().count() <= WIDTH),
+            "{lines:?}"
         );
-        assert_eq!(full_requested(false, Some(""), None), Ok(None));
-        assert!(full_requested(false, Some("narrow"), None).is_err());
-        assert!(full_requested(false, None, Some("ful")).is_err());
     }
 
     fn request_lines(n_changed: usize, cap: Option<usize>) -> Vec<String> {

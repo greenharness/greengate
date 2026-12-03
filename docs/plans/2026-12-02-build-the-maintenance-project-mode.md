@@ -234,8 +234,8 @@ today.
 
 ## Phases
 
-- [ ] Phase 1 — the `test-selected` command and its inputs, one PR, inert
-  until declared: `crates/greengate-runtime/src/test_select.rs`,
+- [ ] Phase 1 — the `test-selected` command and its inputs, inert until
+  declared, the same PR as Phase 2: `crates/greengate-runtime/src/test_select.rs`,
   `crates/greengate-runtime/src/test_select/rust.rs`,
   `crates/greengate-runtime/src/test_select/vitest.rs`,
   `crates/greengate-runtime/src/test_select/answer.rs`,
@@ -247,12 +247,14 @@ today.
   `crates/greengate/tests/it/main.rs`, `docs/custom-checks.md`,
   `changes/test-selected.md`
 - [ ] Phase 2 — after t09's `set mode` merges, rebased onto it: the
-  Maintenance drop and the AGENTS.md paragraph, second PR:
+  Maintenance drop and the AGENTS.md paragraph (the same PR as Phase 1, see
+  the Decision log):
   `crates/greengate-runtime/src/project_mode.rs`,
-  `crates/greengate-runtime/src/config.rs`,
+  `crates/greengate-runtime/src/policy.rs` (the trusted declarations),
+  `crates/greengate-runtime/src/lib.rs` and `dispatch.rs` (the three
+  readers of the drop),
   `crates/greengate-runtime/src/agents_md.rs`,
-  `crates/greengate/tests/it/test_selected.rs`,
-  `crates/greengate/tests/it/agents_md.rs`, `docs/custom-checks.md`,
+  `crates/greengate/tests/it/test_selected.rs`, `docs/custom-checks.md`,
   `changes/maintenance-drops-full-suite.md`
 - [ ] Phase 3 — release greengate, the minor after t09's (`tag-release`):
   `Cargo.toml`, `CHANGELOG.md`; then `brew upgrade greengate` on this
@@ -294,10 +296,34 @@ today.
   `greengate-fleet` (bin + tests) depend on `greengate-runtime`, which
   depends on `greenharness-quiet` and `greenharness-slots`. So every
   member's `src/` is reachable from an integration test binary. Only a
-  `tests/` change or a `*.md` change maps without asking; a build file runs
+  `tests/` change or a `*.md` change outside a crate maps without asking (a
+  `*.md` inside a crate is cannot-map); a build file runs
   the full suite. This is t02's decided granularity (module path plus
   ask-back), not a defect for t10 to count as one; the saving is the suite
   narrowed to the unit module plus the binaries the answer names.
+- 2026-12-02 — One PR for Phases 1 and 2, not two: t09 merged before the
+  code was ready to push, so Phase 2 rebased onto it and the two halves are
+  one reviewed diff, release 6.5.0's successor. The Phase 2 file list above
+  is what the diff touches (`config.rs` was not needed: the drop reads the
+  policy, not a new setting).
+- 2026-12-02 — The drop is computed once, in `project_mode::replaced_by_selection`,
+  from the trusted `Policy.selections` (parsed beside the policy lines, the
+  stack read by `test_select::Stack::of_command`, the same reader the
+  subcommand parses with). `configured_skips`, `announce_skips` and
+  `gather_checks` read it rather than re-deriving it; a declaration whose
+  stack the selector does not serve leaves the full gate in place and says
+  so as a policy note.
+- 2026-12-02 — Implementation review (rework) and four profile reviews
+  accepted: `*.md` inside a crate is cannot-map (the plan said so; the code
+  ignored it), a tool the selector cannot reach is exit 4 and never 1, a
+  signalled runner exits 128+signal, an unreadable answer is not "no
+  answer", a newline path is cannot-map at commit (read from the index with
+  `-z`; at pre-push the list arrives split and the limit stands), `fit` no
+  longer underflows at 80 columns. Declined, with reasons: typed exit and
+  error enums (the exit codes are the documented CLI contract, one place),
+  one shared drop-result type for the three readers (the drop is computed once
+  in `replaced_by_selection`; t09's own mode drops are read the same three
+  ways).
 - 2026-12-02 — Implemented directly, not through relais: one design across
   the selector, the answer protocol and the gate wiring, with an ordering
   against t09's release.
@@ -329,7 +355,19 @@ today.
 - Phase 1, vitest, read-only on social-planner: a source file with related
   tests → those test files run; a file outside the graph → cannot-map
   request. → <observed>
-- Phase 2, automated in `tests/it/test_selected.rs`: after a maintenance pass the attestation and `passed` omit `cargo-test`, and the test fails if the drop is paired instead of skipped; `spawn_budget` stays green with the gate declared; a pre-push in a tip checkout reads the answer from the source worktree, never the checkout.
+- Phase 2, automated in `tests/it/test_selected.rs`:
+  `the_replaced_suite_is_skipped_not_paired` (a declared `cargo-test` that
+  always fails blocks without the selector, and does not run with it: it is
+  skipped, never paired, and the stage says `replaced by test-selected`; in
+  `rnd` the mode drops both), `the_real_pre_push_hook_hands_the_tip_and_the_worktree`
+  (the real hook with the gates inline runs the declared command with the
+  pushed tip and the person's worktree), and the unit tests of
+  `replaced_by_selection`; `a_maintenance_pass_stamps_the_selector_and_never_the_full_suite`
+  (after `run --stamp`, `stamps` carries `test-selected` and not `cargo-test`:
+  what tells a skip from a pairing); and `spawn_budget`'s
+  `declaring_the_selector_adds_no_git_spawn` (the same git spawn count with
+  the gate declared and trusted as with a `skip cargo-test` line beside one
+  other kept gate): the policy read adds no process.
 - Phase 2: a scratch repository with the declaration trusted → `greengate
   list` shows `pre-push-cargo-test` replaced by test-selected; `greengate run
   pre-push` runs no full suite and says so; with `set mode rnd` →
@@ -343,4 +381,4 @@ today.
 
 ## Outcome
 
-<!-- panel: repos=amont adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=17b3d4747189 -->
+<!-- panel: repos=amont adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=21a887532162 -->

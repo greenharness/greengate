@@ -27,16 +27,15 @@ pub const TEST_GATES: &[&str] = &["run-tests-js", "cargo-test", "go-test", "pyte
 /// a selector is a test gate of its own, and the fast local set drops the
 /// tests. It is not in `TEST_GATES`, because it is a declaration, not a
 /// built-in Heavy gate.
-pub const SELECTOR: &str = "test-selected";
+pub use crate::policy::SELECTOR;
 
 /// The full test gate a stack's selector replaces in `maintenance`: `rust`
 /// narrows `cargo-test`, `vitest` narrows `run-tests-js`. Python and Go have
 /// no selector (t02), so they have no entry and keep the full suite.
-fn gate_of(stack: &str) -> Option<&'static str> {
+fn gate_of(stack: crate::test_select::Stack) -> &'static str {
     match stack {
-        "rust" => Some("cargo-test"),
-        "vitest" => Some("run-tests-js"),
-        _ => None,
+        crate::test_select::Stack::Rust => "cargo-test",
+        crate::test_select::Stack::Vitest => "run-tests-js",
     }
 }
 
@@ -122,10 +121,9 @@ pub fn replaced_by_selection(policy: &Policy, machine: &[String]) -> Vec<&'stati
         if !sel.blocks || skipped(&sel.id) {
             continue;
         }
-        if let Some(gate) = gate_of(&sel.stack) {
-            if !out.contains(&gate) {
-                out.push(gate);
-            }
+        let gate = gate_of(sel.stack);
+        if !out.contains(&gate) {
+            out.push(gate);
         }
     }
     out

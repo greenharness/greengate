@@ -48,13 +48,16 @@ pub struct Policy {
     pub selections: Vec<Selection>,
 }
 
+/// The short name of the declared selector gate (ADR-0094).
+pub const SELECTOR: &str = "test-selected";
+
 /// One declared `test-selected` gate, as the policy needs it.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     /// The full check id, `pre-commit-test-selected` or `pre-push-…`.
     pub id: String,
-    /// The stack the selector serves: `rust` or `vitest`.
-    pub stack: String,
+    /// The stack the selector serves.
+    pub stack: crate::test_select::Stack,
     /// `block` (true) or `warn`: a warning selector replaces nothing.
     pub blocks: bool,
 }
@@ -138,20 +141,23 @@ impl Policy {
             let Line::Usable(d) = line else {
                 continue;
             };
-            if d.name != crate::project_mode::SELECTOR {
+            if d.name != SELECTOR {
                 continue;
             }
-            let Some(stack) = d
-                .args
-                .iter()
-                .position(|a| a == "test-selected")
-                .and_then(|i| d.args.get(i + 1))
-            else {
+            // The same reader the subcommand parses its stack with. A
+            // declaration naming none replaces nothing, and says so: the
+            // full gate stays, and nobody is left guessing why.
+            let Some(stack) = crate::test_select::Stack::of_command(&d.args) else {
+                notes.push(format!(
+                    "{manifest}:{}: {} names no stack the selector serves (rust, vitest); the full test gate stays",
+                    d.lineno,
+                    d.id()
+                ));
                 continue;
             };
             policy.selections.push(Selection {
                 id: d.id(),
-                stack: stack.clone(),
+                stack,
                 blocks: d.severity == Severity::Block,
             });
         }

@@ -336,3 +336,89 @@ fn the_host_key_scan_costs_one_spawn_when_a_tool_runs() {
         "the host-key scan must cost exactly one spawn: {unpinned} unpinned vs {pinned} pinned"
     );
 }
+
+/// A trusted `test-selected` declaration beside a declared `cargo-test` makes
+/// the policy read decide the Maintenance drop, and that read must add no git
+/// process: the commit spawns git exactly as often as when a `skip` line drops
+/// the same gate beside one other kept gate.
+#[cfg(unix)]
+#[test]
+fn declaring_the_selector_adds_no_git_spawn() {
+    use std::os::unix::fs::PermissionsExt;
+    let count_for = |conf: &str| -> usize {
+        let r = Repo::new();
+        r.stage("greengate.conf", conf);
+        let trust = crate::common::amont_cmd()
+            .env_remove("GREENGATE_IDLE_LOAD_SCALE")
+            .arg("trust")
+            .current_dir(&r.dir)
+            .output()
+            .expect("greengate trust");
+        assert!(trust.status.success(), "could not trust the manifest");
+        r.stage("a.txt", "hello\n");
+        let real = String::from_utf8(
+            std::process::Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .expect("sh")
+                .stdout,
+        )
+        .expect("utf8");
+        let real = real.trim();
+        let shims = r.path(".git/gitshim");
+        std::fs::create_dir_all(&shims).expect("mkdir");
+        let count = r.path(".git/git-count");
+        std::fs::write(
+            shims.join("git"),
+            format!(
+                "#!/bin/sh\nprintf x >> {}\nexec {real} \"$@\"\n",
+                count.display()
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(shims.join("git"), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let path = format!(
+            "{}:{}",
+            shims.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = crate::common::amont_cmd()
+            .env_remove("GREENGATE_IDLE_LOAD_SCALE")
+            .args([
+                "--hooks-dir",
+                &r.path(".git/hooks").to_string_lossy(),
+                "pre-commit",
+            ])
+            .current_dir(&r.dir)
+            .env("PATH", path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run pre-commit");
+        assert!(
+            out.status.success(),
+            "pre-commit failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::read_to_string(&count)
+            .map(|s| s.len())
+            .unwrap_or(0)
+    };
+    let base = "pre-commit  cargo-test  *.probe  block  true\n";
+    let selected =
+        format!("{base}pre-commit  test-selected  *.probe  block  greengate test-selected rust\n");
+    // The control drops the same gate by a `skip` line and keeps one other
+    // declared gate: a dropped gate is announced (one `hook.skip` read,
+    // whatever dropped it) and a kept gate is scoped (one `ls-files`). The
+    // selector's drop, with the selector kept, may cost no more than that.
+    let without = count_for(&format!(
+        "{base}skip cargo-test\npre-commit  other  *.probe  block  true\n"
+    ));
+    let with = count_for(&selected);
+    assert!(without > 0, "the shim never ran");
+    assert_eq!(
+        with, without,
+        "declaring test-selected changed the git spawn count"
+    );
+}

@@ -64,4 +64,19 @@ All seats ran on sonnet. Round 1 on body `6f9b3e6b0b7d`, round 2 on
   two, under the sticky `full` key (carried into implementation).
 - **unix**, approve-with-changes (28k, 14 s): the exit code (fixed).
 
+## Delta (implementation changed the plan, 2026-12-03)
+
+- **backend**, approve-with-changes: the rewritten Phase 2 Verification
+  dropped the attestation assertion and the spawn_budget scenario (high,
+  accepted: two tests added, `a_maintenance_pass_stamps_the_selector_and_never_the_full_suite`
+  and `declaring_the_selector_adds_no_git_spawn`); the "declined: one shared
+  drop result" wording contradicted "computed once" (accepted, reworded); a
+  `*.md` inside a crate is cannot-map (accepted, the Decision log qualified);
+  the Phase 1 heading said "one PR" (accepted). Merging Phases 1 and 2 into
+  one PR is acceptable.
+- **lang:rust**, approve-with-changes: the same two highs (accepted, as
+  above); the newline-path rule is covered by unit tests only (carried).
+- Backend's patches were applied as written; the body then changed by those
+  four edits only, and no further round was run (a delta is one round).
+
 codex: not run (programme ticket session).
