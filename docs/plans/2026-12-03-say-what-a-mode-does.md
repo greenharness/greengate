@@ -130,9 +130,9 @@ and `full` are unchanged in every case.
 
 ## Phases
 
-- [ ] Phase 1 — one skip line per stage run: `crates/greengate-runtime/src/dispatch.rs`, `crates/greengate/tests/it/project_mode.rs`
-- [ ] Phase 2 — the AGENTS.md paragraph per mode: `crates/greengate-runtime/src/agents_md.rs`, `AGENTS.md`
-- [ ] Phase 3 — the template names a base it could not fetch: `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`
+- [x] Phase 1 — one skip line per stage run: `crates/greengate-runtime/src/dispatch.rs`, `crates/greengate/tests/it/project_mode.rs`
+- [x] Phase 2 — the AGENTS.md paragraph per mode: `crates/greengate-runtime/src/agents_md.rs`, `AGENTS.md`
+- [x] Phase 3 — the template names a base it could not fetch: `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`
 - [ ] Phase 4 — release note and release: `changes/mode-wording.md`, then the `tag-release` skill's release PR (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`). t15 also releases; whichever tags second takes the next version, and no tag is moved. t15 edits the same templates and `ci_templates.rs` (other hunks; t17's test sits apart from the file's end and from the `every_copy…` list): the second PR to merge rebases on main, re-runs the Phase 1–3 tests and `greengate agents-md --check`, and takes the next version for its release PR.
 
 ## Decision log
@@ -150,22 +150,51 @@ and `full` are unchanged in every case.
   with a ref line, then `greengate land` (owing no gate) with the real
   pre-push hook shim against a bare remote → exactly one `skipped by mode
   rnd` line in each, stdout and stderr merged, no TTY, in the form above
-  → <observed>. A land that owes a declared heavy gate → two, the first
-  inside the rehearsal's frame → <observed>. `rnd_drops_a_declared_commit_time_suite` counts one at
-  pre-commit → <observed>.
+  → observed: pre-push 1, land (no gate owed) 1, form `4 checks skipped by
+  mode rnd: pre-push-run-tests-js, pre-push-cargo-test, pre-push-go-test,
+  pre-push-pytest`; pass. A land that owes a declared heavy gate → two, the first
+  inside the rehearsal's frame → observed: 2, first inside the frame; pass. `rnd_drops_a_declared_commit_time_suite` counts one at
+  pre-commit → one line, pinned; pass.
 - Phase 2: `the_mode_paragraph_appears_only_for_a_declared_mode` checks
   both paragraphs' wording, 80 columns, and the byte-for-byte invariant →
-  <observed>; `greengate agents-md --check` (the worktree's binary) on greengate's own AGENTS.md
-  → <observed>.
+  → observed: pass (17 agents_md unit tests); `greengate agents-md --check`
+  with the worktree's binary → up to date; pass.
 - Phase 3: `a_base_that_cannot_be_fetched_says_so` runs the extracted
   project-mode and pull-request blocks under `set -euo pipefail`
   (`EVENT=pull_request`, `BASE_REF` set) against a local origin, exit 0
   in every case: rnd base → `rnd`, maintenance base
   → `base does not declare rnd yet`, missing branch → `base branch
   release could not be fetched`, and the two templates' blocks are
-  identical → <observed>.
+  identical → observed: rnd → `mode=rnd`, `full=false`; maintenance →
+  `mode=maintenance`, `full=true`, `base does not declare rnd yet`; missing
+  branch → `mode=maintenance`, `full=true`, `base branch release could not
+  be fetched`, git's error on stderr; pass (14 ci_templates tests).
 - Phase 4: the release's tag run concludes `success` and the installed
-  binary reports the new version → <observed>.
+  binary reports the new version → not yet run; after the merge.
+
+## Implementation review
+
+- implementation-review (opus, round 1): approve-with-changes, 2 high (ticks
+  and observed results, now filled), 2 low. Fixed: `announce: bool` became
+  an `Announce` enum; a weak binding was renamed; the test assertions are
+  order- and wrap-insensitive; `pr_mode` cleans up before it asserts;
+  `base_why` is initialised. Kept, with reasons: the two-value switch on
+  `select` stays private behind the two named wrappers.
+- code-review backend, lang:rust, platform, unix, tui (sonnet, round 1):
+  approve or approve-with-changes; every change above traces to one of them.
+  Carried: the fork-PR and real-terminal checks listed below.
+- Round 2 (delta) re-ran implementation-review on the renames and test
+  tightening, see the closing commit.
+
+Carried, to check after the merge: a real fork pull request whose base
+cannot be fetched behaves as in the fixture; the Forgejo runner's log shows
+git's error; `greengate pre-push` in a real terminal prints the one line.
+
+## Decision log
+
+- 2026-12-03 — The fleet pack re-vendored on this branch (`chore(adr)`),
+  because `greentopo add --check` reported it one revision behind; the
+  RULES line this review reads is its sha.
 
 ## Outcome
 
