@@ -258,9 +258,8 @@ fn a_push_reads_the_answer_from_the_source_worktree_and_binds_the_tip_tree() {
     ]);
     assert!(co.status.success(), "worktree for the tip");
     let push = |answer_here: bool| -> (i32, String) {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_greengate"));
-        common::Repo::strip_git_env_impl(&mut cmd);
-        common::Repo::pin_host_env(&mut cmd);
+        let mut cmd = common::amont_cmd();
+        cmd.env_remove("GREENGATE_SELECTION");
         cmd.args(["test-selected", "rust", "--", "cargo", "test"])
             .current_dir(&checkout)
             .env("PATH", path_with(&bin))
