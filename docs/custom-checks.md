@@ -333,7 +333,7 @@ Only these keys are settable: `largeFileWarn`, `largeFileBlock`,
 `snapshotPrepare`, `snapshotDeps`, `snapshotCarry`, `order`, `treeLint`,
 `treeLintSlack`, `treeLintWait`, `treeLintRehearsalTimeout`,
 `snapshotPrepareOutputs`, `planExempt`, `onBusy`, `slotWait`, `executor`,
-`clusterPrepare`, and `minVersion` — the last being the team's version
+`clusterPrepare`, `mode`, and `minVersion` — the last being the team's version
 floor: a binary older than `set minVersion 1.11.0` says so once per stage,
 warn-only, instead of silently lacking the checks the team added since.
 
@@ -373,6 +373,19 @@ prompt shows them. A local `git config greengate.executor local` turns the
 cluster off for one clone; nothing local can turn it on, or name the prepare
 command. See
 [configuration](configuration.md#greengateexecutor--where-a-platformany-gate-runs).
+
+`mode` (`rnd` or `maintenance`) is the repository's project mode
+(decisions ADR-0094). It is strict the same way, and read only from a
+trusted manifest: `git config greengate.mode` is never consulted, and an
+untrusted or absent line means `maintenance`, which narrows nothing. `set
+mode rnd` drops the test gates at both stages: `pre-push-run-tests-js`,
+`pre-push-cargo-test`, `pre-push-go-test`, `pre-push-pytest`, and any
+declared check of the same short name (a `pre-commit cargo-test` line).
+clippy, go-vet, pyright and every other gate still run. A dropped gate is
+announced once per stage (`checks skipped by mode rnd`), is not owed by a
+push or `run --stamp`, and shows in `greengate list` as `skipped via mode
+rnd`. CI runs the full suite on main instead; see
+[CI](ci.md#project-mode-rnd). A mode changes only through a plan.
 
 Any other
 key is refused with its line number — most deliberately `greengate.fix`,

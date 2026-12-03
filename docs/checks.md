@@ -76,7 +76,12 @@ than a bare array.
 
 **Envelope**: `format`, `stage_filter`, `pushed`, `checks`, `commit_style`,
 `branch_style`, `bypasses`, `downgrades`, `conventions_apply`, `installed`,
-`template_dir`.
+`template_dir`, `mode`, `mode_declared`.
+
+**`mode` and `mode_declared`**: the project mode in effect (`rnd` or
+`maintenance`) and the one the manifest's `set mode` line declares, trusted
+or not (`null` when it declares none). They differ when the manifest is not
+trusted; see [CI, project mode rnd](ci.md#project-mode-rnd).
 
 **`installed` and `template_dir`**: whether greengate's six shims are in this
 repository's hooks directory (where git dispatches from) and in the machine's

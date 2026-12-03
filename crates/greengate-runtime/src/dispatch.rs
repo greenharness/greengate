@@ -258,9 +258,14 @@ fn announce_skips(settings: &crate::config::Settings, manifest_file: &str, dropp
     // and held-back get their own sentences. A name both sources suppress
     // is announced as the machine's: the local decision is the nearer one.
     let (machine, _policy) = crate::skips_by_source(settings);
-    let (yours, theirs): (Vec<&&str>, Vec<&&str>) = dropped
+    let (yours, rest): (Vec<&&str>, Vec<&&str>) = dropped
         .iter()
         .partition(|name| machine.iter().any(|s| crate::skip_suppresses(name, s)));
+    // The project mode's drops get their own line: neither this machine nor a
+    // `skip` line decided them, the repository's mode did (ADR-0094).
+    let mode = crate::project_mode::ProjectMode::of(settings.policy());
+    let (by_mode, theirs): (Vec<&&str>, Vec<&&str>) =
+        rest.into_iter().partition(|name| mode.drops_check(name));
     let say = |names: &[&&str], via: &str| {
         if names.is_empty() {
             return;
@@ -275,6 +280,7 @@ fn announce_skips(settings: &crate::config::Settings, manifest_file: &str, dropp
         );
     };
     say(&yours, "hook.skip");
+    say(&by_mode, &format!("mode {mode}"));
     say(&theirs, manifest_file);
 }
 
@@ -292,6 +298,19 @@ fn announce_policy_state(settings: &crate::config::Settings, manifest: &crate::m
     }
     for note in &manifest.policy_notes {
         println!("{} {}", warning_sign(), note);
+    }
+    // A declared mode the policy does not carry (the manifest is not
+    // trusted): the stage runs in `maintenance`, and says why.
+    if manifest.policy_withheld.is_some() {
+        let declared = crate::manifest::declared_mode_in(std::path::Path::new(
+            &crate::hooks::common::repo_root(),
+        ));
+        let effective = crate::project_mode::ProjectMode::of(settings.policy());
+        if declared.is_some_and(|d| d != effective) {
+            if let Some(line) = crate::mode_line(effective, declared, manifest.file_name()) {
+                eprintln!("{} {line}", warning_sign());
+            }
+        }
     }
     // The version floor rides the same two call sites: once per stage,
     // beside the other "this repository expects something you lack" lines.
