@@ -2090,7 +2090,7 @@ fn a_fifo_named_requirements_txt_never_blocks_the_push() {
     let Ok((code, out, sent)) = rx.recv_timeout(FIFO_CHECK_BOUND) else {
         // Release the blocked reader so the child can end, then fail.
         std::thread::spawn(move || {
-            let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+            let _ = std::fs::OpenOptions::new().write(true).open(&fifo); // best effort: an Err means no reader is left to release
         });
         panic!("pre-push-audit-python blocked on a FIFO named requirements.txt");
     };
@@ -2098,7 +2098,7 @@ fn a_fifo_named_requirements_txt_never_blocks_the_push() {
     assert!(sent.is_empty(), "pip-audit ran: {sent}");
     assert!(
         out.contains(
-            "audit-python: requirements.txt is a FIFO, not a regular file — the audit did NOT run"
+            "audit-python: requirements.txt is a FIFO (named pipe), not a regular file — the audit did NOT run"
         ),
         "{out}"
     );
@@ -2134,4 +2134,15 @@ fn a_directory_named_requirements_txt_is_named_by_its_path() {
         "{out}"
     );
     assert!(!out.contains("requirements.txt: requirements.txt"), "{out}");
+
+    // A release push is not blocked either: the directory is named NOT
+    // checked, as any directory the audit could not answer for.
+    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "the audit could not answer in my svc (not a regular file) — NOT checked there"
+        ),
+        "{out}"
+    );
 }

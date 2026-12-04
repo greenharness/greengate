@@ -31,7 +31,7 @@ Refused, before any read. In `requirements_answer`
 (`crates/greengate-runtime/src/hooks/audit.rs`), a `requirements.txt` whose
 `metadata` (symlinks followed) is not a regular file is never opened: the
 hook says `audit-python: <path> is a FIFO, not a regular file — the audit
-did NOT run` (or a directory, a device, a socket) with `Next: remove it,
+did NOT run` (named pipe; or a directory, a device, a socket) with `Next: remove it,
 then git checkout -- <path>` (shell-quoted), and holds the directory back
 as not checked; pip-audit, whose own `-r` would block too, never starts.
 The read that follows goes through f142's `read_include`, so it shares the
@@ -46,7 +46,8 @@ is accepted, as for f142's includes.
 - `a_directory_named_requirements_txt_is_named_by_its_path` pins a nested
   `my svc/requirements.txt` directory: path named once, quoted Next line.
 - Pilot on a scratch repository with a FIFO: this branch returns at once
-  (exit 0); the released 6.10.0 binary was still blocked at 15 s.
+  (exit 0), on a branch and a release tag alike; the released 6.10.0
+  binary was still blocked at 15 s.
 
 Plan: `docs/plans/2026-12-04-f30-audit-python-fifo-requirements.md`.
 

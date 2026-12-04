@@ -1499,12 +1499,15 @@ fn requirements_answer(
     let path = dir.join("requirements.txt");
     // A FIFO, a device or a directory under the tracked name is never
     // opened: a FIFO would block the push waiting for a writer, and so
-    // would pip-audit's own `-r` (f30). `metadata` follows a symlink.
+    // would pip-audit's own `-r` (f30). `metadata` follows a symlink; when
+    // it fails (absent, a dangling link, an unreadable parent) the run goes
+    // on as before f30, and the read below or pip-audit says why.
     if let Some(kind) = std::fs::metadata(&path)
         .ok()
         .and_then(|meta| not_regular_kind(&meta))
     {
         let shown = requirements_path(rel);
+        // Not `say`: its prefix would name the path a second time.
         common::warn(&format!(
             "audit-python: {shown} is {kind}, not a regular file — the audit did NOT run\n  \
              Next: remove it, then `git checkout -- {}`",
@@ -1512,8 +1515,9 @@ fn requirements_answer(
         ));
         return held_back("not a regular file");
     }
-    // The same guard again at the read: what is not a regular file by now
-    // is not opened either (the window between the two is accepted).
+    // `read_include` checks the type again, so a path swapped to a FIFO
+    // since the check above is not opened here either. One swapped after
+    // this read still blocks pip-audit's own open: that window is accepted.
     let text = read_include(&path);
     let mut sources = match text.as_deref() {
         Some(text) => file_sources(text, "requirements.txt", dir, &read_include),
@@ -2588,7 +2592,7 @@ fn host_of(url: &str) -> String {
 const INCLUDE_DEPTH: usize = 8;
 
 /// What `meta` is, said for a person, when it is not a regular file; None
-/// for a regular file.
+/// for a regular file. The words are display-only: nothing branches on them.
 fn not_regular_kind(meta: &std::fs::Metadata) -> Option<&'static str> {
     let kind = meta.file_type();
     if kind.is_file() {
@@ -2601,7 +2605,7 @@ fn not_regular_kind(meta: &std::fs::Metadata) -> Option<&'static str> {
     {
         use std::os::unix::fs::FileTypeExt;
         if kind.is_fifo() {
-            return Some("a FIFO");
+            return Some("a FIFO (named pipe)");
         }
         if kind.is_block_device() || kind.is_char_device() {
             return Some("a device");
@@ -2610,7 +2614,7 @@ fn not_regular_kind(meta: &std::fs::Metadata) -> Option<&'static str> {
             return Some("a socket");
         }
     }
-    Some("something else")
+    Some("an unusual file type")
 }
 
 /// A requirements file's or an include's text, or None when it is not a
