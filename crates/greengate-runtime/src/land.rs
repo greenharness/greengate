@@ -145,7 +145,7 @@ pub struct Report {
     pub prestage: PrestageState,
     /// The owed gates that did not pass, and why, sorted by name (f34):
     /// read back from the records the pre-stage left. Empty when the
-    /// pre-stage was refused, interrupted or asked back.
+    /// pre-stage was interrupted, asked back, or refused before any gate ran.
     pub(crate) gates_unpassed: Vec<crate::land_outcomes::Unpassed>,
 }
 
@@ -584,15 +584,22 @@ const SUMMARY_NAMES: usize = 5;
 fn printable(name: &str) -> String {
     name.chars()
         .map(|c| {
-            if c.is_control()
-                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-            {
+            if c.is_control() || is_format_control(c) {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
             }
         })
         .collect()
+}
+
+/// A bidirectional or zero-width format character: invisible itself, it can
+/// reorder or hide the text around it.
+fn is_format_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
 }
 
 /// The lines naming owed gates that did not pass (f34), printed before the

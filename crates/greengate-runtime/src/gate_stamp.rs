@@ -713,7 +713,7 @@ pub(crate) fn record_evidence_note(key: &str, runs: &[Run], covered: &[Covered])
     if note.covered.len() > MAX_RUNS {
         note.covered.drain(..note.covered.len() - MAX_RUNS);
     }
-    let _ = write_note(key, &note); // best-effort evidence: a lost note reads as unknown, never as passed
+    let _ = write_note(key, &note); // best-effort evidence: a lost line reads as unknown unless a stamp or done-note answers
 }
 
 /// The covered records on `key` (a tree), oldest first (f34).

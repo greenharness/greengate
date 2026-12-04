@@ -86,7 +86,8 @@ struct GateEvidence {
 
 /// Why the gate did not pass, or `None` when it passed. This invocation's
 /// runs win, and of them the last: a gate retried within the window ends
-/// where its last run left it.
+/// where its last run left it. `runs` is oldest first, the order the note
+/// keeps (records are appended, and the trim drops the oldest).
 fn resolve_one(evidence: &GateEvidence) -> Option<UnpassedOutcome> {
     let verdict = if let Some(last) = evidence.runs.last() {
         run_verdict(*last)
