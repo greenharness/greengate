@@ -48,6 +48,10 @@ pub(crate) unsafe fn libc_signal(sig: i32, handler: usize) {
 
 /// `signal(2)` returning the handler it replaced: [`SIG_DFL`], [`SIG_IGN`], a
 /// handler's address, or [`SIG_ERR`].
+///
+/// # Safety
+/// `handler` is [`SIG_DFL`], [`SIG_IGN`], a value this call returned, or an
+/// async-signal-safe `extern "C" fn(i32)`.
 pub(crate) unsafe fn libc_signal_previous(sig: i32, handler: usize) -> usize {
     unsafe { libc_signal_raw(sig, handler) }
 }
@@ -59,6 +63,9 @@ pub(crate) fn libc_getppid() -> i32 {
 }
 
 /// `kill(2)`: 0 sent, -1 failed (the pid is gone, or not ours).
+///
+/// # Safety
+/// `pid` must name a process the caller owns and has not reaped.
 pub(crate) unsafe fn libc_kill(pid: i32, sig: i32) -> i32 {
     unsafe { libc_kill_raw(pid, sig) }
 }

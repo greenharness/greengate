@@ -63,8 +63,9 @@ extern "C" fn on_stop_signal(sig: i32) {
 /// How long a stopped command has to exit before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// What the run watches: its parent (`None` when the watch is off) and the
-/// signals sent to the run itself.
+/// The parent the run watches (`None` when the watch is off). The signals
+/// sent to the run itself are in [`STOPPED_BY`], which [`Watch::check`] also
+/// reads.
 #[derive(Clone, Copy)]
 struct Watch {
     parent: Option<i32>,
@@ -176,7 +177,8 @@ fn hangup_ignored() -> bool {
 
 /// One stderr line, written to `out` with its failure ignored: a run whose
 /// parent died often has a stderr nobody reads, and `eprintln!` would panic
-/// on EPIPE before the lease drops.
+/// on EPIPE before the lease drops. A full pipe nobody reads still blocks the
+/// write; the stop paths journal (and drop the lease) before they print.
 fn say(out: &mut impl Write, line: &str) {
     let _ = writeln!(out, "{line}"); // EPIPE: the reader is gone; nothing can be told
 }
@@ -211,13 +213,6 @@ pub fn slot_command(args: &[OsString]) -> i32 {
                 "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now] -- <command…>"
             );
             eprintln!("       {BIN} slot promote <id> --reason <text> [--to N]");
-            eprintln!("  slot run exits with the command's status; 75 at --max-wait; 129 when its");
-            eprintln!(
-                "  parent exited while it waited; 128+signal when the command was stopped or"
-            );
-            eprintln!(
-                "  the run was signalled. It ends with its parent, except under nohup or init."
-            );
             2
         }
     }
@@ -833,8 +828,11 @@ fn spawn(
             (exit_code(status), Some(note))
         }
         Err(e) => {
+            // The lease drops after this: the command must not outlive it.
+            let _ = child.kill(); // InvalidInput only when it exited; `wait` reaps either way
+            let _ = child.wait(); // the wait already failed once; the kill is what counts
             say_err(&format!(
-                "{BIN}: cannot wait for {}: {e}",
+                "{BIN}: cannot wait for {}: {e}; stopped it",
                 program.to_string_lossy()
             ));
             (1, None)
@@ -849,6 +847,8 @@ fn spawn(
 fn wait_watching(child: &mut Child, watch: Watch) -> std::io::Result<(ExitStatus, Option<Stop>)> {
     let mut pause = Duration::from_millis(1);
     loop {
+        // A stop signal that lands after the command exited is moot: the
+        // command's own status wins.
         if let Some(status) = child.try_wait()? {
             return Ok((status, None));
         }
@@ -863,9 +863,13 @@ fn wait_watching(child: &mut Child, watch: Watch) -> std::io::Result<(ExitStatus
 fn stop_child(child: &mut Child, stop: Stop) -> std::io::Result<ExitStatus> {
     #[cfg(unix)]
     {
-        let pid = i32::try_from(child.id()).unwrap_or(i32::MAX);
-        // SAFETY: the child is not reaped yet, so the pid is still ours.
-        unsafe { libc_kill(pid, stop.forwarded()) };
+        // A pid past i32 cannot be signalled by number: the grace runs out and
+        // `Child::kill` follows.
+        if let Ok(pid) = i32::try_from(child.id()) {
+            // SAFETY: the child is not reaped yet, so the pid is still ours.
+            // -1: the child exited meanwhile; `try_wait` below reaps it.
+            let _ = unsafe { libc_kill(pid, stop.forwarded()) };
+        }
     }
     #[cfg(not(unix))]
     let _ = stop.forwarded();

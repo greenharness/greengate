@@ -177,6 +177,11 @@ Exit codes, listed in the module doc and the changelog fragment: the command's s
   gone, `"held":0`, rows `admitted` then `released`, stderr `greengate:
   parent 63726 exited; stopped 'sh -c echo $$ > /tmp/f31.pid; while :; do
   sleep 1; done' (killed by SIGTERM, exit 143)`.
+- Piloted, waiting side (implementation review): a holder takes the one
+  slot; `sh -c 'greengate slot run -- touch /tmp/f31.ran & sleep 3; kill -9
+  $$'`. Actual: `"waiting":0`, rows `admitted` (the holder) then
+  `orphaned`, `/tmp/f31.ran` absent, stderr `greengate: parent 6955 exited;
+  left the line for 'touch /tmp/f31.ran', nothing ran`.
 
 ## Decision log
 - 2026-12-04: the run owns its lifetime (the ticket's first answer), not the
