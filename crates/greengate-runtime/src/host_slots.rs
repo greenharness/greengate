@@ -519,6 +519,25 @@ fn wait_plan(
     }
 }
 
+/// The setting that sets where a wait in line ends, for the heartbeat's "in at
+/// most": `bounds_ceiling` is the plan's own bound. An `onBusy defer` check
+/// ends at `slotWait`, a bounded `warn` check at `warnSlotWait` (unless
+/// `greengate.timeout` is shorter), every other wait at `greengate.timeout`.
+fn bound_setting(
+    slot_wait: SlotWait,
+    policy: BusyPolicy,
+    bounds_ceiling: Duration,
+    warn_wait: Duration,
+) -> &'static str {
+    match (slot_wait, policy) {
+        (SlotWait::BoundedForWarn, _) if warn_wait <= bounds_ceiling => "greengate.warnSlotWait",
+        (SlotWait::Policy, BusyPolicy::Defer { slot_wait }) if slot_wait <= bounds_ceiling => {
+            "greengate.slotWait"
+        }
+        _ => "greengate.timeout",
+    }
+}
+
 /// The bounds of the second wait an `onBusy defer` check takes after its
 /// `slotWait` ran out: while a sibling check of this process holds a slot,
 /// the host is busy with this commit's own work, which is not a reason to
@@ -765,10 +784,14 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
             say_refusal(&line);
         }
         let sink = crate::live::current_sink();
-        if let Some((stage, idx)) = &sink {
-            stage.queue(*idx, Some((Instant::now(), cap)));
-        }
         let started = Instant::now();
+        if let Some((stage, idx)) = &sink {
+            let bound = (
+                bounds.ceiling.as_secs(),
+                bound_setting(slot_wait, policy, bounds.ceiling, warn_slot_wait(settings)),
+            );
+            stage.queue(*idx, Some((started, cap, bound)));
+        }
         let holder = holder_for(&name);
         let mut got = wait_for_slot(sizing, machine, holder.clone(), bounds);
         if let (
@@ -782,6 +805,14 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
                 ceiling,
                 started.elapsed(),
             );
+            // The second wait runs on to the ceiling: the row's end moves
+            // with it, counted from the same start.
+            if let (Some((stage, idx)), true) = (&sink, !more.ceiling.is_zero()) {
+                stage.queue(
+                    *idx,
+                    Some((started, cap, (ceiling.as_secs(), "greengate.timeout"))),
+                );
+            }
             got = wait_for_slot(sizing, machine, holder, more);
         }
         if let Some((stage, idx)) = &sink {
@@ -1019,6 +1050,32 @@ fn note(reason: &Reason) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    /// Each wait names the setting that ends it: `slotWait` for `onBusy
+    /// defer`, `warnSlotWait` for a bounded `warn` check, else the timeout.
+    #[test]
+    fn a_wait_names_the_setting_that_ends_it() {
+        let s = std::time::Duration::from_secs;
+        let defer = BusyPolicy::Defer { slot_wait: s(60) };
+        let name = |w, p, ceiling, warn| bound_setting(w, p, s(ceiling), s(warn));
+        assert_eq!(name(SlotWait::Policy, defer, 60, 600), "greengate.slotWait");
+        assert_eq!(
+            name(SlotWait::Policy, BusyPolicy::Wait, 3600, 600),
+            "greengate.timeout"
+        );
+        assert_eq!(
+            name(SlotWait::BoundedForWarn, BusyPolicy::Wait, 600, 600),
+            "greengate.warnSlotWait"
+        );
+        assert_eq!(
+            name(SlotWait::BoundedForWarn, BusyPolicy::Wait, 300, 600),
+            "greengate.timeout"
+        );
+        assert_eq!(
+            name(SlotWait::Waits, BusyPolicy::Wait, 3600, 600),
+            "greengate.timeout"
+        );
+    }
+
     use super::*;
 
     fn settings_from(conf: &str) -> crate::config::Settings {
