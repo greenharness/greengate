@@ -692,10 +692,9 @@ mod tests {
             .split("GREENHARNESS_HOST_SLOT=")
             .nth(1)
             .and_then(|rest| rest.split(" names no live lease").next())
-            .unwrap();
-        assert!(shown.chars().count() <= 64, "{shown}");
-        assert!(!shown.contains('\u{E0041}'), "{shown}");
-        assert_eq!(shown, "\\u{e0041}".repeat(shown.len() / 9), "{shown}");
+            .expect("the hint names the value, then `names no live lease`");
+        // `\u{e0041}` is 9 characters: seven whole escapes fit in 64.
+        assert_eq!(shown, "\\u{e0041}".repeat(7), "{shown}");
         let _ = fs::remove_dir_all(&dir); // best-effort: scratch
     }
 

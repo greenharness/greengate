@@ -155,7 +155,8 @@ pub fn highlight(text: &str) -> String {
 ///     would make two different names look the same (f41).
 ///
 /// Everything else passes through untouched, including all other UTF-8 and
-/// emoji: this is a display guard, not a charset policy.
+/// emoji (but not the joiners above): this is a display guard, not a charset
+/// policy.
 pub fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -305,10 +306,14 @@ mod tests {
                 continue;
             }
             seen += 1;
-            let (a, b) = (sanitize(&c.to_string()), printable(&c.to_string()));
-            assert!(!a.contains(c) && !b.contains(c), "{c:?}: {a} {b}");
-            assert_eq!(code_point(&a), c as u32, "{a}");
-            assert_eq!(code_point(&b), c as u32, "{b}");
+            let sanitized = sanitize(&c.to_string());
+            let printed = printable(&c.to_string());
+            assert!(
+                !sanitized.contains(c) && !printed.contains(c),
+                "{c:?}: {sanitized} {printed}"
+            );
+            assert_eq!(code_point(&sanitized), c as u32, "{sanitized}");
+            assert_eq!(code_point(&printed), c as u32, "{printed}");
         }
         assert!(seen > 150, "the table went missing: {seen}");
     }
