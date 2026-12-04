@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f19-promote-off-switch-docs
 repos: [greengate]
 adrs: []
@@ -87,7 +87,7 @@ the command that turns it back on. A crate user learns from rustdoc that
 
 ## Phases
 
-- [ ] Phase 1 — docs and rustdoc: `docs/host-slots.md`, `docs/configuration.md`, `CHANGELOG.md`, `crates/greenharness-slots/src/reorder.rs`, `docs/plans/2026-11-27-promote-off-switch.md`, `docs/programmes/follow-ups/f19-promote-off-switch-docs.md`
+- [x] Phase 1 — docs and rustdoc: `docs/host-slots.md`, `docs/configuration.md`, `CHANGELOG.md`, `crates/greenharness-slots/src/reorder.rs`, `docs/plans/2026-11-27-promote-off-switch.md`, `docs/programmes/follow-ups/f19-promote-off-switch-docs.md`
 
 ## Decision log
 
@@ -97,20 +97,44 @@ the command that turns it back on. A crate user learns from rustdoc that
 
 ## Verification
 
-- `grep -c "system --unset greengate.hostPromote"` over `docs/host-slots.md`,
-  `docs/configuration.md` and `CHANGELOG.md` → one hit in each → pending.
-- In a scratch repository with `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL`
-  pointing at scratch files (never the real `~/.gitconfig`; the `sudo` form is
-  not testable this way): `git config --system greengate.hostPromote 0`, then the documented
-  `git config --system --unset greengate.hostPromote` → `git config --get`
-  exits 1 → pending. The `--global` form alone leaves the system value →
-  pending.
-- `cargo doc -p greenharness-slots --no-deps` (not `-D warnings`, f24) → no
-  warning line mentioning `PromoteError` or `one_line`, and the generated
-  `enum.PromoteError.html` has an href to `one_line` → pending.
-- The plan file: the `<!-- panel` comment is its own last line, and
-  `grep -n '^## '` on the old plan lists each heading once → pending.
+Observed on commit ceb18f87, before the push.
+
+- `grep -c "system --unset greengate.hostPromote"` → expected 1 in each →
+  `docs/host-slots.md` 1, `docs/configuration.md` 1, `CHANGELOG.md` 1.
+- Scratch `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL` files (the `sudo` form
+  is not testable this way). Expected: the documented behaviour. Observed:
+  - system `0`, then `--system --unset`: `--get` exits 1.
+  - system `0`, then `--global --unset` on an empty global: exits 5, and
+    `--get` still prints `0`.
+  - both scopes `0`: `--show-origin --get-all` lists both files;
+    `--global --unset` leaves `--get` printing `0`; after `--system --unset`,
+    `--get` exits 1.
+  - two global values: `--unset` exits 5 (multiple values), and
+    `--unset-all` exits 0.
+  - a local `0`: plain `--get` prints it; `--global --get` and
+    `--system --get` both exit 1.
+- `cargo doc -p greenharness-slots --no-deps` → expected exit 0, with no
+  warning naming `PromoteError` or `one_line` → exit 0, and none of its 4
+  existing warnings names them. In `enum.PromoteError.html`, the `Io`
+  variant's own doc block has the "prints only that" text and
+  `href="enum.PromoteError.html#method.one_line"`.
+- The old plan → expected each heading once, with the panel comment as the
+  last line → `grep '^## ' | sort | uniq -d` prints nothing; the last line is
+  the `<!-- panel` comment, and the Phase 2 close-out bullet sits on its own
+  line above it.
 
 ## Outcome
+
+All four gaps were answered in one change. This PR closes three: the
+`--system` and environment undo lines, the `Io` rustdoc pointing to
+`one_line`, and the split line in the old plan. The caller contract was
+already on main (bd7a0c28), and t24 does not depend on it. The released
+v6.0.0 note was corrected in place. The commit gate asked for a test
+selection on a comment-only `reorder.rs` change; it was answered `none`.
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes. Fixed: the Verification section now records what was observed. Deliberate: "the old plan is not in the diff": the brief leaves out `docs/plans/`, and ceb18f87 carries it. 35k tokens, 32 s.
+- lang:rust (sonnet): approve. Two lows, no edit; `source()` returns the cause for `Io` (reorder.rs `impl Error`). 31k tokens, 12 s.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=762857632b90 -->
