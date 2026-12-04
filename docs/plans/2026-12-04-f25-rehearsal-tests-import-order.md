@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 plan-id: p-01M90TFX47RYZPH50MQJ0AVM70
 branch: prog/follow-ups/f25-rehearsal-tests-import-order
 repos: [greengate]
@@ -23,11 +23,10 @@ is redundant beside the glob, and `use super::*` sits below the first test.
 
 ## Verification
 
-- `cargo test -p greengate-runtime --lib rehearsal` passes all 8 tests, including
-  `rehearsal::tests::a_failed_prepare_names_its_cause`.
+- `cargo test -p greengate-runtime --lib rehearsal` passes 8 tests under the `rehearsal` filter: 7 in `rehearsal::tests`, plus `host_slots::tests::rehearsal_place_sets_the_wait_mode_and_the_place`. This includes `rehearsal::tests::a_failed_prepare_names_its_cause`.
 - `cargo clippy -p greengate-runtime --all-targets -- -D warnings` is clean.
 - `cargo fmt --all -- --check` is clean.
-- `git diff --stat` shows only `crates/greengate-runtime/src/rehearsal.rs`, with hunks limited to the `mod tests` imports and the move of `a_failed_prepare_names_its_cause`; `cargo test -p greengate-runtime --lib rehearsal -- --list` names the same 8 tests before and after.
+- `git diff --stat` on the code commit shows `crates/greengate-runtime/src/rehearsal.rs` and the ticket's own file, which gets its Resolution and `status = "closed"`. Nothing else changes. In `rehearsal.rs`, `use super::*;` moves above the test, and the redundant `use super::prepare_failure;` is dropped.
 
 ## Review panel
 
@@ -38,7 +37,7 @@ is redundant beside the glob, and `use super::*` sits below the first test.
 
 ## Non-goals
 
-- No change to the tests' bodies, to the module's code, or to any other file.
+- No change to the tests' bodies, to the module's code, or to any other file, except the ticket's own file, which records its Resolution.
 
 ## Code review
 - greengate: backend, lang:rust, architect (unix, tui left out: test-module imports only; no unix or tui code touched)
@@ -47,6 +46,11 @@ is redundant beside the glob, and `use super::*` sits below the first test.
 
 - The ticket names `repos = ["amont"]`, but the file lives in greengate; the plan
   is landed in greengate.
+
+## Implementation review
+
+- implementation-review (opus) on tree be813569: approve-with-changes; medium: the stat named only `rehearsal.rs`, fixed in Verification and Non-goals; two low wording fixes applied; 0 candidates. 46.7k tokens, 67 s.
+- backend, architect, language (sonnet, profiles): approve, no findings. Tokens: 34.3k, 28.9k, 30.2k.
 
 ## Full reviews (reference)
 
