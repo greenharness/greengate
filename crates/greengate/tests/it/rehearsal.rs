@@ -545,15 +545,18 @@ fn stop_cancels_the_worker_and_removes_its_snapshot() {
     // already finished. The 120 s cap only bounds a leaked process.
     let release =
         std::env::temp_dir().join(format!("greengate-stop-release-{}", std::process::id()));
-    let _ = std::fs::remove_file(&release);
-    /// Releases the gate and removes the file when the test ends, panic
-    /// included, so a failed assertion leaks no waiting process.
+    let _ = std::fs::remove_file(&release); // a missing stale file is the normal case
+                                            // Releases the gate and removes the file when the test ends, panic
+                                            // included, so a failed assertion leaks no waiting process.
     struct Release(PathBuf);
     impl Drop for Release {
         fn drop(&mut self) {
-            let _ = std::fs::write(&self.0, "go");
-            std::thread::sleep(Duration::from_millis(200));
-            let _ = std::fs::remove_file(&self.0);
+            // Already released on the pass path: nothing to wait for.
+            if !self.0.exists() {
+                let _ = std::fs::write(&self.0, "go"); // the gate's 120 s cap bounds it if this fails
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let _ = std::fs::remove_file(&self.0); // a leftover temp file is harmless: the next run removes it first
         }
     }
     let _guard = Release(release.clone());
