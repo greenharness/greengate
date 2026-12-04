@@ -24,6 +24,7 @@
 
 use crate::check::Outcome;
 use crate::pushrefs::PushRef;
+use crate::ui::printable;
 
 use super::common;
 
@@ -2424,20 +2425,6 @@ fn host_of(url: &str) -> String {
     } else {
         host.to_string()
     }
-}
-
-/// `text` with every control character escaped, so a name or a path read
-/// from a file cannot forge an output line or drive the terminal.
-fn printable(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() {
-            shown.extend(c.escape_default());
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
 }
 
 /// How deep `-r`/`-c` includes are followed; a deeper one is unproven.
