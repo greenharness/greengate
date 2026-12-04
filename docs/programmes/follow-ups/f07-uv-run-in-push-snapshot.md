@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 +++
@@ -34,3 +34,15 @@ How should the suite reach the environment the probe found?
 Under `testPushedTree`, with `uv` on `PATH`, the suite runs with the source
 checkout's environment, and f05's snapshot `PYTHONPATH` still applies. An
 integration test with a `uv` shim on `PATH` shows it.
+
+## Resolution
+
+gist: under `testPushedTree` a `uv run` suite gets `UV_PROJECT_ENVIRONMENT` set to the source checkout's venv, and a rehearsal probes from the source worktree.
+
+The suite reaches the environment the probe found: in a snapshot, a `uv run`
+argv runs with `UV_PROJECT_ENVIRONMENT` naming the first borrowed venv (f05's
+list) that holds `pytest` and is outside the snapshot, so `uv` no longer makes
+an empty `.venv` or falls to a `PATH` pytest. f05's snapshot `PYTHONPATH`
+still applies. In a rehearsal the probe now runs from the source worktree.
+Test: `uv_run_in_a_push_snapshot_uses_the_source_checkouts_venv` (uv shim).
+Unreleased.

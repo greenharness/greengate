@@ -44,6 +44,8 @@ fn push(r: &Repo, from: &str) -> (i32, String) {
         .arg("pre-push-pytest")
         .current_dir(&r.dir)
         .env("PATH", path)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("UV_PROJECT_ENVIRONMENT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -207,4 +209,37 @@ fn the_pushed_trees_src_wins_over_an_editable_install() {
         "it imported the working tree, not the pushed commit: {text}"
     );
     assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// Under `testPushedTree`, `uv run` in the snapshot must reach the source
+/// checkout's environment, not make an empty `.venv` of its own and run a
+/// `PATH` pytest. A `uv` shim reports the environment it was told to use.
+#[test]
+fn uv_run_in_a_push_snapshot_uses_the_source_checkouts_venv() {
+    let (r, from) = repo();
+    r.git(&["config", "greengate.testPushedTree", "true"]);
+    venv_shim(&r, "exit 0\n");
+    let dir = r.path(".git/toolshims");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let p = dir.join("uv");
+    std::fs::write(
+        &p,
+        "#!/bin/sh\ncase \"$*\" in *--version*) exit 0;; esac\necho \"UVENV=$UV_PROJECT_ENVIRONMENT\"\nexit 0\n",
+    )
+    .expect("write");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let (code, out) = push(&r, &from);
+    let want = r.path(".venv");
+    let want = want.canonicalize().unwrap_or(want);
+    assert!(
+        out.lines().any(|l| l
+            .split("UVENV=")
+            .nth(1)
+            .is_some_and(|v| std::path::Path::new(v.trim())
+                .canonicalize()
+                .is_ok_and(|v| v == want))),
+        "the snapshot's uv run must name the source venv {}: {out}",
+        want.display()
+    );
+    assert_eq!(code, 0, "{out}");
 }

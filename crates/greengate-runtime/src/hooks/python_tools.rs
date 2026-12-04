@@ -362,6 +362,20 @@ fn python_path_with(roots: &[PathBuf]) -> Option<std::ffi::OsString> {
     std::env::join_paths(roots.iter().cloned().chain(tail)).ok()
 }
 
+/// The existing venv that holds `tool`, outside the snapshot `where_`: the
+/// environment `uv run` should use there, set as `UV_PROJECT_ENVIRONMENT`.
+fn uv_environment(where_: &Path, root: &str, tool: &str) -> Option<PathBuf> {
+    let snapshot = where_.canonicalize().ok()?;
+    borrowed_venvs(root).into_iter().find(|venv| {
+        let inside = venv.canonicalize().is_ok_and(|v| v.starts_with(&snapshot));
+        !inside
+            && ["bin", "Scripts"].iter().any(|d| {
+                venv.join(d).join(tool).is_file()
+                    || venv.join(d).join(format!("{tool}.exe")).is_file()
+            })
+    })
+}
+
 /// The Python test gate — `pre-push-pytest`, `cargo-test`'s shape for the
 /// third ecosystem. JS had a push-time suite from the start and Rust
 /// gained one; Python repositories declaring a pytest setup (a
@@ -401,7 +415,12 @@ pub fn pytest(
         // repository whose suite passes 1296 tests under `uv run pytest`. The
         // resolver tries `uv run --no-sync` first, then `.venv/bin/`, and only
         // then falls back to `PATH`.
-        let Some((argv, _)) = resolve_python_tool(&root, "pytest") else {
+        // In a rehearsal the snapshot is `root`, and a probe there makes an
+        // empty `.venv`: ask from the source worktree, which owns the venv.
+        let probe_root = crate::rehearsal::source_worktree()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.clone());
+        let Some((argv, _)) = resolve_python_tool(&probe_root, "pytest") else {
             super::common::warn(
                 "Python changed but pytest is not installed — the gate did NOT run",
             );
@@ -421,6 +440,21 @@ pub fn pytest(
             let roots = snapshot_import_roots(&where_, &root);
             if let Some(path) = python_path_with(&roots) {
                 cmd.env("PYTHONPATH", path);
+            }
+            // `uv run` in the snapshot would find the snapshot's
+            // `pyproject.toml` and make an empty `.venv` there, then run
+            // whatever `pytest` is first on `PATH`. Point it at the venv the
+            // probe found instead.
+            if argv.get(1).map(String::as_str) == Some("run")
+                && std::env::var_os("UV_PROJECT_ENVIRONMENT").is_none()
+            {
+                if let Some(venv) = uv_environment(&where_, &probe_root, "pytest") {
+                    cmd.env("UV_PROJECT_ENVIRONMENT", venv);
+                } else {
+                    super::common::warn(
+                        "pytest: no virtualenv holding pytest outside the snapshot — uv run may use an empty one",
+                    );
+                }
             }
         }
         super::common::strip_git_env(&mut cmd);
