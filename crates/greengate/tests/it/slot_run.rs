@@ -27,14 +27,20 @@ fn slot_dir(tag: &str) -> PathBuf {
 fn amont(slots: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_greengate"));
     crate::common::sandbox_env(&mut cmd);
-    cmd.args(args)
-        .current_dir(crate::common::sandbox().join("cwd"))
+    configure(&mut cmd, slots);
+    cmd.args(args);
+    cmd
+}
+
+/// The environment every run here shares, for the binary and for a `sh`
+/// parent that starts it (each is sandboxed by its caller).
+fn configure(cmd: &mut Command, slots: &Path) {
+    cmd.current_dir(crate::common::sandbox().join("cwd"))
         .env_remove("GREENHARNESS_HOST_SLOT")
         .env("GREENHARNESS_SLOT_DIR", slots)
         .env("GREENGATE_HOST_SLOTS", "1")
         // Pinned so every width and cap here is the same on any host.
         .env("GREENGATE_HOST_CORES", cores().to_string());
-    cmd
 }
 
 fn spawn(slots: &Path, args: &[&str]) -> Child {
@@ -919,4 +925,273 @@ fn a_bad_promote_creates_no_slot_directory() {
         text(&after)
     );
     let _ = std::fs::remove_dir_all(&made); // best-effort: scratch
+}
+
+/// SIGKILLs every pid it holds when the test ends, a failed assertion
+/// included, so a red run leaves no looping holder behind.
+struct Reaper(Mutex<Vec<String>>);
+
+impl Reaper {
+    fn new() -> Reaper {
+        Reaper(Mutex::new(Vec::new()))
+    }
+
+    fn add(&self, pid: &str) {
+        self.0.lock().unwrap().push(pid.to_string());
+    }
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        for pid in self.0.lock().unwrap().iter() {
+            let _ = Command::new("kill").args(["-9", pid]).output(); // best-effort: the test is over
+        }
+    }
+}
+
+fn signal(name: &str, pid: &str) {
+    let out = Command::new("kill")
+        .args([name, pid])
+        .output()
+        .expect("kill");
+    assert!(out.status.success(), "kill {name} {pid}: {}", text(&out));
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .output()
+        .expect("kill -0")
+        .status
+        .success()
+}
+
+/// Poll `ready` until it holds, within 10 s.
+fn within_10s(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "not within 10 s: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn slots_json(slots: &Path) -> String {
+    let out = amont(slots, &["slots", "--json"])
+        .output()
+        .expect("amont slots");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn journal_rows(slots: &Path, outcome: &str) -> usize {
+    std::fs::read_to_string(slots.join("waits.jsonl"))
+        .unwrap_or_default()
+        .matches(&format!("\"outcome\":\"{outcome}\""))
+        .count()
+}
+
+/// The command pid a wrapped command wrote to `file`, once it ran.
+fn pid_in(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let pid = text.trim();
+    (!pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).then(|| pid.to_string())
+}
+
+/// A `sh` parent that starts `slot run` in the background, prints the run's
+/// pid and waits. `prefix` runs first (`trap '' HUP` for nohup's case). The
+/// command writes its pid to `pid_file`, then loops until `release` exists.
+struct Parent {
+    child: Child,
+    run_pid: String,
+}
+
+fn start_parent(slots: &Path, prefix: &str, pid_file: &Path, release: &Path) -> Parent {
+    let script =
+        format!("{prefix} \"$0\" slot run -- sh -c \"$1\" sh \"$2\" \"$3\" & echo $!; wait");
+    let mut parent = Command::new("sh");
+    crate::common::sandbox_env(&mut parent);
+    configure(&mut parent, slots);
+    let mut child = parent
+        .arg("-c")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_greengate"))
+        .arg("echo $$ > \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.1; done")
+        .arg(pid_file)
+        .arg(release)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("parent");
+    let mut first = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.as_mut().expect("stdout")),
+        &mut first,
+    )
+    .expect("the run's pid");
+    let run_pid = first.trim().to_string();
+    assert!(!run_pid.is_empty(), "the parent printed no pid");
+    Parent { child, run_pid }
+}
+
+impl Parent {
+    fn kill(&mut self) {
+        self.child.kill().expect("SIGKILL the parent");
+        self.child.wait().expect("reap the parent");
+    }
+}
+
+/// Holds the one slot until `release` is written, on every exit.
+fn hold_the_slot(slots: &Path, release: &Path) -> (Child, ReleaseOnDrop) {
+    let release_arg = release.to_string_lossy().into_owned();
+    let holder = spawn(
+        slots,
+        &[
+            "slot",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "while [ ! -e \"$0\" ]; do sleep 0.1; done",
+            &release_arg,
+        ],
+    );
+    until_held(slots);
+    (holder, ReleaseOnDrop(release.to_path_buf()))
+}
+
+struct ReleaseOnDrop(PathBuf);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, ""); // best-effort: the test is over
+    }
+}
+
+/// The held-side setup: a parent, its run holding the slot, the command's pid.
+fn held_under_parent(slots: &Path, prefix: &str, reaper: &Reaper) -> (Parent, String, PathBuf) {
+    let pid_file = slots.join("command-pid");
+    let release = slots.join("release-command");
+    let parent = start_parent(slots, prefix, &pid_file, &release);
+    reaper.add(&parent.run_pid);
+    within_10s("the slot is held", || {
+        slots_json(slots).contains("\"held\":1")
+    });
+    within_10s("the command wrote its pid", || pid_in(&pid_file).is_some());
+    let command_pid = pid_in(&pid_file).expect("pid");
+    reaper.add(&command_pid);
+    (parent, command_pid, release)
+}
+
+fn held_run_is_gone(slots: &Path, run_pid: &str, command_pid: &str) {
+    within_10s("the run and its command are gone", || {
+        !alive(run_pid) && !alive(command_pid)
+    });
+    within_10s("the slot is free", || {
+        slots_json(slots).contains("\"held\":0")
+    });
+    within_10s("one released row", || journal_rows(slots, "released") == 1);
+    assert_eq!(journal_rows(slots, "released"), 1);
+}
+
+/// A run whose parent is SIGKILLed stops its command, frees the slot and
+/// exits (f31).
+#[test]
+fn a_run_ends_with_its_parent_while_it_holds() {
+    let slots = slot_dir("orphan-held");
+    let reaper = Reaper::new();
+    let (mut parent, command_pid, _release) = held_under_parent(&slots, "", &reaper);
+    parent.kill();
+    held_run_is_gone(&slots, &parent.run_pid, &command_pid);
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A run waiting in line when its parent dies leaves the line and runs
+/// nothing.
+#[test]
+fn a_waiting_run_leaves_the_line_with_its_parent() {
+    let slots = slot_dir("orphan-waiting");
+    let reaper = Reaper::new();
+    let release_holder = slots.join("release-holder");
+    let (holder, _release) = hold_the_slot(&slots, &release_holder);
+    let marker = slots.join("second-ran");
+    let mut parent = start_parent(&slots, "", &marker, &slots.join("never"));
+    reaper.add(&parent.run_pid);
+    until_waiting(&slots, 1);
+    parent.kill();
+    within_10s("the waiter left the line", || {
+        slots_json(&slots).contains("\"waiting\":0")
+    });
+    within_10s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
+    within_10s("the run exited", || !alive(&parent.run_pid));
+    assert_eq!(journal_rows(&slots, "orphaned"), 1);
+    assert!(!marker.exists(), "the orphaned waiter ran its command");
+    std::fs::write(&release_holder, "").expect("release the holder");
+    let holder = holder.wait_with_output().expect("holder");
+    assert_eq!(holder.status.code(), Some(0), "{}", text(&holder));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// The same with a stderr nobody reads. Rust's std ignores SIGPIPE, so a
+/// write to the closed pipe fails with EPIPE instead of killing the run; the
+/// unit test in `slot_cmd.rs` proves the helper does not panic on it.
+#[test]
+fn a_run_with_a_dead_stderr_still_frees_its_slot() {
+    let slots = slot_dir("orphan-stderr");
+    let reaper = Reaper::new();
+    let (mut parent, command_pid, _release) = held_under_parent(&slots, "", &reaper);
+    drop(parent.child.stderr.take());
+    parent.kill();
+    held_run_is_gone(&slots, &parent.run_pid, &command_pid);
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// SIGTERM to a run holding a slot stops its command and frees the slot;
+/// SIGTERM to a waiting one leaves the line.
+#[test]
+fn a_signalled_run_stops_its_command_and_frees_its_place() {
+    let slots = slot_dir("signal");
+    let reaper = Reaper::new();
+    let (parent, command_pid, _release) = held_under_parent(&slots, "", &reaper);
+    signal("-TERM", &parent.run_pid);
+    held_run_is_gone(&slots, &parent.run_pid, &command_pid);
+    drop(parent);
+
+    let release_holder = slots.join("release-holder");
+    let (holder, _release_holder) = hold_the_slot(&slots, &release_holder);
+    let marker = slots.join("second-ran");
+    let waiting = start_parent(&slots, "", &marker, &slots.join("never"));
+    reaper.add(&waiting.run_pid);
+    until_waiting(&slots, 1);
+    signal("-TERM", &waiting.run_pid);
+    within_10s("the waiter left the line", || {
+        slots_json(&slots).contains("\"waiting\":0")
+    });
+    within_10s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
+    within_10s("the run exited", || !alive(&waiting.run_pid));
+    assert!(!marker.exists(), "the signalled waiter ran its command");
+    std::fs::write(&release_holder, "").expect("release the holder");
+    let holder = holder.wait_with_output().expect("holder");
+    assert_eq!(holder.status.code(), Some(0), "{}", text(&holder));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A run started with SIGHUP ignored (`nohup`) outlives its parent.
+#[test]
+fn a_nohup_run_outlives_its_parent() {
+    let slots = slot_dir("nohup");
+    let reaper = Reaper::new();
+    let (mut parent, command_pid, release) = held_under_parent(&slots, "trap '' HUP;", &reaper);
+    parent.kill();
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        let json = slots_json(&slots);
+        assert!(json.contains("\"held\":1"), "the run ended early: {json}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(alive(&parent.run_pid) && alive(&command_pid));
+    std::fs::write(&release, "").expect("release the command");
+    within_10s("the run ended", || !alive(&parent.run_pid));
+    within_10s("the slot is free", || {
+        slots_json(&slots).contains("\"held\":0")
+    });
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }

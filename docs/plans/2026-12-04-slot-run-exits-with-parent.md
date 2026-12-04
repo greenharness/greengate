@@ -123,8 +123,11 @@ named in the module doc and `slot run`'s usage text.
 Exit codes, listed in the module doc and the changelog fragment: the command's status; 75 at --max-wait; 129 orphaned while waiting; 128 + signal when the command was stopped. The stderr line tells a stop from the command's own exit.
 
 ## Phases
-- [ ] Phase 1: `posix_signal.rs` gains `getppid` and `kill` externs (and its module doc's call count is corrected); `slot_cmd.rs` gets the parent watch, the paced wait, the error-
-  ignoring writer and its module doc; three integration tests in
+- [x] Phase 1: `posix_signal.rs` gains `getppid`, `kill`, `SIG_IGN`,
+  `SIG_ERR` and a `signal` wrapper that returns the previous handler;
+  `slot_cmd.rs` gets the parent watch, the SIGTERM/SIGHUP flag handlers, the
+  paced wait, the error-ignoring writer with its unit test, its module doc
+  and usage text (also `main.rs`'s help); five integration tests in
   `crates/greengate/tests/it/slot_run.rs`; a changelog fragment under
   `changes/`; the ticket's Resolution.
 
@@ -135,30 +138,45 @@ Exit codes, listed in the module doc and the changelog fragment: the command's s
   polled with a 10 s deadline: the slot-run pid and the command's pid answer
   `kill -0` no more, `slots --json` shows `"held":0`, `waits.jsonl` has
   exactly one `"outcome":"released"` row. A Drop guard SIGKILLs both pids if
-  the test fails. Actual: pending.
+  the test fails. Actual: `a_run_ends_with_its_parent_while_it_holds` passes.
 - New test, waiting side: a holder holds the one slot (released by file); a
   second `slot run` waits under a `sh` parent that is SIGKILLed once
   `"waiting":1`. Expected within 10 s: `"waiting":0`, one `"outcome":"orphaned"`
-  row, its command never ran (its marker file absent). Actual: pending.
+  row, its command never ran (its marker file absent). Actual:
+  `a_waiting_run_leaves_the_line_with_its_parent` passes.
 - New test, dead stderr: the held-side test again, with the run's stderr a
   pipe whose read end the test closes before the SIGKILL; expected the same
   journal rows. A unit test writes through the helper to a closed pipe and
   expects no panic. The run's own exit status cannot be read (its parent is
-  dead), so the unit test is what proves the EPIPE path. Actual: pending.
+  dead), so the unit test is what proves the EPIPE path. Actual:
+  `a_run_with_a_dead_stderr_still_frees_its_slot` and the unit test
+  `a_line_to_a_closed_pipe_is_dropped_without_a_panic` (a `BrokenPipe`
+  writer) pass.
 - New test, signal: `kill -TERM` to a holding `slot run`; expected its
   command gone and one `released` row within the 10 s deadline. Actual:
-  pending.
+  `a_signalled_run_stops_its_command_and_frees_its_place` passes, with a
+  second case for a waiting run (`"waiting":0`, one `orphaned` row).
 - New test, nohup: the same parent with `trap '' HUP` before it starts `slot
   run`; after the SIGKILL the run shows `"held":1` on every poll for 2 s (the test fails on the first `0`), and ends
-  when its release file is written. Actual: pending.
+  when its release file is written. Actual: passes.
 - Mutation check: with the watch made to return "parent here" always, the
-  held-side and waiting-side tests fail; with the SIGHUP probe forced to "not ignored", the nohup test fails. Actual: pending.
+  held-side and waiting-side tests fail; with the SIGHUP probe forced to "not ignored", the nohup test fails. Actual: `slot_run` with the parent check made
+  `filter(|_| false)`: 3 failed (held, waiting, dead stderr); with
+  `hangup_ignored` forced false: 1 failed (nohup); with `STOPPED_BY` never
+  read: 1 failed (signal). Source restored, `cmp` identical.
 - `cargo test -p greengate --test it slot_run` and `cargo test -p
-  greengate-runtime --lib slot_cmd` pass; clippy clean. Actual: pending.
+  greengate-runtime --lib slot_cmd` pass; clippy clean. Actual: 22 and 11 passed; `cargo clippy --workspace
+  --all-targets -D warnings` and `cargo fmt --check` clean; `cargo clippy -p
+  greengate-runtime --target x86_64-pc-windows-gnu -D warnings` clean after the
+  `cfg(unix)` gates (it failed with 3 errors before them). relais's checks
+  (fmt, clippy, cargo-test, no-deps) passed on its candidate.
 - Piloted: in a terminal, `sh -c 'greengate slot run -- sh -c "while :; do
   sleep 1; done" & sleep 1; kill -9 $$'`, then `kill -0` on the command's recorded pid fails
-  within a second and `greengate slots` holds nothing. Actual:
-  pending.
+  within a second and `greengate slots` holds nothing. Actual (built
+  binary, scratch slot dir, command pid written to `/tmp/f31.pid`): command
+  gone, `"held":0`, rows `admitted` then `released`, stderr `greengate:
+  parent 63726 exited; stopped 'sh -c echo $$ > /tmp/f31.pid; while :; do
+  sleep 1; done' (killed by SIGTERM, exit 143)`.
 
 ## Decision log
 - 2026-12-04: the run owns its lifetime (the ticket's first answer), not the
@@ -169,5 +187,20 @@ Exit codes, listed in the module doc and the changelog fragment: the command's s
   reused pid; the backoff costs at most 50 ms on a long command.
 - 2026-12-04: SIGHUP ignored at start turns the watch off, so `nohup` stays
   the way to detach a run on purpose.
+- 2026-12-04: implemented through relais (run-661d37036a983-856d, sonnet,
+  2 attempts, accepted). The candidate did not build for Windows, a CI
+  target (`posix_signal` is `cfg(unix)`); fixed by hand: the watch, the
+  probe, `kill` and `signal_of` are `cfg(unix)`, elsewhere the watch is off
+  and the exit-code numbers are local constants.
+- 2026-12-04: round-2 carried findings applied in code: the signal path's
+  line names the signal (`got SIGTERM; …`), a signalled wait journals
+  `orphaned` and exits 128 + signal, the helper takes `&mut impl Write`,
+  the signal test has a waiting case.
+
+## Outcome
+A `slot run` ends with its parent and with SIGTERM or SIGHUP: running, it
+stops its command and frees the slot (`released`); waiting, it leaves the
+line (`orphaned`) and runs nothing. `nohup` and a ppid-1 start keep the old
+lifetime. The command's own children are not signalled (non-goal).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=8cb6730426d6 -->

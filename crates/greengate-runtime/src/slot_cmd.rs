@@ -11,14 +11,180 @@
 //! Bash timeout); a wait has no stall window (ADR-0022). `--now`
 //! skips the queue up front: the command runs at once, unqueued, journalled
 //! `now`.
+//!
+//! The run ends with its parent. It reads its parent's pid at the top of
+//! [`slot_command`] and, while it waits and while the command runs, notices
+//! the pid changing (a subreaper adopts an orphan under its own pid, so the
+//! test is "changed", never "is 1"). A SIGTERM or SIGHUP to the run itself
+//! takes the same path. Running, it stops its command (the signal forwarded,
+//! or SIGTERM for a lost parent; SIGKILL after 2 s), drops the lease (the
+//! journal's `released` row) and exits. Waiting, it leaves the line, journals
+//! `orphaned` and runs nothing. The command's own children are not signalled.
+//! The watch is off when the run starts with ppid 1 or with SIGHUP ignored:
+//! `nohup greengate slot run -- …` keeps its meaning of "outlive the session",
+//! and a harness that starts the run with SIGHUP ignored turns the watch off
+//! the same way. A parent that dies before the first read goes unnoticed.
+//!
+//! Exit codes: the command's status; 75 when `--max-wait` runs out; 74 when
+//! the queue fails; 129 when the parent exited while the run waited; 128 plus
+//! the signal when the command was stopped, or when the run itself was
+//! signalled while it waited.
 
 /// The holder name a `slot run` queues under, as `greengate slots` shows it.
 const SLOT_RUN_HOLDER: &str = concat!(crate::bin!(), " slot run");
 
 use crate::names::BIN;
+#[cfg(unix)]
+use crate::posix_signal::{
+    libc_getppid, libc_kill, libc_signal, libc_signal_previous, SIGHUP, SIGTERM, SIG_ERR, SIG_IGN,
+};
+// Elsewhere (Windows) there is no parent watch and no signal to catch; the
+// numbers still name the exit codes.
+#[cfg(not(unix))]
+const SIGHUP: i32 = 1;
+#[cfg(not(unix))]
+const SIGTERM: i32 = 15;
 use std::ffi::OsString;
-use std::process::Command;
+use std::io::Write;
+use std::ops::ControlFlow;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
+
+/// The signal that reached this run (SIGTERM or SIGHUP), or 0. A handler only
+/// stores it; the wait pause and the poll loop read it.
+static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
+
+#[cfg(unix)]
+extern "C" fn on_stop_signal(sig: i32) {
+    STOPPED_BY.store(sig, Ordering::SeqCst);
+}
+
+/// How long a stopped command has to exit before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// What the run watches: its parent (`None` when the watch is off) and the
+/// signals sent to the run itself.
+#[derive(Clone, Copy)]
+struct Watch {
+    parent: Option<i32>,
+}
+
+/// Why the run ends early.
+#[derive(Clone, Copy)]
+enum Stop {
+    ParentGone(i32),
+    Signal(i32),
+}
+
+impl Stop {
+    /// `parent 41 exited` or `got SIGTERM`.
+    fn cause(self) -> String {
+        match self {
+            Stop::ParentGone(pid) => format!("parent {pid} exited"),
+            Stop::Signal(sig) => format!("got {}", signal_name(sig)),
+        }
+    }
+
+    /// The signal sent to the command: the one the run got, else SIGTERM.
+    fn forwarded(self) -> i32 {
+        match self {
+            Stop::ParentGone(_) => SIGTERM,
+            Stop::Signal(sig) => sig,
+        }
+    }
+
+    /// The status of a run that left the line: 129 for a lost parent, 128 +
+    /// the signal for one it was sent.
+    fn exit_code(self) -> i32 {
+        match self {
+            Stop::ParentGone(_) => 128 + SIGHUP,
+            Stop::Signal(sig) => 128 + sig,
+        }
+    }
+}
+
+fn signal_name(sig: i32) -> String {
+    match sig {
+        SIGHUP => "SIGHUP".to_string(),
+        2 => "SIGINT".to_string(),
+        9 => "SIGKILL".to_string(),
+        SIGTERM => "SIGTERM".to_string(),
+        other => format!("signal {other}"),
+    }
+}
+
+impl Watch {
+    /// Probe SIGHUP, then install the handlers (after the probe, before any
+    /// wait). `parent_at_start` was read at the top of [`slot_command`].
+    #[cfg(not(unix))]
+    fn start(_parent_at_start: i32) -> Watch {
+        Watch { parent: None }
+    }
+
+    #[cfg(unix)]
+    fn start(parent_at_start: i32) -> Watch {
+        let hangup_ignored = hangup_ignored();
+        // SAFETY: the handler only stores into an atomic.
+        unsafe {
+            libc_signal(SIGTERM, on_stop_signal as *const () as usize);
+            if !hangup_ignored {
+                libc_signal(SIGHUP, on_stop_signal as *const () as usize);
+            }
+        }
+        Watch {
+            parent: (parent_at_start != 1 && !hangup_ignored).then_some(parent_at_start),
+        }
+    }
+
+    fn check(self) -> Option<Stop> {
+        match STOPPED_BY.load(Ordering::SeqCst) {
+            0 => {}
+            sig => return Some(Stop::Signal(sig)),
+        }
+        self.parent
+            .filter(|parent| parent_pid() != *parent)
+            .map(Stop::ParentGone)
+    }
+}
+
+/// This process's parent pid; 0 where there is no `getppid` (the watch is off
+/// there).
+fn parent_pid() -> i32 {
+    #[cfg(unix)]
+    return libc_getppid();
+    #[cfg(not(unix))]
+    0
+}
+
+/// Whether SIGHUP was ignored when the run started (`nohup`): the disposition
+/// is read by setting it to ignore and putting the previous one back, since
+/// `posix_signal` avoids `sigaction`'s platform-varying struct. `SIG_ERR`
+/// counts as "not ignored".
+#[cfg(unix)]
+fn hangup_ignored() -> bool {
+    // SAFETY: no child or thread exists yet, so a SIGHUP lost between the two
+    // calls is harmless; the previous handler is put back as it was.
+    let previous = unsafe { libc_signal_previous(SIGHUP, SIG_IGN) };
+    if previous == SIG_ERR {
+        return false;
+    }
+    // SAFETY: restores what the call above returned.
+    unsafe { libc_signal(SIGHUP, previous) };
+    previous == SIG_IGN
+}
+
+/// One stderr line, written to `out` with its failure ignored: a run whose
+/// parent died often has a stderr nobody reads, and `eprintln!` would panic
+/// on EPIPE before the lease drops.
+fn say(out: &mut impl Write, line: &str) {
+    let _ = writeln!(out, "{line}"); // EPIPE: the reader is gone; nothing can be told
+}
+
+/// [`say`] to this process's stderr.
+fn say_err(line: &str) {
+    say(&mut std::io::stderr().lock(), line);
+}
 
 /// Exit status for "the host stayed busy; nothing ran" (EX_TEMPFAIL).
 pub const BUSY_EXIT: i32 = 75;
@@ -34,15 +200,24 @@ pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
 /// `amont slot <args>`.
 pub fn slot_command(args: &[OsString]) -> i32 {
+    // Before any other work: the baseline the parent watch compares against.
+    let parent_at_start = parent_pid();
     let (own, cmd) = split_at_dashes(args);
     match own.first().and_then(|a| a.to_str()) {
-        Some("run") => run(&own[1..], cmd),
+        Some("run") => run(&own[1..], cmd, parent_at_start),
         Some("promote") => promote(&own[1..], cmd),
         _ => {
             eprintln!(
                 "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now] -- <command…>"
             );
             eprintln!("       {BIN} slot promote <id> --reason <text> [--to N]");
+            eprintln!("  slot run exits with the command's status; 75 at --max-wait; 129 when its");
+            eprintln!(
+                "  parent exited while it waited; 128+signal when the command was stopped or"
+            );
+            eprintln!(
+                "  the run was signalled. It ends with its parent, except under nohup or init."
+            );
             2
         }
     }
@@ -362,7 +537,7 @@ enum Launch {
     Unqueued,
 }
 
-fn run(own: &[OsString], cmd: &[OsString]) -> i32 {
+fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
     let own = match parse(own) {
         Ok(flags) => flags,
         Err(why) => {
@@ -419,22 +594,20 @@ fn run(own: &[OsString], cmd: &[OsString]) -> i32 {
         .collect::<Vec<_>>()
         .join(" ");
 
+    let watch = Watch::start(parent_at_start);
+
     // Already inside a slot (a wrapped command running this one): no second
     // queue for the slot the parent holds, once its marker names a live lease.
     let settings = crate::config::Settings::default();
     let nested = crate::host_slots::nested(&settings);
     let (sizing, machine) = crate::host_slots::sizing_and_machine(&settings);
     let (Some(sizing), false, true) = (sizing, nested, greenharness_slots::SUPPORTED) else {
-        return spawn(
-            program,
-            rest,
-            if nested {
-                Launch::Inherit
-            } else {
-                Launch::Unqueued
-            },
-            None,
-        );
+        let launch = if nested {
+            Launch::Inherit
+        } else {
+            Launch::Unqueued
+        };
+        return spawn_and_say(program, rest, launch, None, &label, watch);
     };
     // The width this command may run at, held or not: a `--now` run happens
     // when the host is busy, so it is bounded too.
@@ -461,11 +634,11 @@ fn run(own: &[OsString], cmd: &[OsString]) -> i32 {
     };
     if now {
         record(0, "now", None);
-        return spawn(program, rest, Launch::Unqueued, Some(jobs));
+        return spawn_and_say(program, rest, Launch::Unqueued, Some(jobs), &label, watch);
     }
     // A marker that names no live lease queues like none, said once.
     if let Some(line) = crate::host_slots::marker_refused_note(&settings) {
-        eprintln!("{line}");
+        say_err(&line);
     }
     let started = Instant::now();
     let waiter = match greenharness_slots::Waiter::new_in_on(
@@ -477,8 +650,10 @@ fn run(own: &[OsString], cmd: &[OsString]) -> i32 {
     ) {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("{BIN}: host slots unavailable ({e}); running unqueued");
-            return spawn(program, rest, Launch::Unqueued, Some(jobs));
+            say_err(&format!(
+                "{BIN}: host slots unavailable ({e}); running unqueued"
+            ));
+            return spawn_and_say(program, rest, Launch::Unqueued, Some(jobs), &label, watch);
         }
     };
     // `--max-wait` is the only bound (ADR-0022, amended 2026-11-28): a long
@@ -489,48 +664,107 @@ fn run(own: &[OsString], cmd: &[OsString]) -> i32 {
     };
     let mut last_said: Option<Instant> = None;
     let id = waiter.id().to_string();
-    let ended = greenharness_slots::wait_in_line(waiter, bounds, |queue| {
-        let due = last_said.map_or(true, |t| t.elapsed() >= Duration::from_secs(30));
-        if due && (!queue.holders.is_empty() || queue.unknown > 0) {
-            eprintln!("{BIN}: {}", crate::host_slots::behind(queue));
-            // The pointers once, not on every 30 s repeat.
-            if last_said.is_none() {
-                eprintln!("  see: {BIN} slots");
-                eprintln!("  id {id}; move ahead: {BIN} slot promote {id} --reason <text>");
+    let ended = greenharness_slots::wait_in_line_paced(
+        waiter,
+        bounds,
+        |queue| {
+            let due = last_said.map_or(true, |t| t.elapsed() >= Duration::from_secs(30));
+            if due && (!queue.holders.is_empty() || queue.unknown > 0) {
+                say_err(&format!("{BIN}: {}", crate::host_slots::behind(queue)));
+                // The pointers once, not on every 30 s repeat.
+                if last_said.is_none() {
+                    say_err(&format!("  see: {BIN} slots"));
+                    say_err(&format!(
+                        "  id {id}; move ahead: {BIN} slot promote {id} --reason <text>"
+                    ));
+                }
+                last_said = Some(Instant::now());
             }
-            last_said = Some(Instant::now());
-        }
-    });
+        },
+        |_| {
+            std::thread::sleep(Duration::from_millis(200));
+            match watch.check() {
+                Some(stop) => ControlFlow::Break(stop),
+                None => ControlFlow::Continue(()),
+            }
+        },
+    );
     let waited = started.elapsed().as_millis();
     let lease = match ended {
         Ok(lease) => {
             if let Some(error) = lease.record_error() {
-                eprintln!("{BIN}: {}", crate::host_slots::record_lost(error));
+                say_err(&format!("{BIN}: {}", crate::host_slots::record_lost(error)));
             }
             lease
         }
-        Err(end) => {
+        Err(greenharness_slots::Ended::Caller(stop)) => {
+            record(waited, "orphaned", None);
+            say_err(&format!(
+                "{BIN}: {}; left the line for '{label}', nothing ran",
+                stop.cause()
+            ));
+            return stop.exit_code();
+        }
+        Err(greenharness_slots::Ended::Line(end)) => {
             record(waited, "timeout", Some(end.end()));
-            eprintln!("{BIN}: {}", end_message(&end, max_wait));
+            say_err(&format!("{BIN}: {}", end_message(&end, max_wait)));
             return match end {
                 // A broken queue is not a busy host: retrying the same
                 // command would fail the same way.
                 greenharness_slots::LineEnd::PollFailed { .. } => {
-                    eprintln!("  `{label}` did not run (exit {QUEUE_FAILED_EXIT})");
+                    say_err(&format!(
+                        "  `{label}` did not run (exit {QUEUE_FAILED_EXIT})"
+                    ));
                     QUEUE_FAILED_EXIT
                 }
                 // `Stalled` cannot happen with no window; it still exits 75.
                 greenharness_slots::LineEnd::Stalled { .. }
                 | greenharness_slots::LineEnd::Ceiling { .. } => {
-                    eprintln!("  `{label}` did not run (exit {BUSY_EXIT}); retry later, or pass --now to skip the queue");
+                    say_err(&format!(
+                        "  `{label}` did not run (exit {BUSY_EXIT}); retry later, or pass --now to skip the queue"
+                    ));
                     BUSY_EXIT
                 }
             };
         }
     };
     record(waited, "admitted", None);
-    let code = spawn(program, rest, Launch::Held(lease.marker()), Some(jobs));
+    if let Some(stop) = watch.check() {
+        drop(lease);
+        say_err(&format!(
+            "{BIN}: {}; dropped the slot for '{label}', nothing ran",
+            stop.cause()
+        ));
+        return stop.exit_code();
+    }
+    let (code, note) = spawn(
+        program,
+        rest,
+        Launch::Held(lease.marker()),
+        Some(jobs),
+        &label,
+        watch,
+    );
     drop(lease);
+    if let Some(note) = note {
+        say_err(&note);
+    }
+    code
+}
+
+/// [`spawn`] with no lease to drop first: the note goes out at once.
+fn spawn_and_say(
+    program: &OsString,
+    rest: &[OsString],
+    launch: Launch,
+    jobs: Option<u32>,
+    label: &str,
+    watch: Watch,
+) -> i32 {
+    let (code, note) = spawn(program, rest, launch, jobs, label, watch);
+    if let Some(note) = note {
+        say_err(&note);
+    }
     code
 }
 
@@ -556,8 +790,17 @@ fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration) -> String 
 /// Run the command, inheriting stdio, and pass its exit status through: the
 /// code, or 128 + the signal that ended it. `jobs` bounds its width
 /// (`greenharness_slots::bound_width`); `None` (slots off, unsupported, or nested
-/// under a holder whose own bounds it inherits) sets nothing.
-fn spawn(program: &OsString, rest: &[OsString], launch: Launch, jobs: Option<u32>) -> i32 {
+/// under a holder whose own bounds it inherits) sets nothing. The command is
+/// stopped when `watch` says the run must end; the second value is the line
+/// to print about it, once the caller has dropped its lease.
+fn spawn(
+    program: &OsString,
+    rest: &[OsString],
+    launch: Launch,
+    jobs: Option<u32>,
+    label: &str,
+    watch: Watch,
+) -> (i32, Option<String>) {
     let mut cmd = Command::new(program);
     cmd.args(rest);
     if let Some(jobs) = jobs {
@@ -569,12 +812,84 @@ fn spawn(program: &OsString, rest: &[OsString], launch: Launch, jobs: Option<u32
         }
         Launch::Inherit | Launch::Unqueued => {}
     }
-    match cmd.status() {
-        Ok(status) => exit_code(status),
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
         Err(e) => {
-            eprintln!("{BIN}: cannot run {}: {e}", program.to_string_lossy());
-            127
+            say_err(&format!(
+                "{BIN}: cannot run {}: {e}",
+                program.to_string_lossy()
+            ));
+            return (127, None);
         }
+    };
+    match wait_watching(&mut child, watch) {
+        Ok((status, None)) => (exit_code(status), None),
+        Ok((status, Some(stop))) => {
+            let how = match signal_of(status) {
+                Some(sig) => format!("killed by {}, exit {}", signal_name(sig), 128 + sig),
+                None => format!("exit {}", exit_code(status)),
+            };
+            let note = format!("{BIN}: {}; stopped '{label}' ({how})", stop.cause());
+            (exit_code(status), Some(note))
+        }
+        Err(e) => {
+            say_err(&format!(
+                "{BIN}: cannot wait for {}: {e}",
+                program.to_string_lossy()
+            ));
+            (1, None)
+        }
+    }
+}
+
+/// Wait for `child`, polling `try_wait` (1 ms, doubled up to 50 ms) and the
+/// watch. On a stop the command gets its signal, then [`STOP_GRACE`], then
+/// SIGKILL; the status is the child's, reaped here, so no signal is sent to a
+/// reused pid.
+fn wait_watching(child: &mut Child, watch: Watch) -> std::io::Result<(ExitStatus, Option<Stop>)> {
+    let mut pause = Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok((status, None));
+        }
+        if let Some(stop) = watch.check() {
+            return stop_child(child, stop).map(|status| (status, Some(stop)));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    }
+}
+
+fn stop_child(child: &mut Child, stop: Stop) -> std::io::Result<ExitStatus> {
+    #[cfg(unix)]
+    {
+        let pid = i32::try_from(child.id()).unwrap_or(i32::MAX);
+        // SAFETY: the child is not reaped yet, so the pid is still ours.
+        unsafe { libc_kill(pid, stop.forwarded()) };
+    }
+    #[cfg(not(unix))]
+    let _ = stop.forwarded();
+    let deadline = Instant::now() + STOP_GRACE;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill(); // InvalidInput only when it exited meanwhile; `wait` has its status
+    child.wait()
+}
+
+fn signal_of(status: ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
     }
 }
 
@@ -1574,6 +1889,27 @@ mod tests {
         assert!(parse(&os(&["--max-wait"]))
             .unwrap_err()
             .contains("needs a value"));
+    }
+
+    /// A writer whose reader is gone, as a dead parent's stderr pipe is.
+    struct BrokenPipe;
+
+    impl Write for BrokenPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_line_to_a_closed_pipe_is_dropped_without_a_panic() {
+        say(&mut BrokenPipe, "greengate: parent 41 exited");
+        let mut open = Vec::new();
+        say(&mut open, "kept");
+        assert_eq!(open, b"kept\n");
     }
 
     #[test]
