@@ -282,10 +282,10 @@ const PROMOTE_VALUED: &[&str] = &["--reason", "--to"];
 
 /// Every switch of a `slot` verb: greengate's dispatcher allowlist reads
 /// this, so a flag a verb's parser accepts is never refused before it.
-pub const SWITCHES: &[&str] = RUN_SWITCHES;
+pub const SLOT_SWITCHES: &[&str] = RUN_SWITCHES;
 
 /// Every valued flag of a `slot` verb, for the dispatcher allowlist.
-pub const VALUED: &[&str] = &VALUED_ALL;
+pub const SLOT_VALUED: &[&str] = &VALUED_ALL;
 const VALUED_ALL: [&str; RUN_VALUED.len() + PROMOTE_VALUED.len()] =
     concat(RUN_VALUED, PROMOTE_VALUED);
 
@@ -939,8 +939,12 @@ mod tests {
             let got = parse(&os(&[flag]));
             assert!(got.is_ok(), "run refused its own {flag}: {got:?}");
         }
-        assert_eq!(SWITCHES, RUN_SWITCHES);
-        assert_eq!(VALUED, [RUN_VALUED, PROMOTE_VALUED].concat());
+        assert_eq!(SLOT_VALUED, [RUN_VALUED, PROMOTE_VALUED].concat());
+        // The dispatcher passes another verb's flag; the verb refuses it.
+        assert_eq!(
+            parse_promote(&os(&["9-0", "--reason", "r", "--weight", "2"]), &[]).unwrap_err(),
+            "unknown argument \"--weight\""
+        );
         // A value an arm takes is never read as a flag.
         let (_, reason, _) = parse_promote(&os(&["9-0", "--reason", "-x"]), &[]).unwrap();
         assert_eq!(reason, "-x");

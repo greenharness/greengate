@@ -706,7 +706,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         // The verbs whose module parses its own flags: the module owns the
         // list, so its parser and this allowlist cannot disagree (#530).
         Sub::Land => (land::SWITCHES, land::VALUED),
-        Sub::Slot => (slot_cmd::SWITCHES, slot_cmd::VALUED),
+        Sub::Slot => (slot_cmd::SLOT_SWITCHES, slot_cmd::SLOT_VALUED),
         Sub::Slots => (slot_cmd::SLOTS_SWITCHES, &[]),
         Sub::Stamps => (&["--json"], &["--tree"]),
         Sub::Cluster => (&["--watch"], &[]),
