@@ -1892,8 +1892,9 @@ fn an_unhashed_file_beside_a_private_index_is_not_sent() {
 #[test]
 fn a_direct_reference_is_held_and_the_rest_is_audited() {
     let r = repo();
-    let held = "audit-python: 1 direct reference not sent (requirements.txt line 1) \
-                — their own dependencies NOT checked";
+    let held = "audit-python: 1 direct reference not sent (requirements.txt line 1)\n  \
+                its own dependencies NOT checked";
+    let gap = "(direct references not sent)";
 
     // Unhashed: the kept lines resolve from a private copy.
     std::fs::write(r.path("requirements.txt"), "-e .\nsix==1.16.0\n").expect("write");
@@ -1901,23 +1902,33 @@ fn a_direct_reference_is_held_and_the_rest_is_audited() {
     let (code, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
     assert_eq!(code, 0, "a gap never blocks a branch push: {out}");
     let sent = recorded(&r);
-    assert!(sent.contains("six==1.16.0"), "{sent}");
-    assert!(!sent.contains("-e"), "{sent}");
     assert!(!sent.starts_with("ARGV -r requirements.txt"), "{sent}");
+    // The private copy pip-audit read holds the kept line, exactly.
+    assert_eq!(
+        sent.lines().skip(1).collect::<Vec<_>>(),
+        ["six==1.16.0"],
+        "{sent}"
+    );
     assert!(out.contains(held), "{out}");
-    assert!(out.contains("NOT checked"), "{out}");
+    assert!(out.contains(gap), "{out}");
     assert!(
         !out.contains("greengate-audit-python"),
         "no temp path: {out}"
     );
+
+    // A clean answer beside a reference is a gap, and a gap refuses no tag.
+    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(gap), "{out}");
 
     // A reference over a continuation goes as one logical line.
     std::fs::write(r.path("requirements.txt"), "-e \\\n  .\nsix==1.16.0\n").expect("write");
     recording_pip_audit(&r);
     let (_, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
     let sent = recorded(&r);
-    assert!(
-        sent.contains("six==1.16.0") && !sent.contains("-e"),
+    assert_eq!(
+        sent.lines().skip(1).collect::<Vec<_>>(),
+        ["six==1.16.0"],
         "{sent}"
     );
     assert!(out.contains(held), "{out}");
@@ -1930,6 +1941,10 @@ fn a_direct_reference_is_held_and_the_rest_is_audited() {
     );
     let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
     assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("Found 1 known vulnerability in 1 package"),
+        "the finding refuses it, not the gap: {out}"
+    );
 
     // Hashed: the kept pins go in a batch; the references add to the skips.
     std::fs::write(
@@ -1941,18 +1956,26 @@ fn a_direct_reference_is_held_and_the_rest_is_audited() {
     let (code, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
     assert_eq!(code, 0, "{out}");
     let sent = recorded(&r);
-    assert!(sent.contains("six==1.16.0"), "{sent}");
-    assert!(!sent.contains("-e") && !sent.contains("pkg"), "{sent}");
-    assert!(!sent.contains("x.example"), "{sent}");
+    // Every batch file holds the kept pin alone.
+    assert_eq!(
+        sent.lines()
+            .filter(|line| !line.starts_with("ARGV "))
+            .collect::<Vec<_>>(),
+        ["six==1.16.0"],
+        "{sent}"
+    );
     assert!(
-        out.contains("2 direct references not sent (requirements.txt lines 1, 4)"),
+        out.contains(
+            "2 direct references not sent (requirements.txt lines 1, 4)\n  \
+             their own dependencies NOT checked"
+        ),
         "{out}"
     );
     assert!(
         out.contains("audited requirements.txt (1 package version, 2 skipped)"),
         "{out}"
     );
-    assert!(out.contains("NOT checked"), "{out}");
+    assert!(out.contains(gap), "{out}");
 
     // Beside a pin annotated with another index: both are held.
     std::fs::write(
@@ -1970,6 +1993,26 @@ fn a_direct_reference_is_held_and_the_rest_is_audited() {
     );
     assert!(
         out.contains("audited requirements.txt (1 package version, 2 skipped)"),
+        "{out}"
+    );
+
+    // Beside only pins of another index: nothing to send, the audit did
+    // NOT run, and the private name is still named.
+    std::fs::write(
+        r.path("requirements.txt"),
+        "-e .\ntorch==2.14.0+cpu \\\n    --hash=sha256:bbbb\n    # from https://download.pytorch.org/whl/cpu\n",
+    )
+    .expect("write");
+    recording_pip_audit(&r);
+    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    assert!(recorded(&r).is_empty(), "{}", recorded(&r));
+    assert!(
+        out.contains("1 private/non-PyPI package skipped (torch)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("no PyPI package to audit — the audit did NOT run"),
         "{out}"
     );
 

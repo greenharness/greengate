@@ -1539,8 +1539,13 @@ fn requirements_answer(
         None
     };
     let sent = if let Some(split) = split {
+        let whose = if split.held.len() == 1 {
+            "its"
+        } else {
+            "their"
+        };
         say(&format!(
-            "{} not sent ({}) — their own dependencies NOT checked",
+            "{} not sent ({})\n  {whose} own dependencies NOT checked",
             plural(split.held.len(), "direct reference"),
             lines_phrase(&split.held)
         ));
@@ -1548,10 +1553,7 @@ fn requirements_answer(
             Some(pins) => {
                 let held = provenance(&pins, &[]);
                 if held.sent.is_empty() {
-                    let names: Vec<String> = held.private.iter().map(|n| printable(n)).collect();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    common::warn(&skipped_line(&prefix, &names));
-                    say("no PyPI package to audit — the audit did NOT run");
+                    say_nothing_public(&prefix, &held.private, true);
                     return held_back("no PyPI package to audit");
                 }
                 let sent: std::collections::BTreeSet<&str> =
@@ -1613,20 +1615,8 @@ fn requirements_answer(
                     ));
                     }
                     if held.sent.is_empty() {
-                        if !held.private.is_empty() {
-                            let names: Vec<String> =
-                                held.private.iter().map(|n| printable(n)).collect();
-                            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                            common::warn(&skipped_line(&prefix, &names));
-                        }
-                        if held.unproven.is_empty() {
-                            say(
-                                "no PyPI package to audit — the audit did NOT run\n  \
-                             Next: none if every package is private; else check its `# from` lines",
-                            );
-                        } else {
-                            say("no PyPI package to audit — the audit did NOT run");
-                        }
+                        // An unproven warning above already gave a Next line.
+                        say_nothing_public(&prefix, &held.private, held.unproven.is_empty());
                         return held_back("no PyPI package to audit");
                     }
                     let sent: std::collections::BTreeSet<&str> =
@@ -1686,6 +1676,26 @@ fn requirements_answer(
         out,
         full,
         gap,
+    }
+}
+
+/// What a directory says when none of its pins can be sent: the private
+/// names held, then that the audit did not run, with a Next line when
+/// `next` (no earlier warning gave one).
+fn say_nothing_public(prefix: &str, private: &std::collections::BTreeSet<String>, next: bool) {
+    if !private.is_empty() {
+        let names: Vec<String> = private.iter().map(|n| printable(n)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        common::warn(&skipped_line(prefix, &names));
+    }
+    let did_not_run =
+        format!("audit-python: {prefix}no PyPI package to audit — the audit did NOT run");
+    if next {
+        common::warn(&format!(
+            "{did_not_run}\n  Next: none if every package is private; else check its `# from` lines"
+        ));
+    } else {
+        common::warn(&did_not_run);
     }
 }
 
@@ -2659,11 +2669,18 @@ fn split_references(text: &str) -> Option<ReferenceSplit> {
         if after_held && index_annotation(&raw).is_some() {
             continue;
         }
-        after_held = false;
         let line = uncommented(&raw);
+        // A comment (`# via …`) between a reference and its `# from` keeps
+        // the annotation the reference's, as `hashed_pins_in` reads it.
+        if !line.is_empty() {
+            after_held = false;
+        }
         let reference = if line.is_empty() {
             false
         } else if line.starts_with('-') {
+            // Any other word starting with `-` counts as an option: a value
+            // that starts with one (`-e . -q`) refuses the split too, which
+            // keeps the whole hold, the safe side.
             let options = line
                 .split_whitespace()
                 .filter(|word| word.starts_with('-'))
@@ -2674,7 +2691,11 @@ fn split_references(text: &str) -> Option<ReferenceSplit> {
             match option_line(line) {
                 OptionLine::Include(_) => return None,
                 OptionLine::Editable => true,
-                _ => false,
+                OptionLine::Index(_)
+                | OptionLine::FindLinks(_)
+                | OptionLine::NoIndex
+                | OptionLine::TrustedHost
+                | OptionLine::Other => false,
             }
         } else if is_direct_reference(line) {
             true
@@ -4762,9 +4783,10 @@ six==1.16.0
     #[test]
     fn a_held_references_annotation_goes_with_it() {
         let text = "six==1.16.0 \\\n    --hash=sha256:aaaa\n    # from https://pypi.org/simple\n\
-                    -e .\n    # from https://pkgs.example/simple\n";
+                    -e .\n    # via -r requirements.in\n    # from https://pkgs.example/simple\n";
         let split = split_references(text).expect("a split");
         assert_eq!(split.held, [4]);
+        assert!(!split.kept.contains("pkgs.example"), "{}", split.kept);
         let pins = hashed_pins_in(&split.kept).expect("hashed pins");
         let held = provenance(&pins, &[]);
         assert!(held.private.is_empty(), "{held:?}");
