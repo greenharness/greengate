@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 +++
@@ -28,3 +28,9 @@ The test asserts the number of slot waits a push makes, with no wall-clock
 bound, or with a bound loose enough that it cannot fail on load alone. It goes
 red when each gate waits on its own (prove it by breaking the one-wait handoff),
 and it passes at load 40 or more.
+
+## Resolution
+
+gist: the one-wait test counts its journal rows (three rows, all `deferred`, exactly one at or above the 3 s slot wait), not elapsed seconds; it is red when each gate waits on its own and passed five of five runs at load 40 (50 planned).
+
+Merged in greengate#626 (test change `550fbc79`, `5fca736e`; plan `docs/plans/2026-12-04-busy-push-counts-waits.md`). Test-only; no production change. Verification: normal pass; five of five jammed passes; mutation red on the final commit (`waited_ms [3049, 3037, 3031]`). The 50-run soak and a short-row margin measurement are not done.
