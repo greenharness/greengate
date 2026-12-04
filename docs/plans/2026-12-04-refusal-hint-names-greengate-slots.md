@@ -2,84 +2,95 @@
 status: active
 branch: prog/follow-ups/f27-refusal-hint-names-relais-slots
 repos: [greengate]
-adrs: []
+adrs: [ADR-0073]
 ticket: greengate:follow-ups/f27-refusal-hint-names-relais-slots
 plan-id: p-01M90WVXDAQYEA198Z043SZJKN
 ---
-# f27: the refusal hint names greengate slots
+# f27: the caller names its own survey command
 
 ## Review panel
 
-👉 **Decide:** none — approve if a relais user can run `greengate slots` on a host whose slots greengate owns.
-📍 greengate · 1 phase · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet), codex.
-**Changed by review:** a `SURVEY_COMMAND` const; a test over every `Refusal` variant; greengate's own lines pinned.
-**Verdicts:** 4 approve (round 2), codex approve-with-changes; 1 carried; words 386 → 526 (×1.36, verification rows); remove 0, merge 0.
+👉 **Decide:** none — approve if relais printing a hint with no command beats naming a command it lacks.
+📍 greengate · 1 phase · next: Phase 1. Panel: architect, backend, lang:rust, po, tui, unix (sonnet), codex.
+**Changed by review:** the approach itself (ADR-0073, from implementation review); blank survey is `None`; narrowed outcome and rollback stated.
+**Verdicts:** 5 approve, po approve-with-changes (final body); 4 carried; words 386 → 646 (×1.67, a new approach); remove 0, merge 0.
 📄 Full reviews: [2026-12-04-refusal-hint-names-greengate-slots.reviews.md](2026-12-04-refusal-hint-names-greengate-slots.reviews.md)
 
 ## Picture
 
 ```
-relais ──> refused_line("relais", marker)
-             │
-             ├─ prefix: relais: …=<value> names no live lease (dead_pid)
-             └─ hint:   its holder has ended; see: greengate slots
-                        (was: see: relais slots, a missing command)
+greengate ─> refused_line("greengate", m)
+               = refused_line_with("greengate", Some("greengate slots"), m)
+               hint: its holder has ended; see: greengate slots
+
+relais ────> refused_line_with("relais", None, m)  (after its bump)
+               hint: its holder has ended  (no foreign command)
 ```
 
-The prefix keeps the caller's name; the hint always names greengate's
-survey command.
+`refused_line` keeps its lines; the new function lets a caller name its
+own survey command, or none.
 
 ## Goal
 
 `greenharness_slots::refused_line(bin, marker)` prints `see: {bin} slots`.
 relais passes `"relais"` and has no `slots` subcommand, so five of its
 refusal hints (`bare`, `dead_pid`, `slot_free`, `io`, `bad_record`) send the
-reader to a command that does not exist. After this change every hint names
-`greengate slots`, the one command that surveys the host's slot directory,
-whichever program prints the line.
+reader to a command that does not exist. A hard-coded `greengate slots`
+would break ADR-0073 (`harness.standalone-tools`: a tool's messages name
+only its own commands). So the crate takes the survey command separately:
+an additive `refused_line_with(bin, survey: Option<&str>, marker)`.
+Stated gap against the ticket: with no survey of its own, relais's hint
+will name no command; a hint with no next command is the lesser harm than
+one naming a command that does not exist.
 
 ## Non-goals
 
-- No `relais slots` subcommand: the survey lives in `greengate-runtime`
-  (`slot_cmd::slots_command`), not in the shared crate, and the slot
-  directory is greengate's (ADR-0049: greengate owns the protocol).
-- The hint assumes `greengate` is installed where relais runs; accepted, since ADR-0049 makes greengate the owner of the slot directory.
-- The hinted arms share one `SURVEY_COMMAND` const (`greengate slots`) in `marker.rs`; nothing else in the crate changes.
-- No signature change: `bin` stays the line's prefix, so a `"6.2"` dependent
-  builds unchanged and gets the fix with a `cargo update`.
-- No relais change in this PR: relais picks the fix up when a `greenharness-slots`
-  patch release is published and relais updates its lockfile; its pinning test is a follow-up filed from this ticket.
+- No `relais slots` subcommand: relais has no survey of slot holders
+  (`programme capacity` counts slots, it lists no holder).
+- No signature change and no `#[deprecated]`: `refused_line` keeps its
+  signature and its bytes, so a `"6.2"` dependent builds unchanged under
+  `clippy -D warnings`; its rustdoc points at the new function.
+- `refused_line` stays right only for a `bin` with a `slots` subcommand;
+  its rustdoc says so and points at `refused_line_with`.
+- No relais change in this PR, so no relais output changes yet (the
+  ticket's outcome is narrowed): relais switches to
+  `refused_line_with("relais", None, marker)` after the greengate release
+  that carries it (an addition: the fragment reads as a new function), and
+  raises its requirement to that version, with its pinning test. That is a
+  follow-up filed to the greengate inbox and named in f27's Resolution.
+- Rollback: relais returns to `refused_line`, which is unchanged.
 
 ## Code review
 
-- greengate: backend, lang:rust, unix, tui
+- greengate: backend, lang:rust, unix, tui, architect
 
 ## Behaviour
 
-- `refused_line("relais", bare)` reads
-  `relais: GREENHARNESS_HOST_SLOT=… names no live lease (bare); queueing`
-  then `  its holder predates greengate 6.0 or relais 0.96; see: greengate slots`.
-- The same for `dead_pid`, `slot_free`, `io` and `bad_record`.
-- `malformed` and `unknown_lease` keep `unset it; only a slot holder sets it`.
-- greengate's own lines are unchanged.
+- `refused_line(bin, m)` is `refused_line_with(bin, Some(&format!("{bin} slots")), m)`: greengate's lines are byte-identical. Each hinted arm yields its reason alone; one step appends `; see: <cmd>` when `survey` is `Some`.
+- `refused_line_with("relais", None, m)` for `bare`, `dead_pid`, `slot_free`, `io`, `bad_record`: the hint is the reason alone, with no `see:` (`its holder has ended`).
+- `refused_line_with(bin, Some(cmd), m)` ends those hints with `; see: <cmd>`; a blank `cmd` is treated as `None`.
+- With `None`, `bare` keeps its version sentence (`predates greengate 6.0 or relais 0.96`): it names releases, not a command, so ADR-0073 holds.
+- `malformed` and `unknown_lease` keep `unset it; only a slot holder sets it` in every case.
 
 ## Phases
 
-- [ ] Phase 1 — the hint names the survey command (the `refused_line` rustdoc says `bin` is only the prefix and the hint always names `greengate slots`, with a `relais:` example): `crates/greenharness-slots/src/marker.rs`, `changes/f27-refusal-hint-greengate-slots.md`, `docs/programmes/follow-ups/f27-refusal-hint-names-relais-slots.md`
+- [ ] Phase 1 — `refused_line_with`, `refused_line` delegating to it, tests over every `Refusal` variant with no wildcard arm (in `marker.rs`, where the `#[non_exhaustive]` enum allows it), replacing the first approach's test and rustdoc: `crates/greenharness-slots/src/marker.rs`, `crates/greenharness-slots/src/lib.rs`, `changes/refusal-hint-names-own-command.md`, `docs/programmes/follow-ups/f27-refusal-hint-names-relais-slots.md`
 
 ## Verification
 
 | Input | Expected | Actual |
 |---|---|---|
-| unit test: `refused_line("relais", …)` over every `Refusal` variant (Bare, DeadPid, SlotFree, Io, BadRecord, Malformed, UnknownLease); fails with the hint change reverted | `bare` gives exactly `relais: GREENHARNESS_HOST_SLOT=x names no live lease (bare); queueing\n  its holder predates greengate 6.0 or relais 0.96; see: greengate slots`; the other four end `see: greengate slots`; `malformed` and `unknown_lease` keep `unset it; only a slot holder sets it`; no output contains `relais slots` | pending |
-| `cargo test -p greenharness-slots` | all pass | pending |
-| `cargo test -p greengate-runtime` and the `slot_run` integration test (`crates/greengate/tests/it/slot_run.rs:390`) | greengate's own lines unchanged, no edit to their expected text | pending |
+| unit test: `refused_line_with("relais", None, …)` over every `Refusal` variant, an exhaustive match | exact hint per reason (exact two lines for `bare`); no `see:`; `malformed`/`unknown_lease` unchanged; prefix `relais:` | pending |
+| unit test: `refused_line_with("x", Some("x y"), …)`; `Some("")` and `Some("  ")` | the five end `; see: x y`; a blank survey gives the `None` line exactly | pending |
+| existing `refused_line("greengate", …)` tests and `every_hint_fits_80_columns` (extended to the new function) | unchanged expected text, all pass | pending |
+| `cargo test -p greenharness-slots`; `cargo test -p greengate-runtime` and `slot_run` | all pass, no edit to greengate's expected text | pending |
 | `cargo clippy -p greenharness-slots --all-targets -- -D warnings` | exit 0 | pending |
 
 ## Decision log
 
-- 2026-12-04: of the ticket's three options (a separate slots-command
-  parameter, always `greengate slots`, or a `relais slots` command), the
-  hint always names `greengate slots`. decided-by: agent (ADR-0080).
+- 2026-12-04: first decided as "always name `greengate slots`"; the
+  implementation review (unix, tui) showed it breaks ADR-0073. Taken
+  instead: the ticket's first option, the caller names its survey command,
+  as an additive function. decided-by: agent (ADR-0080).
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix,codex body-sha=7bfe0f9b96db -->
+<!-- panel: repos=greengate adds=contract reviewers=architect,backend,lang:rust,po,tui,unix,codex body-sha=858714bd4c0b -->
