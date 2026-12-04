@@ -27,7 +27,7 @@ itself ran in the snapshot.
 
 An integration test with a `uv` shim on `PATH` shows the shim sees the source
 `.venv`; it fails without the change. `cargo test -p greengate --test it
-pytest_gate` passes.
+pytest_gate` passes, including `uv_run_in_a_push_snapshot_uses_the_source_checkouts_venv`.
 
 ## Review panel
 
@@ -35,7 +35,7 @@ Single-file runtime change, test-backed; the ticket's answer shape named the
 design. No panel round beyond the implementation review.
 
 Observed: without the change the shim printed `UVENV=` (empty) and the test
-failed; with it the shim names the source `.venv` and the test passes. An
+failed; with it the shim names the source `.venv` and the test passes. By reading only (no test): an
 already-set `UV_PROJECT_ENVIRONMENT` is left alone, and a snapshot with no
 qualifying venv warns. The rehearsal probe-root change has no test of its own
 (a rehearsal needs a live worker); it is covered only by reading.
