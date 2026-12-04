@@ -30,3 +30,5 @@ U+00AD, U+061C, U+200B–200F, U+2028–202E, U+2060–2064, U+2066–206F, U+FE
 U+E0000–E007F besides controls, with a unit test over each range. The summary
 does not quote names: the `gate <name> did not pass (<outcome>)` line is read
 by integration tests, and escaped names cannot forge or reorder a line.
+
+Not done: `ui::sanitize`, an older display guard, still misses most of these ranges; reported to the driver as a follow-up.

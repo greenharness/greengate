@@ -26,7 +26,10 @@ own `printable` that escaped controls only.
 ## Verification
 
 Unit test per range in `ui.rs`; the land unit test covers U+2028 and a tag
-character. `cargo test -p greengate-runtime` and clippy pass.
+character. Seen: `cargo test -p greengate-runtime --lib land`: 27 passed, 0 failed;
+the `printable` test passes; `cargo clippy -p greengate-runtime --all-targets
+-- -D warnings`: exit 0; the commit's selected integration tests (push_gates,
+detached_cluster, audit) passed.
 
 ## Review panel
 

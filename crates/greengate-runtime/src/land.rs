@@ -1958,5 +1958,6 @@ mod tests {
             !line.contains('\u{2028}') && !line.contains('\u{E0041}'),
             "{line}"
         );
+        assert!(line.contains("x\\u{2028}y\\u{e0041}"), "{line}");
     }
 }
