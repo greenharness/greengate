@@ -16,6 +16,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f04 lock-route names](f04-lock-route-names.md): the registry parameter stays `ctx` in all 15 checks (one name for one type); the test scratch directories are `scratch_dir`.
 - [f05 rehearsal uses the live venv](f05-rehearsal-uses-live-venv.md): a push snapshot puts its own copies of the borrowed venv's editable `.pth` directories first on `PYTHONPATH`. Unreleased.
 - [f06 land version split](f06-land-version-split-with-hook.md): land refuses before its pre-stage when the pre-push hook would run another greengate version, naming both and the re-bake; `greengate init` from a worktree's `node_modules` keeps re-baking the shared hooks (the repository's pinned version). Unreleased.
+- [f34 land shows unpassed owed gates](f34-land-shows-unpassed-owed-gates.md): land keeps `gates.owed` and adds `gates.unpassed` (gate and outcome) for owed gates that did not pass, one stderr line each, exit codes unchanged; relais needs no change. greengate#611, released in 6.11.0.
 
 ## Handoff
 
@@ -44,6 +45,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 2026-11-28 (wave t25–t31): filed f23 (a `git::probe_tests` flake on release PR #557), f24 (29 private doc-link errors block `cargo doc -D warnings`) and f25 (t30's test-import tidy, from the inbox), from host-slot-admission t25, t31 and t30. Next, in order: f02 (due 2026-12-05), f13, f07, then the flakes f09, f08, f10, f14, f15, f16, f18, f22, f23, then f17, f19, f20, f21, f11, f12, f24, f25.
 
 2026-11-30: filed f26 (bump the vendored greengate `^4.11` in duro-app, duro-design-system and greenrack, due 2026-12-03) and f27 (the marker refusal hint names `relais slots`, which does not exist), from host-slot-admission t15 phase 3. f26 goes first, before f02.
+
+2026-12-04: f34 closed (greengate#611, released in 6.11.0 by #612; the plan is done). Filed its review's carried findings: f35 (count `unknown` outcomes a week after the release, refused lands left out, due 2026-12-11), f36 (an end-to-end lost-note test), f37 (the same-second `since` collision), f38 (more invisible characters in gate names) and f39 (outcome type tidy-ups). Next, in order: f26 (overdue), f02 (due 2026-12-05), f35 (due 2026-12-11), f33 (due 2026-12-16), f13, f07, then f36, f37, f38, f39 and the flakes as listed above.
 
 ## Not yet specified
 
