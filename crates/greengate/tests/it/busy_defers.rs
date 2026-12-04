@@ -612,13 +612,22 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
 /// One slot, two Heavy checks of the same commit, nobody else on the host:
 /// the second waits behind the first instead of deferring behind its own
 /// commit's work.
+///
+/// Both numbers are real seconds (`GREENGATE_TEST_CLOCK_SCALE` scales
+/// neither), and `sleep` stays 2 s above `slotWait`, so the second check's
+/// `slotWait` runs out while the first still holds the slot: that is the
+/// sibling extension under test. `slotWait` is 3 s, not 1: the test failed
+/// once under load at 1 s, and the likely cause (unconfirmed) is a first
+/// check not yet granted when the second's `slotWait` ran out, so nothing
+/// was held and the second deferred. 3 s widens that allowance; it is a
+/// mitigation, and the cause is a follow-up (f28).
 #[test]
 fn a_commit_never_defers_behind_its_own_checks() {
     let repo = Repo::new();
-    repo.stage("slow.sh", "sleep 2; printf x >> \"$1\"\n");
+    repo.stage("slow.sh", "sleep 5; printf x >> \"$1\"\n");
     repo.stage(
         "amont.conf",
-        "set onBusy defer\nset slotWait 1\n\
+        "set onBusy defer\nset slotWait 3\n\
          pre-commit  one  *.txt  block  heavy sh slow.sh one.log\n\
          pre-commit  two  *.txt  block  heavy sh slow.sh two.log\n",
     );
@@ -1282,11 +1291,13 @@ fn wait_for_file(path: &Path) {
 /// next: one wait per land. The only slot is held 3 s; the first gate then
 /// holds it until an outside waiter's ticket is in `slots/queue`, so the
 /// second gate can only get the slot by the handoff. Without it the second
-/// gate would queue behind the outside waiter, which keeps the slot 10 s: the
-/// run would take over 13 s. With the handoff it takes about 3 s; the bound is
-/// 9 s, not 6, because the suite runs this beside hundreds of other tests on a
-/// host other sessions share (it failed at 6 s twice in a full rehearsal on a
-/// busy host, and passed alone), and 9 s still sits 4 s under the failure.
+/// gate would queue behind the outside waiter, which keeps the slot 10 s.
+///
+/// The handoff is proved by events, not by the clock: the journal's one
+/// `handed` row, for gate `two`, under gate `one`'s pid, and the outside
+/// waiter's grant coming no earlier than the second gate's run. A wall-clock
+/// bound (6 s, then 9 s) failed under load twice, at host load about 128 the
+/// second time, and passed alone (f28).
 #[test]
 fn a_rehearsal_hands_its_slot_to_the_next_heavy_gate() {
     let slots = slot_dir("handoff");
@@ -1320,21 +1331,16 @@ fn a_rehearsal_hands_its_slot_to_the_next_heavy_gate() {
         let script = format!("touch {}; sleep 10", waiter_grant.display());
         outside_waiter(&waiter_slots, &script)
     });
-    let started = std::time::Instant::now();
     let (code, out) = hook(&repo, "pre-push", &[], &slots, &line, &REHEARSAL);
-    let took = started.elapsed();
     releaser.join().unwrap();
     let mut outside = waiter.join().unwrap();
     assert_eq!(code, 0, "{out}");
     assert!(first.exists() && second.exists(), "both gates run: {out}");
-    assert!(
-        took < std::time::Duration::from_secs(9),
-        "without the handoff this takes over 13 s: took {took:?}\n{out}"
-    );
     wait_for_file(&grant);
     assert!(
         modified(&grant) >= modified(&second),
-        "the outside waiter was granted before the second gate ran"
+        "the outside waiter was granted before the second gate ran: no handoff; journal {:?}",
+        waits(&slots)
     );
     let lines = waits(&slots);
     let handed: Vec<_> = lines.iter().filter(|l| l["outcome"] == "handed").collect();
