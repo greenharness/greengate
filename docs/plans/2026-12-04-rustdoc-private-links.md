@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f24-rustdoc-private-links
 repos: [greengate]
 adrs: []
@@ -87,6 +87,11 @@ Close the ticket in `docs/programmes/follow-ups/f24-rustdoc-private-links.md`: R
 | follow-up measured | `cargo doc --no-deps -p greengate-fleet` with `-D warnings` | a count | 1 error (runtime 28, greengate 2); inbox line filed |
 
 Carried from review: the regression run captured stderr to a file (backend, rust, tui round 2); `Refusal::Bare` and `journal_path` read without their private targets (codex); the follow-up names `greengate-fleet` (codex).
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes, 2 low; fixed: CI comment names greengate-fleet; deliberate: Phase 1 prose superseded by codex's carried finding. Delta approve (52k+14k, 37+8 s).
+- lang:rust (sonnet): round 1 approve-with-changes, 2 low; fixed: `Bare` says 0.96 like the constant; deliberate: released versions never move, public doc cannot link the private one. Delta approve (30k+12k, 11+4 s).
 
 ## Code review
 
