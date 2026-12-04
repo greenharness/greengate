@@ -1308,3 +1308,58 @@ fn a_package_json_change_re_audits_a_branch() {
     assert_eq!(code, 0, "{err}");
     assert!(runs(&log) > before, "audited again: {err}");
 }
+
+/// f13: the built-in `cargo-test` paired with a commit-time declaration of its
+/// name, over commits that carry no commit-time record: land's pre-stage runs
+/// the built-in, stamps the tree, and the push of that same tree passes on
+/// the first attempt.
+#[test]
+fn land_with_an_unrecorded_commit_time_namesake_pushes_on_its_first_attempt() {
+    if missing("node") || missing("cargo") {
+        return;
+    }
+    let fx = crate::land::fixture("feat/twin");
+    fx.r.stage("gate.js", "require('fs').appendFileSync('gate.log','x')\n");
+    fx.r.stage(
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    fx.r.stage("src/lib.rs", "pub fn f() {}\n");
+    fx.r.stage(
+        "amont.conf",
+        "pre-commit  cargo-test  *.rs  block  node gate.js\n",
+    );
+    fx.r.commit("chore: the commit-time half");
+    crate::tree_gates::trust_and_install(&fx.r);
+    // A merge commit at the tip, as in the sightings: the side branch's
+    // commit carries no commit-time record either.
+    fx.r.git(&["switch", "-q", "-c", "side", "main"]);
+    fx.r.stage("src/added.rs", "pub fn g() {}\n");
+    fx.r.commit("feat: side");
+    fx.r.git(&["switch", "-q", "feat/twin"]);
+    fx.r.stage("src/mine.rs", "pub fn h() {}\n");
+    fx.r.commit("feat: mine");
+    fx.r.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "--no-verify",
+        "-m",
+        "merge side",
+        "side",
+    ]);
+    fx.r.git(&["config", "greengate.testPushedTree", "true"]);
+    let ran = crate::land::land(&fx, &["--json"]);
+    assert!(ran.stderr.contains("no record of it"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("for this tree"), "{}", ran.stderr);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    for stream in [&ran.stdout, &ran.stderr] {
+        assert!(
+            !stream.contains("evidence-missing"),
+            "{}{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    assert_eq!(crate::land::tip(&fx, "feat/twin"), crate::land::head(&fx));
+}
