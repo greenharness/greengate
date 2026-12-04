@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f40-evidence-missing-names-version-split
 repos: [greengate]
 adrs: []
@@ -141,5 +141,11 @@ After the change:
 ## Outcome
 
 Land refuses a hook binary that changed during its pre-stage, naming both versions and the hook's land first; `split` always asks. The hook's `evidence-missing` names the stamp's version (or not recorded), its own and the re-run, sentinel and exit unchanged.
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes (76k, 63 s), blocking `land_version` via a static fixed onto `Ctx`; 3 lows fixed or logged; Delta approve (45k, 47 s).
+- backend (sonnet): round 1 approve-with-changes (41k, 35 s), own-token skip fixed; deliberate: the `missing("cargo")` guard, since these tests run under cargo; Delta approve (17k, 7 s).
+- lang:rust (sonnet): round 1 approve-with-changes (52k, 23 s), 4 lows fixed; deliberate: `to_string_lossy` paths, as the module already spells hook paths; Delta approve (17k, 8 s).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=1bd96f53ab4c -->
