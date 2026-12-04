@@ -101,7 +101,7 @@ in a rehearsal snapshot (way out withheld) and outside one (way out offered).
 ## Phases
 
 - [x] Phase 1: the pilot line in t20's plan, the arms test, the cadence seam,
-  the two stderr tests, the ticket's Resolution. Files: `crates/greengate-runtime/src/live.rs`, `crates/greengate-runtime/src/clock.rs`, `.cargo/config.toml`, `crates/greengate/tests/it/busy_defers.rs`, `docs/plans/2026-11-27-queued-heartbeat-names-ceiling.md`, `docs/programmes/follow-ups/f21-heartbeat-pilot-and-tests.md`.
+  the two stderr tests, the ticket's Resolution. Files: `crates/greengate-runtime/src/live.rs`, `crates/greengate-runtime/src/clock.rs`, `.cargo/config.toml`, `crates/greengate/tests/it/busy_defers.rs`, `crates/greengate/tests/timing.rs` (added after CI, see Decision log), `docs/plans/2026-11-27-queued-heartbeat-names-ceiling.md`, `docs/programmes/follow-ups/f21-heartbeat-pilot-and-tests.md`.
 
 ## Verification
 
@@ -126,7 +126,11 @@ in a rehearsal snapshot (way out withheld) and outside one (way out offered).
   passes whole, and a grep of `crates/greengate/tests` for stderr assertions
   (`stderr` with `is_empty` or a line count) finds none that a beat at 15 s
   real time could break → observed: `cargo test --workspace` passed (959 s);
-  the grep found no assertion on heartbeat absence or exact stderr.
+  the grep found no assertion on heartbeat absence or exact stderr. Both miss
+  `#[ignore]`d tests: CI's `load` job found one (Decision log).
+- `make test-load` (`cargo test -p greengate --test timing -- --ignored`):
+  the load set passes with a beat inside the 15 s chatty run → observed:
+  pass, 113 s, after the `timing.rs` fix.
 
 ## Decision log
 
@@ -139,10 +143,16 @@ in a rehearsal snapshot (way out withheld) and outside one (way out offered).
   line and the wider deadline costs nothing on a pass (backend, 40 s real,
   still under the 60 s real beat of a reverted seam); the gate writes a
   marker and the tests assert it ran and did not defer (Codex).
+- 2026-12-04 — CI's `load` jobs (#640) caught what the stderr-assertion grep
+  missed: `timing::a_chatty_check_outlives_the_idle_budget` (ignored locally,
+  run by `make test-load`) runs 15 s, so the scaled first beat now prints in
+  it, and its `!says("killed")` matched the beat's kill rule. It now asserts
+  the kill's own words, `printed nothing`; `make test-load`'s set passes
+  locally (113 s).
 
 ## Implementation review
-- implementation-review (opus): approve-with-changes, Delta approve-with-changes, final Delta approve; fixed: same-line discard reason, t20's Not-done line, 120 s and 160 s logged above (Behaviour keeps the reviewed numbers), Phase 1 ticked. 113k, 117 s.
-- lang:rust (sonnet): approve-with-changes, then Delta approve; fixed: `clock.rs` reflow, bounded stderr hand-over, `Queued` struct. 56k, 26 s.
-- backend (sonnet): approve; lows fixed (deadline 160 s, bounded join); deliberate: no kill-on-drop guard for the child, since its pipes are always piped and the `Holder` drop frees the slot. 47k, 22 s.
+- implementation-review (opus): approve after three rounds and a rebase delta; then, on the CI-fix tree, approve-with-changes; fixed: Verification rows for ignored tests and `make test-load`, `timing.rs` named in Phase 1. 200k, 180 s in all.
+- lang:rust (sonnet): approve-with-changes, then approve (delta, rebase, CI-fix tree); fixed: `clock.rs` reflow, bounded stderr hand-over, `Queued` struct; deliberate: the narrower `printed nothing` assert, since `run.passed()` is asserted beside it. 109k, 50 s.
+- backend (sonnet): approve, then approve-with-changes on the CI-fix tree; deliberate: lossy-UTF-8 read (greengate's stderr is sanitized text), timeout-vs-EOF in the panic text, and the elapsed-figure comment (the plan's Behaviour 3 states it). 93k, 54 s.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=f276df688b06 -->
