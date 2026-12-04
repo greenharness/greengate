@@ -282,12 +282,21 @@ jobs:
       # The behavioural coverage lives in the integration tests under tests/;
       # these three just keep the source and the tap rewrite honest.
       #
-      # `make lint` runs EXACTLY these three, so a contributor can reproduce a red
-      # `rust` job without pushing. If you change a flag here, change it there —
-      # and read the warning in that target about the THIRD, stricter clippy the
-      # repo's own pre-commit hook runs.
+      # `make lint` runs EXACTLY the steps from here to `test_publish_crates.sh`,
+      # in the same order, so a contributor can reproduce a red `rust` job
+      # without pushing. If you change a flag or the rustdoc crate list here,
+      # change it there — and read the warning in that target about the THIRD,
+      # stricter clippy the repo's own pre-commit hook runs.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # The two shared crates other tools link (greenlift links the slots one)
+      # document clean: a public doc that links a private item fails here.
+      # greengate-runtime and greengate are not clean yet (a follow-up ticket);
+      # they join this list once they are.
+      - name: rustdoc (shared crates)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps -p greenharness-slots -p greenharness-quiet
       - run: python3 scripts/test_bump_tap.py
       - run: python3 -I scripts/test_release_manifest.py
       - run: python3 -I scripts/test_release_order.py

@@ -1477,7 +1477,7 @@ pub enum WaitPlace {
 ///
 /// Every line also carries `"holders"` and `"holder_jobs"`: the slots held,
 /// and the jobs of the distinct leases holding them, when the line is
-/// written ([`occupancy`]). Callers write the line after the grant, so an
+/// written (`occupancy`). Callers write the line after the grant, so an
 /// `admitted` or `handed` line counts its own lease (its `weight` and `jobs`
 /// are in the line to subtract), while a `timeout`, `unqueued` or `deferred`
 /// line counts only the others. Both are `null` when the holder records
@@ -1542,7 +1542,12 @@ pub fn record_wait_named(
 const JOURNAL: &str = "waits.jsonl";
 
 /// Where the journal of slot directory `dir` lives, from the process
-/// environment: see [`journal_path_in`].
+/// environment. Only the default slot directory, with [`DIR_ENV`] unset,
+/// keeps its journal outside it, on Unix: under an absolute
+/// `$XDG_STATE_HOME`, else `$HOME/.local/state`, as
+/// `greenharness-slots/waits.jsonl`, so a reboot that clears `/tmp` keeps
+/// it. Any other directory, or a host with no usable home, keeps
+/// `<dir>/waits.jsonl`.
 pub fn journal_path(dir: &Path) -> PathBuf {
     journal_path_in(dir, &self::dir(), |k| std::env::var_os(k))
 }
