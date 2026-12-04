@@ -176,8 +176,26 @@ Every message goes to stderr; the queue view (`slots`) is the stdout a script re
 
 **Turning it off.** `git config --global greengate.hostPromote 0` refuses every
 move with `refused (off)` (see
-[`greengate.hostPromote`](configuration.md#greengatehostpromote--the-off-switch-for-slot-promote));
-`git config --global --unset greengate.hostPromote` turns it back on.
+[`greengate.hostPromote`](configuration.md#greengatehostpromote--the-off-switch-for-slot-promote)).
+To turn it back on, undo the source the refusal's `set by:` line names:
+
+```sh
+git config --global --unset greengate.hostPromote        # set by: git config --global …
+sudo git config --system --unset greengate.hostPromote   # set by: git config --system …
+unset GREENGATE_HOST_PROMOTE                             # set by: GREENGATE_HOST_PROMOTE=0 …
+```
+
+A `--global` value hides a `--system` one, so unsetting one scope can uncover
+the other. `git config --show-origin --get-all greengate.hostPromote` lists
+every value with its file: unset each git scope that holds one. Promotion is
+on again once `git config --global --get greengate.hostPromote` and
+`git config --system --get greengate.hostPromote` both print nothing and exit
+1, and the environment holds no `0` (plain `--get` also reads the repository's
+own config, which greengate ignores). `--unset` exits 5 when that scope holds
+no value, which is not an error, or when it holds several, which
+`--unset-all` removes. `sudo` is needed only where the system file is
+root-owned. `unset` clears the variable in that shell only: also remove it from
+whatever starts the session.
 
 ## Cores
 

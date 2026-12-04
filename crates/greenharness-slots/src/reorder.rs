@@ -324,6 +324,10 @@ pub enum PromoteError {
     LockBusy { waited: Duration },
     /// A file the move reads or writes failed. `step` says what it was doing
     /// and `path` which file.
+    ///
+    /// `Display` prints only that: the I/O cause is [`std::error::Error::source`],
+    /// so a reporter that walks the chain shows it once. Print it on one line,
+    /// cause included, with [`PromoteError::one_line`].
     Io {
         step: &'static str,
         path: PathBuf,
@@ -340,7 +344,7 @@ impl std::fmt::Display for PromoteError {
                 waited.as_secs()
             ),
             // The cause is the `source()`, printed once by whoever walks the
-            // chain ([`PromoteError::cause`] for a one-line report).
+            // chain (`one_line` for a one-line report).
             PromoteError::Io { step, path, .. } => write!(f, "{step} {}", path.display()),
         }
     }

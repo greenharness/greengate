@@ -954,8 +954,14 @@ key through the slots crate. See [docs/host-slots.md](host-slots.md#cores).
 
 ```sh
 git config --global greengate.hostPromote 0   # default: on; 0 turns promotion off
-git config --global --unset greengate.hostPromote   # turn it back on
+git config --global --unset greengate.hostPromote        # turn a --global 0 back on
+sudo git config --system --unset greengate.hostPromote   # turn a --system 0 back on
 ```
+
+Unset every scope that holds a value: a `--global` value hides a `--system`
+one, so `git config --show-origin --get-all greengate.hostPromote` lists them
+first. [Turning it off](host-slots.md#moving-a-job-ahead) has the whole
+procedure, the environment case included.
 
 With `0`, `greengate slot promote` moves nothing: it prints `refused (off)`
 and a `set by:` line naming the source, exits 1, and journals one
