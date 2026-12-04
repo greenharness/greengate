@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f31-slot-run-exits-with-its-parent
 repos: [greengate]
 adrs: []
@@ -68,7 +68,7 @@ runs before any child or thread exists, so a SIGHUP lost in between is
 harmless. `libc_signal` discards the previous handler today, so a sibling
 wrapper returns it; `SIG_ERR` counts as "not ignored". A harness that starts
 the run with SIGHUP ignored turns the watch off silently: a known gap,
-named in the module doc and `slot run`'s usage text.
+named in the module doc and `slot run`'s entry in `greengate help`.
 
 - **Running.** `spawn` keeps its three launches (held, inherited, unqueued):
   an orphaned command loops the same whether or not it holds a slot. Instead
@@ -127,7 +127,7 @@ Exit codes, listed in the module doc and the changelog fragment: the command's s
   `SIG_ERR` and a `signal` wrapper that returns the previous handler;
   `slot_cmd.rs` gets the parent watch, the SIGTERM/SIGHUP flag handlers, the
   paced wait, the error-ignoring writer with its unit test, its module doc
-  and usage text (also `main.rs`'s help); five integration tests in
+  and `slot run`'s entry in `greengate help` (`main.rs`); five integration tests in
   `crates/greengate/tests/it/slot_run.rs`; a changelog fragment under
   `changes/`; the ticket's Resolution.
 
@@ -207,5 +207,12 @@ A `slot run` ends with its parent and with SIGTERM or SIGHUP: running, it
 stops its command and frees the slot (`released`); waiting, it leaves the
 line (`orphaned`) and runs nothing. `nohup` and a ppid-1 start keep the old
 lifetime. The command's own children are not signalled (non-goal).
+
+## Implementation review
+- implementation-review (opus): round 1 approve-with-changes, kill(2) discard explained (blocking) and waiting side piloted, fixed (102k, 111 s); delta approve-with-changes, plan wording fixed; same-line comment deliberate: the reason sits on the line above inside the same `unsafe` (45k, 67 s); candidates fine.
+- backend (sonnet): round 1 approve-with-changes, failed `try_wait` now kills and reaps, pipe and race notes added (43k, 35 s); delta approve (14k, 9 s).
+- lang:rust (sonnet): round 1 approve-with-changes, pid cast, docs and `# Safety` fixed; tuple and literals 2/9 deliberate: printed once, `posix_signal` is unix-only (37k, 25 s); delta approve (15k, 10 s).
+- unix (sonnet): round 1 approve-with-changes; trapped-signal exit 0 and grace deliberate, per the plan (37k, 29 s); delta approve-with-changes, exit codes deliberate: listed in `greengate help` and the module doc (15k, 10 s).
+- tui (sonnet): round 1 approve-with-changes, usage error trimmed; hint, label order and help density deliberate: plan wording (29k, 16 s); delta approve (14k, 7 s).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=8cb6730426d6 -->
