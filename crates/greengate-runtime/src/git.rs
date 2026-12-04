@@ -632,6 +632,8 @@ mod probe_tests {
     /// instead of blocking until the deadline.
     #[test]
     fn a_long_ls_remote_is_drained_while_the_child_runs() {
+        // spawns git in the process cwd: see `crate::TEST_CWD`
+        let _cwd = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
         let dir = std::env::temp_dir().join(format!("greengate-probe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); // a leftover of an earlier run, if any
         let path = dir.display().to_string();
@@ -686,6 +688,11 @@ mod probe_tests {
     /// not answer", not an empty answer that `land` would read as "no such ref".
     #[test]
     fn a_stdout_held_open_after_the_child_exits_is_a_failure_not_an_empty_answer() {
+        // git runs in the process cwd, which the cwd-moving tests in `attest`
+        // and `gate_stamp` move into a fixture directory while they run: git
+        // exited 128 on macOS CI (PR #557) instead of holding the pipe.
+        // See `crate::TEST_CWD`.
+        let _cwd = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
         let started = std::time::Instant::now();
         // the alias shell leaves a `sleep` behind holding git's stdout
         let (probe, out) =
