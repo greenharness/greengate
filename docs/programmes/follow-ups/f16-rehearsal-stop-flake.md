@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 +++
@@ -34,3 +34,9 @@ after the stop)?
 
 A merged change after which the test passes 50 runs in a row under load, or
 the race named and fixed.
+
+## Resolution
+
+gist: the 2 s gate could finish between `phase=running` and `--stop`; the test's gate now waits on a release file the test writes only after the stop.
+
+The race was as the ticket guessed: under load the fixed `Atomics.wait … 2000` can pass before `--stop` runs, so the worker has already finished and `--stop` answers "no rehearsal is running". The gate in `stop_cancels_the_worker_and_removes_its_snapshot` now polls for a release file (50 ms steps, 120 s cap); the test writes it after `--stop` and the status check, and a drop guard releases it on panic. Evidence: with a 3 s sleep injected before `--stop`, the old gate fails and the new one passes; 50 of 50 passes under 12 busy loops (macOS), none left a `gate.js` process. Plan: `docs/plans/2026-12-04-rehearsal-stop-test-holds-gate.md`. Carried: the "never logged" check cannot tell a gate that never started; the other 3 s-wait tests in `rehearsal.rs` keep their fixed waits.
