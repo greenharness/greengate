@@ -437,13 +437,13 @@ impl Note {
         use std::fmt::Write as _;
         let mut body = format!("{FORMAT} {}", self.tokens.join(" "));
         for gate in &self.deferred {
-            let _ = write!(body, "\n{DEFERRED} {gate}");
+            let _ = write!(body, "\n{DEFERRED} {gate}"); // writing to a String cannot fail
         }
         for run in &self.runs {
-            let _ = write!(body, "\n{}", run.render());
+            let _ = write!(body, "\n{}", run.render()); // writing to a String cannot fail
         }
         for c in &self.covered {
-            let _ = write!(body, "\n{COVERED} {} {}", c.at, c.gate);
+            let _ = write!(body, "\n{COVERED} {} {}", c.at, c.gate); // writing to a String cannot fail
         }
         for line in &self.provenance {
             body.push('\n');

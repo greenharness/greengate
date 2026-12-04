@@ -28,7 +28,7 @@ Any change to the land JSON, the stderr lines or the exit codes.
 
 ## Verification
 
-The existing land, gate_stamp and ui unit tests pass; the only test edits build `Unpassed` values with `Unpassed::new` in place of tuples.
+`cargo test -p greengate-runtime --lib -- land gate_stamp ui::` → all pass (observed, twice). The expected strings are unchanged: the `"unpassed":[...]` JSON in the land tests and the `unpassed_lines` vectors. The only test edits build `Unpassed` values with `Unpassed::new` in place of tuples. `cargo clippy -p greengate-runtime --all-targets -- -D warnings` → clean.
 
 ## Review panel
 
