@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f32-slots-survey-names-a-recordless-holder
 repos: [greengate]
 adrs: [ADR-0014, ADR-0022]
@@ -119,11 +119,11 @@ type with its cause enum and `Lease::record_error()` are additive public
 API (no outside crate builds a `Status`), shipped with the next minor
 release of the workspace version; `unknown` stays.
 
-- [ ] Phase 1 — the crate tells why a held slot has no live record
+- [x] Phase 1 — the crate tells why a held slot has no live record
   (`Status.unrecorded`), and the grant retries the record write through
   `safe_dir` and keeps a remaining error as `Lease::record_error()`:
   `crates/greenharness-slots/src/lib.rs`
-- [ ] Phase 2 — the survey prints the cause and the slot files' openers
+- [x] Phase 2 — the survey prints the cause and the slot files' openers
   through one `lsof` and one `ps`, behind a runner function the tests
   replace; the queued line says `unrecorded`; a lost record is reported:
   `crates/greengate-runtime/src/slot_cmd.rs`,
@@ -151,20 +151,44 @@ release of the workspace version; `unknown` stays.
   files for an instant. The survey lists every opener other than itself
   and does not pick one.
 
+- 2026-12-04 — At the implementation review, three departures from the
+  Behaviour above: a fourth cause, `unreadable record` (`unreadable` in
+  JSON), for a record that exists but cannot be read, so `old client`
+  means only a record that does not parse (lang:rust, backend, tui,
+  codex); the queued line says `N with no record`, not `N unrecorded`
+  (tui: the survey's own word); the lost-record line reads `a host slot
+  is held, but its holder record was not written: <error>; see greengate
+  slots` (tui: no double prefix). `docs/host-slots.md` documents the
+  survey, though no phase named it: the plan body was bound by its panel.
+  The `lsof` reader thread is dropped, not joined, after a kill, so a
+  grandchild holding the pipe cannot hold the survey past 3 s.
+
 ## Verification
 
 - Phase 1: a crate test removes `holders/` after `Waiter::new` and before
   the granting poll → the record exists and `record_error()` is `None` →
-  <result>. A second test makes `holders` a regular file → the grant
-  stands and `record_error()` is `Some` → <result>. Held slots with no
+  passed (`a_grant_makes_holders_again_and_writes_its_record`); without the `safe_dir` retry it fails, so the lost-record hypothesis reproduces. A second test makes `holders` a regular file → the grant
+  stands and `record_error()` is `Some` → passed (`a_record_that_cannot_be_written_is_kept_on_the_lease`). Held slots with no
   record, with `{`, with a dead pid → causes `NoRecord`, `OldClient`,
-  `Stale`, and `unknown == unrecorded.len()` → <result>.
+  `Stale`, and `unknown == unrecorded.len()` → passed (`a_held_slot_without_a_live_record_says_why`, with a fourth case: a directory at the record path → `Unreadable`).
 - Phase 2: unit tests feed the runner canned `-F0` output, a missing
   binary and a timeout, and `etime` values `05:03`, `1:02:03`,
-  `3-01:02:03` → the lines and JSON above → <result>. A held slot with no
+  `3-01:02:03` → the lines and JSON above → passed (`etime_reads_minutes_hours_and_days`, `lsof_fields_name_each_pid_with_its_files`, `openers_are_matched_to_their_slot_file_with_ages`, `lsof_failures_are_named_and_exit_one_is_an_answer`, `an_unrecorded_slot_reads_its_cause_and_openers`, `the_runner_names_a_missing_program_and_kills_a_slow_one`). A held slot with no
   record in a scratch `GREENHARNESS_SLOT_DIR` (another process holding
   the flock): `greengate slots` and `--json` name its pid, exit 0 →
-  <result>; with `PATH` lacking `lsof` → `open by: unknown (lsof
-  missing)`, exit 0 → <result>.
+  `slot 0: no record; open by pid 77205 (Python, running <1m)`, and JSON `"unrecorded":[{"slot":0,"cause":"no_record","record_pid":null,"open_by":[{"pid":77205,"command":"Python","age_s":3}],"open_by_error":null}]`, exit 0 both; with `PATH` lacking `lsof` → `open by: unknown (lsof
+  missing)`, exit 0 → `slot 0: no record; open by: unknown (lsof missing)`, exit 0.
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes (exhaustive match fixed; plan record here); Delta approve-with-changes (`value` → `field_text`, comment placement fixed), re-run approve-with-changes with only this record left; 88k, 260 s.
+- backend (sonnet): approve-with-changes → approve; unreadable cause fixed, probing waiters documented; deliberate: no end-to-end test (hand pilot above), grant window (record written under the admission lock).
+- lang:rust (sonnet): approve-with-changes → approve; `Unreadable`, `pub(crate)`, reader not joined, `Some(0 | 1)`; deliberate: `record_error` stays a `String`.
+- unix (sonnet): approve-with-changes → approve; reader not joined after a kill; deliberate: `lsof` found on `PATH`.
+- tui (sonnet): approve-with-changes → approve; `with no record`, `unreadable record`, one prefix, 80 columns documented; deliberate: no next-step hint.
+
+## Outcome
+
+Shipped both phases in one PR: the survey names each recordless slot's cause and openers, and a grant makes `holders/` again before writing its record. Not shipped: the admission-busy survey still reads records only (codex; follow-ups f51), and relais's own queued line still says `old client` (f52). Surprise: the 2026-12-03 reboot had already wiped the evidence, so the cause stays a hypothesis the test reproduces.
 
 <!-- panel: repos=greengate adds=contract reviewers=backend,lang:rust,tui,unix,architect,po body-sha=38a5403243fd -->
