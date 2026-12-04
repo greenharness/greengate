@@ -36,8 +36,8 @@ mod marker;
 mod reorder;
 
 pub use marker::{
-    held_marker, held_marker_in, held_value, refused_line, Marker, MarkerLog, Refusal,
-    MARKER_PREFIX,
+    held_marker, held_marker_in, held_value, refused_line, refused_line_with, Marker, MarkerLog,
+    Refusal, MARKER_PREFIX,
 };
 
 pub use reorder::{
