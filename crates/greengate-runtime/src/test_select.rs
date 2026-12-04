@@ -118,6 +118,10 @@ pub struct Args {
     pub full_command: Vec<String>,
 }
 
+/// The flags `test-selected` takes, before its `--`. greengate's dispatcher
+/// allowlist reads this list, and [`parse_args`] refuses any other.
+pub const SWITCHES: &[&str] = &["--full"];
+
 pub fn parse_args(args: &[OsString]) -> Result<Args, String> {
     let (own, rest) = match args.iter().position(|a| a == "--") {
         Some(i) => (&args[..i], &args[i + 1..]),
@@ -127,6 +131,11 @@ pub fn parse_args(args: &[OsString]) -> Result<Args, String> {
     let mut full_flag = false;
     for a in own {
         let a = a.to_str().ok_or("arguments must be UTF-8")?;
+        // The list first: an arm below is unreachable until its flag is on
+        // `SWITCHES`, which the dispatcher's allowlist reads too.
+        if a.starts_with('-') && !SWITCHES.contains(&a) {
+            return Err(format!("unknown flag {a:?}"));
+        }
         match a {
             "--full" => full_flag = true,
             word if stack.is_none() && Stack::parse(word).is_some() => {
@@ -1145,6 +1154,20 @@ mod tests {
             .contains("Python and Go"));
         assert!(parse_args(&os(&[])).is_err());
         assert!(parse_args(&os(&["rust", "--fast"])).is_err());
+    }
+
+    /// The dispatcher's allowlist reads `SWITCHES`: each must be a flag
+    /// `parse_args` takes, and any other is refused with today's text.
+    #[test]
+    fn each_listed_flag_is_parsed_by_test_selected() {
+        for flag in SWITCHES {
+            let got = parse_args(&os(&["rust", flag]));
+            assert!(got.is_ok(), "test-selected refused its own {flag}");
+        }
+        assert_eq!(
+            parse_args(&os(&["rust", "--fast"])).err().as_deref(),
+            Some("unknown flag \"--fast\"")
+        );
     }
 
     #[test]
