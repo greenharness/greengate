@@ -1002,9 +1002,8 @@ fn queued_heartbeat(tag: &str, env: &[(&str, &str)]) -> Queued {
         }
         let _ = all_tx.send(all); // the test may have given up waiting
     });
-    // A timeout, or a reader gone: either way the slot is freed now, and a
-    // missing beat fails below with the whole stderr.
-    let _ = beat_rx.recv_timeout(common::scaled(std::time::Duration::from_secs(160)));
+    let beat_by = common::scaled(std::time::Duration::from_secs(160));
+    let _ = beat_rx.recv_timeout(beat_by); // timed out or reader gone: `Queued::beat` fails on a missing beat
     drop(holder);
     let finish_by = std::time::Instant::now() + common::scaled(std::time::Duration::from_secs(120));
     let status = loop {
