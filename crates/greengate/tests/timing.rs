@@ -158,7 +158,10 @@ fn a_chatty_check_outlives_the_idle_budget() {
         "fifteen seconds of steady output must not trip a ten-second silence budget:\n{}",
         run.output()
     );
-    assert!(!run.says("killed"), "{}", run.output());
+    // The kill's own words, not "killed": a heartbeat's first beat names
+    // its kill rule ("killed after 10s …"), and in a test build it beats at
+    // a scaled minute, inside this run.
+    assert!(!run.says("printed nothing"), "{}", run.output());
 }
 
 /// THE interleave regression: two concurrent checks, each printing around a

@@ -36,7 +36,7 @@ GREENGATE_HOST_PROMOTE = { value = "1", force = true }
 GREENGATE_IDLE_LOAD_SCALE = { value = "1", force = true }
 # Shortens greengate's own fixed waits by this factor in the test build only
 # (crates/greengate-runtime/src/clock.rs), and the fixtures' sleeps with them
-# (`common::secs`): a quiet run's log line, land's re-read, the tree-lint
+# (`common::secs`): a quiet run's log line, the heartbeat, land's re-read, the tree-lint
 # slack and wait. The kill budgets are not scaled; timing.rs proves them on
 # the real clock.
 GREENGATE_TEST_CLOCK_SCALE = "0.25"

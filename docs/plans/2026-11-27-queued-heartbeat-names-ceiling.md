@@ -118,10 +118,11 @@ No release is part of this plan: a message change only, shipped with the next gr
   sees `up to 10m00s (greengate.timeout):` on its own line → observed:
   `the_run_now_advice_for_a_deferred_warn_gate_waits` found the label
   `up to 10m00s (greengate.timeout):` on its own line (26 `busy_defers` tests pass).
-- Live pilot: not run. The host was jammed all session (load 300+, a three-
-  slot line of other sessions' suites), and the heartbeat needs a hook check
-  that runs 60 s behind a held slot. The exact-line tests stand in; the first
-  real queued hook will show the line on stderr.
+- Live pilot: not run in this session (the host was jammed, load 300+). Done
+  later by follow-ups f21 from a real queued hook (see Outcome): the first
+  beat reads as planned, the kill rule before the way out, the way out last.
+  f21 also added `busy_defers::a_queued_*`, which read the line off a queued
+  hook's stderr with the way out offered and withheld.
 - Toolchain 1.94.1 (`~/.cargo/bin`): `cargo fmt --check`, `cargo clippy
   --workspace --all-targets -- -D warnings` clean. The Homebrew rustc 1.100
   fails clippy on two untouched lines in `posix_signal.rs`, so the pin matters.
@@ -136,9 +137,21 @@ No release is part of this plan: a message change only, shipped with the next gr
 Shipped on this branch (not yet released): the queued heartbeat names its
 ceiling and the way out, and the roll-up label carries the resolved length.
 Not done: each check's own bound in the live row (11 of 35 hook waits were
-60 s ones), and a live pilot. Surprises: the first beat appends a kill rule
+60 s ones). Surprises: the first beat appends a kill rule
 that would have followed the way out, so the clause moves to the line's end;
 `on_push` cannot name the command run, so the clause names the variable only;
 a land rehearsal forces `onBusy wait`, so there the clause is left out.
+
+Live pilot (follow-ups f21, 2026-12-04): a real queued hook's first beat, a
+`clippy` check in a greenbelay worktree on 2026-12-01 04:27 UTC (greengate
+6.x; the session names 6.2.0), Claude Code session `e435bd0c`, copied byte
+for byte from its stderr, nothing redacted:
+
+```
+  … clippy still running: 1m00s, last output 59s ago, queued 59s for a host slot (greengate.hostSlots 3), defers to CI in at most 59m01s (greengate.timeout) (killed after 2m00s of silence or 1h00m in total — greengate.idleTimeout / greengate.timeout); skip the queue: rerun with GREENGATE_ON_BUSY=now
+```
+
+Transcripts from 2026-11-28 to 2026-12-04 hold such lines on both sides:
+with the way out, and without it inside land rehearsals.
 
 <!-- panel: repos=amont reviewers=backend,lang:rust,tui,unix body-sha=8ef6f3170ea2 -->
