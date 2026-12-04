@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f28-busy-defers-handoff-flake
 repos: [greengate]
 adrs: []
@@ -31,7 +31,7 @@ A busy-loop harness on this Mac (load 40 to 280, 72 and 24 runs) reproduced neit
 
 ## Phases
 
-- [ ] Phase 1 — the two tests and the ticket: `crates/greengate/tests/it/busy_defers.rs`, `docs/programmes/follow-ups/f28-busy-defers-handoff-flake.md`
+- [x] Phase 1 — the two tests and the ticket: `crates/greengate/tests/it/busy_defers.rs`, `docs/programmes/follow-ups/f28-busy-defers-handoff-flake.md`
 
 The change, in order:
 
@@ -48,6 +48,16 @@ The change, in order:
 - `cargo clippy -p greengate --all-targets -- -D warnings` and `cargo fmt --all -- --check` are clean.
 - `git diff --stat origin/main` names only `busy_defers.rs`, this plan and the ticket file.
 
+### Results (input → expected → actual)
+
+- `cargo test -p greengate --test it busy_defers` → pass → ok, 79.3 s (and 74.2 s after the edits).
+- Harness, `a_commit_never_defers_behind_its_own_checks` → no failure → 24/24 at load about 40, 24/24 at load 120–180.
+- Harness, `a_rehearsal_hands_its_slot_to_the_next_heavy_gate` → no failure → 24/24 at load about 40, 24/24 at load 180–230.
+- Negative control, `&REHEARSAL` → `&[]` → grant-order assertion fails first → it failed at busy_defers.rs:1340, "the outside waiter was granted before the second gate ran: no handoff"; journal 3 `admitted`, 0 `handed`. Restored; `git diff` shows no `&[]` at that call.
+- `cargo clippy -p greengate --all-targets -- -D warnings` → clean → ok, 21.4 s; `cargo fmt --all -- --check` → clean → exit 0.
+- `git diff --stat origin/main` → `busy_defers.rs`, this plan, its `.reviews.md` sidecar and the ticket file → as expected.
+- Inbox → two lines in `$(git rev-parse --git-common-dir)/greenharness/inbox.md`, dated 2026-12-04, session a5d515a8 → present.
+
 ## Non-goals
 
 - No change to shipped code or to any shipped bound (`slotWait`, `timeout`, the sibling extension).
@@ -55,6 +65,12 @@ The change, in order:
 
 ## Code review
 - greengate: backend, lang:rust (test-only change; no unix, tui or architecture surface)
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes — blocking `holds-until:` missing, fixed; plan record, done here; slotWait scale question, inbox. Delta approve-with-changes, record done here. 52k + 15k tokens, 41 s + 17 s.
+- backend (sonnet profile): approve-with-changes; `holds-until:` fixed; no ≥3 s wait assert, deliberate: it would bring back a load-timed failure. Delta approve. 45k + 12k.
+- lang:rust (sonnet profile): approve; two lows kept (real seconds, coarse-mtime `>=`; the journal rows are the main proof). 34k, 14 s.
 
 ## Decision log
 
