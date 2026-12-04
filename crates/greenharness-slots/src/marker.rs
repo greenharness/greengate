@@ -43,11 +43,6 @@ pub(crate) const RELAIS_LEASE_WRITER_SINCE: &str = "0.96";
 /// How much of a marker value a line or a row repeats.
 const SHOWN_CHARS: usize = 64;
 
-/// The command a refusal hint sends its reader to: greengate's survey of the
-/// host's slot directory. The directory is greengate's, so every caller's
-/// hint names it, whatever `bin` prefixes the line (relais has no `slots`).
-const SURVEY_COMMAND: &str = "greengate slots";
-
 /// What [`HELD_ENV`](crate::HELD_ENV) says about this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -331,20 +326,35 @@ fn parent_id() -> Option<u32> {
 /// The two lines `bin` prints for a refused marker, or `None` for any other:
 /// what was refused and why, then what to do.
 ///
-/// `bin` is only the line's prefix. A hint that points at a survey always
-/// names `greengate slots`, whichever program prints it:
-///
 /// ```text
 /// greengate: GREENHARNESS_HOST_SLOT=1 names no live lease (malformed); queueing
 ///   unset it; only a slot holder sets it
+/// ```
+///
+/// A hint that points at a survey names `{bin} slots`, so this is right only
+/// for a `bin` that has a `slots` subcommand (greengate). Any other caller
+/// uses [`refused_line_with`], which takes its own survey command, or none.
+pub fn refused_line(bin: &str, marker: &Marker) -> Option<String> {
+    refused_line_with(bin, Some(&format!("{bin} slots")), marker)
+}
+
+/// [`refused_line`] for a caller that names its own survey command: `survey`
+/// ends the `bare`, `dead_pid`, `slot_free`, `io` and `bad_record` hints as
+/// `; see: <survey>`, and with `None` (or a blank command) those hints are
+/// the reason alone. A tool's messages name only its own commands (decisions
+/// ADR-0073), so a caller with no survey of the slot holders passes `None`.
+/// The `bare` reason still names greengate and relais releases; that is a
+/// version fact, not a command:
+///
+/// ```text
 /// relais: GREENHARNESS_HOST_SLOT=held:9-0 names no live lease (dead_pid); queueing
-///   its holder has ended; see: greengate slots
+///   its holder has ended
 /// ```
 ///
 /// The control and invisible format characters of the value are escaped
 /// first, then it is cut to 64 characters, so a hand-set value can neither
 /// drive the terminal nor push the hint out of view.
-pub fn refused_line(bin: &str, marker: &Marker) -> Option<String> {
+pub fn refused_line_with(bin: &str, survey: Option<&str>, marker: &Marker) -> Option<String> {
     let Marker::Refused { given, reason } = marker else {
         return None;
     };
@@ -362,18 +372,19 @@ pub fn refused_line(bin: &str, marker: &Marker) -> Option<String> {
         width += escaped.len();
         shown.extend(escaped);
     }
+    let survey = survey.filter(|command| !command.trim().is_empty());
+    let see = |why: String| match survey {
+        Some(command) => format!("{why}; see: {command}"),
+        None => why,
+    };
     let hint = match reason {
-        Refusal::Bare => {
-            format!(
-                "its holder predates greengate {LEASE_WRITER_SINCE} or relais \
-                 {RELAIS_LEASE_WRITER_SINCE}; see: {SURVEY_COMMAND}"
-            )
-        }
-        Refusal::DeadPid | Refusal::SlotFree => {
-            format!("its holder has ended; see: {SURVEY_COMMAND}")
-        }
-        Refusal::Io => format!("cannot read the slot directory; see: {SURVEY_COMMAND}"),
-        Refusal::BadRecord => format!("its holder record is damaged; see: {SURVEY_COMMAND}"),
+        Refusal::Bare => see(format!(
+            "its holder predates greengate {LEASE_WRITER_SINCE} or relais \
+             {RELAIS_LEASE_WRITER_SINCE}"
+        )),
+        Refusal::DeadPid | Refusal::SlotFree => see("its holder has ended".to_string()),
+        Refusal::Io => see("cannot read the slot directory".to_string()),
+        Refusal::BadRecord => see("its holder record is damaged".to_string()),
         Refusal::Malformed | Refusal::UnknownLease => {
             "unset it; only a slot holder sets it".to_string()
         }
@@ -694,43 +705,96 @@ mod tests {
             let hint = line.lines().nth(1).unwrap();
             assert!(hint.chars().count() <= 80, "{hint}");
             assert!(line.contains(reason.as_str()), "{line}");
+            let line = refused_line_with("relais", None, &marker).unwrap();
+            assert!(line.lines().nth(1).unwrap().chars().count() <= 80, "{line}");
         }
         assert_eq!(refused_line("greengate", &Marker::Absent), None);
     }
 
+    const EVERY_REFUSAL: [Refusal; 7] = [
+        Refusal::Bare,
+        Refusal::Malformed,
+        Refusal::UnknownLease,
+        Refusal::DeadPid,
+        Refusal::SlotFree,
+        Refusal::BadRecord,
+        Refusal::Io,
+    ];
+
+    fn refused_as(bin: &str, survey: Option<&str>, reason: Refusal) -> String {
+        let marker = Marker::Refused {
+            given: "x".into(),
+            reason,
+        };
+        refused_line_with(bin, survey, &marker).unwrap()
+    }
+
     #[test]
-    fn another_callers_hint_names_greengate_slots() {
-        let line = |reason| {
+    fn a_caller_with_no_survey_names_no_command() {
+        assert_eq!(
+            refused_as("relais", None, Refusal::Bare),
+            "relais: GREENHARNESS_HOST_SLOT=x names no live lease (bare); queueing\n  \
+             its holder predates greengate 6.0 or relais 0.96"
+        );
+        for reason in EVERY_REFUSAL {
+            let line = refused_as("relais", None, reason);
+            assert!(line.starts_with("relais: "), "{line}");
+            assert!(!line.contains("see:"), "{line}");
+            let hint = line.lines().nth(1).unwrap();
+            let expected = match reason {
+                Refusal::Bare => "  its holder predates greengate 6.0 or relais 0.96",
+                Refusal::DeadPid | Refusal::SlotFree => "  its holder has ended",
+                Refusal::Io => "  cannot read the slot directory",
+                Refusal::BadRecord => "  its holder record is damaged",
+                Refusal::Malformed | Refusal::UnknownLease => {
+                    "  unset it; only a slot holder sets it"
+                }
+            };
+            assert_eq!(hint, expected);
+        }
+    }
+
+    #[test]
+    fn a_caller_names_its_own_survey() {
+        for reason in EVERY_REFUSAL {
+            let hint = refused_as("x", Some("x y"), reason);
+            let hint = hint.lines().nth(1).unwrap();
+            match reason {
+                Refusal::Bare
+                | Refusal::DeadPid
+                | Refusal::SlotFree
+                | Refusal::Io
+                | Refusal::BadRecord => assert!(hint.ends_with("; see: x y"), "{hint}"),
+                Refusal::Malformed | Refusal::UnknownLease => {
+                    assert_eq!(hint, "  unset it; only a slot holder sets it")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_survey_is_no_survey() {
+        for reason in EVERY_REFUSAL {
+            for blank in ["", "  "] {
+                assert_eq!(
+                    refused_as("relais", Some(blank), reason),
+                    refused_as("relais", None, reason)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refused_line_names_the_callers_slots() {
+        for reason in EVERY_REFUSAL {
             let marker = Marker::Refused {
                 given: "x".into(),
                 reason,
             };
-            refused_line("relais", &marker).unwrap()
-        };
-        assert_eq!(
-            line(Refusal::Bare),
-            "relais: GREENHARNESS_HOST_SLOT=x names no live lease (bare); queueing\n  \
-             its holder predates greengate 6.0 or relais 0.96; see: greengate slots"
-        );
-        for reason in [
-            Refusal::Bare,
-            Refusal::DeadPid,
-            Refusal::SlotFree,
-            Refusal::Io,
-            Refusal::BadRecord,
-            Refusal::Malformed,
-            Refusal::UnknownLease,
-        ] {
-            let line = line(reason);
-            assert!(line.starts_with("relais: "), "{line}");
-            assert!(!line.contains("relais slots"), "{line}");
-            let hint = line.lines().nth(1).unwrap();
-            match reason {
-                Refusal::Malformed | Refusal::UnknownLease => {
-                    assert_eq!(hint, "  unset it; only a slot holder sets it")
-                }
-                _ => assert!(hint.ends_with("; see: greengate slots"), "{hint}"),
-            }
+            assert_eq!(
+                refused_line("greengate", &marker),
+                refused_line_with("greengate", Some("greengate slots"), &marker)
+            );
         }
     }
 

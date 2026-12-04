@@ -31,11 +31,13 @@ always name `greengate slots`, or should relais grow a `slots` command?
 
 ## Resolution
 
-gist: the hint always names `greengate slots` (a `SURVEY_COMMAND` const in `marker.rs`); `bin` stays the prefix, so the signature is unchanged and relais gets the fix with a `cargo update` after the next greengate release.
+gist: the crate takes the survey command separately: `refused_line_with(bin, survey, marker)`, additive; `refused_line` keeps greengate's lines; relais will pass `None`, so its hint names no command (ADR-0073), once it requires the release.
 
 decided-by: agent (ADR-0080); reopen: set status = "open" in docs/programmes/follow-ups/f27-refusal-hint-names-relais-slots.md
 
-- Of the three options: no `relais slots` (the survey lives in `greengate-runtime`, not the shared crate, and the slot directory is greengate's, ADR-0049); no separate parameter (a `pub fn` signature change in a 6.x minor breaks `"6.2"` dependents). The hint assumes greengate is on the host whose slots it owns.
-- Pinned in greengate by `marker::tests::another_callers_hint_names_greengate_slots`, which passes `"relais"` over every `Refusal` variant and fails with the old hint.
+- Of the three options, the first: the caller names its survey command. Always naming `greengate slots` was built first and sent back by the implementation review, since ADR-0073 (`harness.standalone-tools`) says a tool's messages name only its own commands. A `relais slots` command was not taken: relais has no survey of slot holders.
+- The outcome is narrowed, not delivered: no relais output changes in this PR. The ticket's "names a command that runs" becomes "names no command" for relais, the lesser harm. With `None`, `bare` keeps its version sentence (`predates greengate 6.0 or relais 0.96`), which names releases, not a command.
+- `refused_line` is unchanged, signature and bytes; a blank survey is `None`. Pinned by `a_caller_with_no_survey_names_no_command`, `a_caller_names_its_own_survey`, `a_blank_survey_is_no_survey` and `refused_line_names_the_callers_slots` in `marker.rs`.
 - Plan: `docs/plans/2026-12-04-refusal-hint-names-greengate-slots.md`.
-- Follow-up, filed to the greengate inbox: relais bumps `greenharness-slots` to the release carrying this and pins `see: greengate slots` in a `verify/heavy.rs` test.
+- Follow-up, filed to the greengate inbox: once a greengate release carries `refused_line_with`, relais raises `greenharness-slots` to it, calls `refused_line_with("relais", None, marker)` in `verify/heavy.rs`, and pins the exact hint in a relais test, dependency and call site in one PR.
+- Not checked at close: a relais refusal on stderr; it needs that release.
