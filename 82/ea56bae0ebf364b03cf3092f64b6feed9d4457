@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 82ea56bae0ebf364b03cf3092f64b6feed9d4457
+tree 76b7a85195bd93c72c4b98c19ab94f5396aa2400
+canon efc8b45a0a010fd9ffb155870fe74f41a2ab90bd
+patch 0f6c57b5eec38c5443143df60723dfc759cc72f5
+plan docs/plans/2026-12-04-stall-clock-seam.md ef4721a05879faaa832d505732d332b13a73bc40ad0c1a0c2eb885058c08e7bf
+review reviewed 52c31eb05109107d42e1ee6e8e3e99439a78edcdc97fc94855b794206b97aff1
+code-review backend carried 38bf738e96afeaf3cb6af62c65a29c00f1422bba670e2ab2fa9fe34b3c76c3ff
+code-review lang:rust carried 38bf738e96afeaf3cb6af62c65a29c00f1422bba670e2ab2fa9fe34b3c76c3ff
+preview not-required
+producer greenbelay 6.23.2
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAe9nrlVOGt5TRNv57kMFTj30U/bY761AkpEi3y6QPQR
++ao0NANPItaoHqjb94V5BRyrK6Nz7LmCifGEmcV7HoDQ==
+-----END SSH SIGNATURE-----
