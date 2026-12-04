@@ -1462,9 +1462,13 @@ struct SentAnswer {
     sent_names: Option<usize>,
     /// Names held back as another index's: said with pip-audit's skips.
     private: std::collections::BTreeSet<String>,
-    /// Names held back unproven: the directory is not fully checked.
-    unproven: bool,
+    /// Why the directory is not fully checked though it was audited: names
+    /// held back unproven, or direct references held (f29).
+    gap: Option<&'static str>,
 }
+
+/// The gap of a directory whose direct references were held (f29).
+const REFERENCES_GAP: &str = "direct references not sent";
 
 /// One directory's requirements.txt audited, sending pip-audit only the
 /// names the route can show public (decisions f142, ADR-0055): with no
@@ -1523,74 +1527,114 @@ fn requirements_answer(
             read_pip_audit,
         )
     };
-    let sent = match text.as_deref().and_then(hashed_pins_in) {
-        // A resolve sends every dependency's name, which no line here shows.
-        None if !sources.is_empty() => {
-            say(&format!(
-                "not sent: {} is not PyPI, and a resolve sends every dependency — did NOT run\n  {ANNOTATE_NEXT}",
-                sources_phrase(&sources)
-            ));
-            return held_back("names not shown public");
-        }
-        None => SentAnswer {
-            answer: resolve_file(),
-            sent_names: None,
-            private: std::collections::BTreeSet::new(),
-            unproven: false,
-        },
-        Some(pins) => {
-            let held = provenance(&pins, &sources);
-            if sources.is_empty() && held.private.is_empty() {
-                let names = pins.names();
-                let answer = if pins.marked {
-                    audit_hashed_pins(settings, dir, rel, pins.pairs, 0, budget)
-                } else {
-                    audit_closed_file()
-                };
-                SentAnswer {
-                    answer,
-                    sent_names: Some(names),
-                    private: held.private,
-                    unproven: false,
-                }
-            } else {
-                if !held.unproven.is_empty() {
-                    say(&format!(
-                        "{} not sent {}: no index shown for them, and {} is not PyPI — NOT fully checked\n  {ANNOTATE_NEXT}",
-                        plural(held.unproven.len(), "package"),
-                        names_phrase(&held.unproven),
-                        sources_phrase(&sources)
-                    ));
-                }
+    // Only direct references on the file's own lines stand in the way: they
+    // are held, and the rest of the file is audited (f29).
+    let split = if !sources.is_empty()
+        && sources
+            .iter()
+            .all(|source| source.kind == SourceKind::DirectReference)
+    {
+        text.as_deref().and_then(split_references)
+    } else {
+        None
+    };
+    let sent = if let Some(split) = split {
+        let whose = if split.held.len() == 1 {
+            "its"
+        } else {
+            "their"
+        };
+        say(&format!(
+            "{} not sent ({})\n  {whose} own dependencies NOT checked",
+            plural(split.held.len(), "direct reference"),
+            lines_phrase(&split.held)
+        ));
+        match hashed_pins_in(&split.kept) {
+            Some(pins) => {
+                let held = provenance(&pins, &[]);
                 if held.sent.is_empty() {
-                    if !held.private.is_empty() {
-                        let names: Vec<String> =
-                            held.private.iter().map(|n| printable(n)).collect();
-                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                        common::warn(&skipped_line(&prefix, &names));
-                    }
-                    if held.unproven.is_empty() {
-                        say(
-                            "no PyPI package to audit — the audit did NOT run\n  \
-                             Next: none if every package is private; else check its `# from` lines",
-                        );
-                    } else {
-                        say("no PyPI package to audit — the audit did NOT run");
-                    }
+                    say_nothing_public(&prefix, &held.private, Some(NOTHING_PUBLIC_NEXT));
                     return held_back("no PyPI package to audit");
                 }
                 let sent: std::collections::BTreeSet<&str> =
                     held.sent.iter().map(|(name, _)| name.as_str()).collect();
                 let sent_names = sent.len();
-                let held_count = held.private.len() + held.unproven.len();
-                // The kept pins only, written to a private directory: the
-                // file itself, its index lines and held names, never reach
-                // pip-audit.
+                let held_count = held.private.len() + split.held.len();
                 SentAnswer {
                     answer: audit_hashed_pins(settings, dir, rel, held.sent, held_count, budget),
                     sent_names: Some(sent_names),
                     private: held.private,
-                    unproven: !held.unproven.is_empty(),
+                    gap: Some(REFERENCES_GAP),
+                }
+            }
+            None => SentAnswer {
+                answer: audit_kept_file(settings, dir, &prefix, &split.kept),
+                sent_names: None,
+                private: std::collections::BTreeSet::new(),
+                gap: Some(REFERENCES_GAP),
+            },
+        }
+    } else {
+        match text.as_deref().and_then(hashed_pins_in) {
+            // A resolve sends every dependency's name, which no line here shows.
+            None if !sources.is_empty() => {
+                say(&format!(
+                "not sent: {} is not PyPI, and a resolve sends every dependency — did NOT run\n  {ANNOTATE_NEXT}",
+                sources_phrase(&sources)
+            ));
+                return held_back("names not shown public");
+            }
+            None => SentAnswer {
+                answer: resolve_file(),
+                sent_names: None,
+                private: std::collections::BTreeSet::new(),
+                gap: None,
+            },
+            Some(pins) => {
+                let held = provenance(&pins, &sources);
+                if sources.is_empty() && held.private.is_empty() {
+                    let names = pins.names();
+                    let answer = if pins.marked {
+                        audit_hashed_pins(settings, dir, rel, pins.pairs, 0, budget)
+                    } else {
+                        audit_closed_file()
+                    };
+                    SentAnswer {
+                        answer,
+                        sent_names: Some(names),
+                        private: held.private,
+                        gap: None,
+                    }
+                } else {
+                    if !held.unproven.is_empty() {
+                        say(&format!(
+                        "{} not sent {}: no index shown for them, and {} is not PyPI — NOT fully checked\n  {ANNOTATE_NEXT}",
+                        plural(held.unproven.len(), "package"),
+                        names_phrase(&held.unproven),
+                        sources_phrase(&sources)
+                    ));
+                    }
+                    if held.sent.is_empty() {
+                        // An unproven warning above already gave a Next line.
+                        let next = held.unproven.is_empty().then_some(NOTHING_PUBLIC_NEXT);
+                        say_nothing_public(&prefix, &held.private, next);
+                        return held_back("no PyPI package to audit");
+                    }
+                    let sent: std::collections::BTreeSet<&str> =
+                        held.sent.iter().map(|(name, _)| name.as_str()).collect();
+                    let sent_names = sent.len();
+                    let held_count = held.private.len() + held.unproven.len();
+                    // The kept pins only, written to a private directory: the
+                    // file itself, its index lines and held names, never reach
+                    // pip-audit.
+                    SentAnswer {
+                        answer: audit_hashed_pins(
+                            settings, dir, rel, held.sent, held_count, budget,
+                        ),
+                        sent_names: Some(sent_names),
+                        private: held.private,
+                        gap: (!held.unproven.is_empty()).then_some("names not shown public"),
+                    }
                 }
             }
         }
@@ -1615,10 +1659,9 @@ fn requirements_answer(
         let names: Vec<&str> = named.iter().map(String::as_str).collect();
         common::warn(&skipped_line(&prefix, &names));
     }
-    let gap = if sent.unproven {
-        gap.or_else(|| Some("names not shown public".to_string()))
-    } else {
-        gap
+    let gap = match sent.gap {
+        Some(why) => gap.or_else(|| Some(why.to_string())),
+        None => gap,
     };
     let report = match report {
         Report::Vulnerabilities(found) => Report::Vulnerabilities(found),
@@ -1634,6 +1677,85 @@ fn requirements_answer(
         out,
         full,
         gap,
+    }
+}
+
+/// The Next line of a directory none of whose pins can be sent.
+const NOTHING_PUBLIC_NEXT: &str =
+    "Next: none if every package is private; else check its `# from` lines";
+
+/// What a directory says when none of its pins can be sent: the private
+/// names held, then that the audit did not run, with `next` under it when
+/// no earlier warning gave one.
+fn say_nothing_public(
+    prefix: &str,
+    private: &std::collections::BTreeSet<String>,
+    next: Option<&str>,
+) {
+    if !private.is_empty() {
+        let names: Vec<String> = private.iter().map(|n| printable(n)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        common::warn(&skipped_line(prefix, &names));
+    }
+    let did_not_run =
+        format!("audit-python: {prefix}no PyPI package to audit — the audit did NOT run");
+    match next {
+        Some(next) => common::warn(&format!("{did_not_run}\n  {next}")),
+        None => common::warn(&did_not_run),
+    }
+}
+
+/// A split file's kept lines resolved by pip-audit (f29), from a private
+/// directory: the file itself, with its held references, is never read.
+/// The kept lines name no relative path (a reference or an include would
+/// have refused the split), so they resolve the same from there.
+fn audit_kept_file(
+    settings: &crate::config::Settings,
+    dir: &std::path::Path,
+    prefix: &str,
+    kept: &str,
+) -> DirAnswer {
+    let say = |message: &str| common::warn(&format!("audit-python: {prefix}{message}"));
+    let unchecked = |why: &str| DirAnswer::Read {
+        report: Report::CouldNotCheck,
+        out: String::new(),
+        full: String::new(),
+        gap: Some(why.to_string()),
+    };
+    let private = match PrivateDir::create() {
+        Ok(private) => private,
+        Err(why) => {
+            say(&format!(
+                "no private directory ({}) — did NOT run\n  {TMPDIR_NEXT}",
+                why.kind()
+            ));
+            return unchecked("no private directory");
+        }
+    };
+    let file = private.path().join("requirements.txt");
+    if let Err(why) = std::fs::write(&file, kept) {
+        say(&format!(
+            "could not write the kept requirements ({}) — did NOT run\n  {TMPDIR_NEXT}",
+            why.kind()
+        ));
+        return unchecked("could not write the kept requirements");
+    }
+    let canonical = std::fs::canonicalize(private.path()).ok();
+    let argv = vec![
+        common::program("pip-audit"),
+        "-r".into(),
+        file.to_string_lossy().into_owned(),
+    ];
+    // A timeout is said by `audited_in` itself.
+    let Some((exit_ok, out)) = audited_in(settings, &argv, dir) else {
+        return DirAnswer::TimedOut;
+    };
+    let out = scrub_private(&out, private.path(), canonical.as_deref());
+    DirAnswer::Read {
+        report: read_pip_audit(exit_ok, &out),
+        full: out.clone(),
+        out,
+        gap: None,
     }
 }
 
@@ -2357,6 +2479,20 @@ struct IndexSource {
     label: String,
     /// The host, or what the source is when it has none (`a local path`).
     what: String,
+    /// What sort of source it is: only a direct reference can be held on
+    /// its own line while the rest of its file is sent (f29).
+    kind: SourceKind,
+}
+
+/// The sort of an [`IndexSource`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    /// An index, find-links, `--no-index`, an unread include or config: it
+    /// may serve any name, so it holds the whole directory.
+    Index,
+    /// A requirement naming its own location (`-e .`, `name @ url`, a
+    /// path or archive): it serves that line's package only.
+    DirectReference,
 }
 
 impl IndexSource {
@@ -2364,6 +2500,7 @@ impl IndexSource {
         IndexSource {
             label: printable(label),
             what: printable(what),
+            kind: SourceKind::Index,
         }
     }
 
@@ -2397,7 +2534,10 @@ impl IndexSource {
     }
 
     fn direct_reference(label: &str) -> IndexSource {
-        IndexSource::new(label, "a direct reference")
+        IndexSource {
+            kind: SourceKind::DirectReference,
+            ..IndexSource::new(label, "a direct reference")
+        }
     }
 }
 
@@ -2503,6 +2643,96 @@ fn file_sources(
         }
     }
     sources
+}
+
+/// A requirements file with its direct references taken out (f29).
+#[derive(Debug, PartialEq, Eq)]
+struct ReferenceSplit {
+    /// The file's logical lines without its direct references, nor the
+    /// `# from` annotation lines right after one: an annotation left behind
+    /// would attach to the pin before the reference.
+    kept: String,
+    /// The first physical line of each held reference, 1-based.
+    held: Vec<usize>,
+}
+
+/// `text` without its direct references, when they are what keeps it from
+/// being sent. None when it has none, when no requirement would remain, or
+/// when a line could hide a reference, an include or an index from this
+/// reader: an include (`-r`/`-c`, whose relative path would not resolve
+/// from the private directory), a `${` (pip expands environment variables
+/// into a line), or an option line with a second option on it (pip reads
+/// `--pre -e ./x` as two options; [`option_line`] reads the first).
+fn split_references(text: &str) -> Option<ReferenceSplit> {
+    let mut kept = String::new();
+    let mut held = Vec::new();
+    let mut requirements = 0usize;
+    let mut after_held = false;
+    for (number, raw) in logical_lines(text) {
+        if raw.contains("${") {
+            return None;
+        }
+        if after_held && index_annotation(&raw).is_some() {
+            continue;
+        }
+        let line = uncommented(&raw);
+        // A comment (`# via …`) between a reference and its `# from` keeps
+        // the annotation the reference's, as `hashed_pins_in` reads it.
+        if !line.is_empty() {
+            after_held = false;
+        }
+        let reference = if line.is_empty() {
+            false
+        } else if line.starts_with('-') {
+            // Any other word starting with `-` counts as an option: a value
+            // that starts with one (`-e . -q`) refuses the split too, which
+            // keeps the whole hold, the safe side.
+            let options = line
+                .split_whitespace()
+                .filter(|word| word.starts_with('-'))
+                .count();
+            if options > 1 {
+                return None;
+            }
+            match option_line(line) {
+                OptionLine::Include(_) => return None,
+                OptionLine::Editable => true,
+                OptionLine::Index(_)
+                | OptionLine::FindLinks(_)
+                | OptionLine::NoIndex
+                | OptionLine::TrustedHost
+                | OptionLine::Other => false,
+            }
+        } else if is_direct_reference(line) {
+            true
+        } else {
+            requirements += 1;
+            false
+        };
+        if reference {
+            held.push(number);
+            after_held = true;
+            continue;
+        }
+        kept.push_str(&raw);
+        kept.push('\n');
+    }
+    (!held.is_empty() && requirements > 0).then_some(ReferenceSplit { kept, held })
+}
+
+/// "requirements.txt line 1", "requirements.txt lines 1, 3, 7 +2 more".
+fn lines_phrase(lines: &[usize]) -> String {
+    let shown: Vec<String> = lines
+        .iter()
+        .take(NAMES_SHOWN)
+        .map(ToString::to_string)
+        .collect();
+    let more = match lines.len().saturating_sub(NAMES_SHOWN) {
+        0 => String::new(),
+        n => format!(" +{n} more"),
+    };
+    let noun = if lines.len() == 1 { "line" } else { "lines" };
+    format!("requirements.txt {noun} {}{more}", shown.join(", "))
 }
 
 /// pip's reading of a boolean option: `1`, `true`, `yes`, `on`, any case.
@@ -4516,6 +4746,82 @@ six==1.16.0
             assert_eq!(read_config(&fifo), ConfigFile::Unread);
         }
         let _ = std::fs::remove_dir_all(&dir); // best effort: a temp dir
+    }
+
+    #[test]
+    fn a_split_holds_each_reference_line_and_keeps_the_rest() {
+        let text = "-e .[dev]\n\
+                    six==1.16.0 ; python_version < '3.12'\n\
+                    lib @ https://git.example/lib.tar.gz \\\n    --hash=sha256:aaaa\n\
+                    ./pkg.whl\n\
+                    --pre\n";
+        let split = split_references(text).expect("a split");
+        assert_eq!(split.held, [1, 3, 5]);
+        assert_eq!(split.kept, "six==1.16.0 ; python_version < '3.12'\n--pre\n");
+        assert_eq!(lines_phrase(&split.held), "requirements.txt lines 1, 3, 5");
+        assert_eq!(lines_phrase(&[1]), "requirements.txt line 1");
+        assert_eq!(
+            lines_phrase(&[1, 2, 3, 4, 5]),
+            "requirements.txt lines 1, 2, 3 +2 more"
+        );
+    }
+
+    #[test]
+    fn a_split_is_refused_when_a_line_could_hide_a_reference() {
+        for text in [
+            // Nothing to hold, or nothing left to send.
+            "six==1.16.0\n",
+            "-e .\n# a comment\n",
+            // An include, whose relative path the private copy would lose.
+            "-e .\nsix==1.16.0\n-r base.txt\n",
+            "-e .\nsix==1.16.0\n--constraint=c.txt\n",
+            // A second option on one line: pip reads both.
+            "-e .\nsix==1.16.0\n--pre -e ./private\n",
+            // pip expands environment variables into a line.
+            "-e .\nsix==1.16.0\n${PRIVATE_REQ}\n",
+        ] {
+            assert_eq!(split_references(text), None, "{text:?}");
+        }
+    }
+
+    /// An annotation after a held reference must not land on the pin
+    /// before it: that pin would read as another index's.
+    #[test]
+    fn a_held_references_annotation_goes_with_it() {
+        let text = "six==1.16.0 \\\n    --hash=sha256:aaaa\n    # from https://pypi.org/simple\n\
+                    -e .\n    # via -r requirements.in\n    # from https://pkgs.example/simple\n";
+        let split = split_references(text).expect("a split");
+        assert_eq!(split.held, [4]);
+        assert!(!split.kept.contains("pkgs.example"), "{}", split.kept);
+        let pins = hashed_pins_in(&split.kept).expect("hashed pins");
+        let held = provenance(&pins, &[]);
+        assert!(held.private.is_empty(), "{held:?}");
+        assert_eq!(
+            held.sent.into_iter().collect::<Vec<_>>(),
+            [("six".to_string(), "1.16.0".to_string())]
+        );
+    }
+
+    #[test]
+    fn only_a_direct_reference_has_the_direct_kind() {
+        let text = "-e .\nlib @ https://x.example/lib.whl\n--extra-index-url https://pkgs.example/simple\n";
+        let kinds: Vec<SourceKind> = file_sources(
+            text,
+            "requirements.txt",
+            std::path::Path::new("."),
+            &no_include,
+        )
+        .iter()
+        .map(|source| source.kind)
+        .collect();
+        assert_eq!(
+            kinds,
+            [
+                SourceKind::DirectReference,
+                SourceKind::DirectReference,
+                SourceKind::Index
+            ]
+        );
     }
 
     #[test]
