@@ -34,8 +34,8 @@ gone, and 20 runs at load 40 or more pass.
 
 ## Resolution
 
-gist: the deadline test polls `kill -0` for 5 s and names the survivor's `ps` state on failure; the zombie hypothesis did not reproduce in 340 loaded runs.
+gist: the deadline test polls `kill -0` for 5 s and names the survivor's `ps` state on failure; the zombie hypothesis did not reproduce in 440 loaded runs.
 
 No red run came. An instrumented copy logged the grandchild's `ps` state whenever it was still there 100 ms after the kill, and it was gone by then in every run: 30 single runs under 48 `yes` workers (load 52 rising to 238), 10 whole-suite runs (load 161 falling to 10), 200 concurrent instances at load about 10, and 200 concurrent instances under 48 `yes` workers (load 66 to 90 at launch). So whether the 2026-11-23 grandchild was an unreaped zombie or a process not yet scheduled to die stays open.
 
-The test now polls every 20 ms for up to 5 s, which tolerates both. On a real survivor it runs `ps -o stat=,ppid=,pgid=` and kills the survivor, then fails with `grandchild <pid> still alive 5 s after the deadline kill; ps stat,ppid,pgid = [...]`. A state `Z` there means an unreaped zombie. A negative check, a grandchild that left the group with `perl -e 'setpgrp; sleep 30'`, failed after 8.1 s (3 s deadline plus 5 s) with `[SN 1 96004]` and left no process behind. That failure message is now the instrument: the next red run answers the question. Plan: `docs/plans/2026-12-04-tree-run-deadline-test-polls.md`.
+The test now polls every 20 ms for up to 5 s, which tolerates both. On a real survivor it runs `ps -o stat=,ppid=,pgid=` and kills the survivor, then fails with `grandchild <pid> still alive 5 s after the deadline kill; ps stat,ppid,pgid = [...]`. A state `Z` there means an unreaped zombie. A negative check, a grandchild that left the group with `perl -e 'setpgrp; sleep 30'`, failed after 8.1 s (3 s deadline plus 5 s) with `[SN 1 96004]` (again on the final code: `[SN 1 2910]`) and left no process behind. That failure message is now the instrument: the next red run answers the question. Plan: `docs/plans/2026-12-04-tree-run-deadline-test-polls.md`.
