@@ -528,6 +528,9 @@ fn a_forged_deferral_only_moves_the_gate_to_ci() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }
 
+/// The `slotWait` (seconds) the one-wait test writes into its `amont.conf`.
+const SLOT_WAIT_S: u64 = 3;
+
 /// Three Heavy push gates on a busy host: the first waits `slotWait`, the
 /// rest defer at once, so the push waits one `slotWait`, not three. A
 /// deferred check says nothing about its refused spawn.
@@ -536,13 +539,13 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
     let repo = Repo::new();
     // ADR-0018: this test covers the inline path, where the gate runs in the push.
     repo.git(&["config", "greengate.pushGates", "inline"]);
-    repo.stage(
-        "amont.conf",
-        "set onBusy defer\nset slotWait 3\n\
+    let conf = format!(
+        "set onBusy defer\nset slotWait {SLOT_WAIT_S}\n\
          pre-push  one    *.txt  block  heavy sh -c true\n\
          pre-push  two    *.txt  block  heavy sh -c true\n\
-         pre-push  three  *.txt  block  heavy sh -c true\n",
+         pre-push  three  *.txt  block  heavy sh -c true\n"
     );
+    repo.stage("amont.conf", &conf);
     repo.commit("chore: base");
     trust(&repo);
     let base = head(&repo);
@@ -551,18 +554,44 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
     let slots = slot_dir("serial");
     let _holder = Holder::hold(&slots.join("slot-0"));
     let line = push_line("feat/x", &base, &head(&repo));
-    let started = std::time::Instant::now();
     let (code, out) = hook(&repo, "pre-push", &[], &slots, &line, &[]);
-    let took = started.elapsed();
     assert_eq!(code, 0, "{out}");
     assert_eq!(out.matches("deferred to CI,").count(), 3, "{out}");
     assert!(
         !out.contains("could not run"),
         "a refused spawn is not a finding: {out}"
     );
+    // Count the waits in the journal, not the seconds: one row per gate,
+    // and exactly one of them waited the slot wait (3 s, from `slotWait`).
+    // The other two defer at once.
+    let rows = waits(&slots);
+    let outcomes: Vec<&str> = rows
+        .iter()
+        .map(|row| row["outcome"].as_str().expect("outcome is a string"))
+        .collect();
+    let waited: Vec<u64> = rows
+        .iter()
+        .map(|row| row["waited_ms"].as_u64().expect("waited_ms is an integer"))
+        .collect();
+    let slot_wait_ms = SLOT_WAIT_S * 1_000;
+    let queued = waited.iter().filter(|ms| **ms >= slot_wait_ms).count();
+    let journal_path = slots.join("waits.jsonl");
+    assert_eq!(
+        waited.len(),
+        3,
+        "one journal row per gate; waited_ms {waited:?} in {}\n{out}",
+        journal_path.display()
+    );
     assert!(
-        took < std::time::Duration::from_secs(8),
-        "one wait of 3 s, not three: took {took:?}\n{out}"
+        outcomes.iter().all(|outcome| *outcome == "deferred"),
+        "every gate defers; outcomes {outcomes:?} in {}\n{out}",
+        journal_path.display()
+    );
+    assert_eq!(
+        queued,
+        1,
+        "one slot wait, not one per gate; waited_ms {waited:?} in {}\n{out}",
+        journal_path.display()
     );
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }
