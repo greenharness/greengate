@@ -175,15 +175,16 @@ pub fn sanitize(text: &str) -> String {
 /// output line, drive the terminal, or reorder or hide the text around it.
 /// One function for every caller that prints such a name (f38).
 pub(crate) fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() || is_invisible_format(c) {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || is_invisible_format(c) {
+            let _ = write!(out, "{}", c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A character that shows nothing itself but can reorder or hide text: the

@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -19,3 +19,7 @@ The rust review of #611 carried three tidy-ups: an `Unpassed` struct in place of
 ## Answer looks like
 
 One PR with the three changes and no behaviour change: the existing land tests pass unchanged.
+
+## Resolution
+
+gist: `Unpassed` is a struct (`gate`, `outcome`, `Unpassed::new`), `printable` writes into one `String`, and `Note::render` uses `write!`; no behaviour change. `printable` lives in `ui.rs` and `Note::render` in `gate_stamp.rs` (not the files the ticket named). The land, gate_stamp and ui tests pass, with only their `Unpassed` constructions edited.

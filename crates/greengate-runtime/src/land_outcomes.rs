@@ -12,7 +12,20 @@ use crate::check::Severity;
 use crate::gate_stamp::{Completion, DoneAnswer, Run, RunOutcome};
 
 /// An owed gate that did not pass, and why.
-pub(crate) type Unpassed = (String, UnpassedOutcome);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unpassed {
+    pub(crate) gate: String,
+    pub(crate) outcome: UnpassedOutcome,
+}
+
+impl Unpassed {
+    pub(crate) fn new(gate: impl Into<String>, outcome: UnpassedOutcome) -> Self {
+        Unpassed {
+            gate: gate.into(),
+            outcome,
+        }
+    }
+}
 
 /// Why an owed gate did not pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,9 +144,9 @@ pub(crate) fn gather(
     let Some(tree) = crate::git::stdout(&["rev-parse", &format!("{sha}^{{tree}}")]) else {
         let mut all: Vec<Unpassed> = owed
             .iter()
-            .map(|g| (g.clone(), UnpassedOutcome::Unknown))
+            .map(|g| Unpassed::new(g.as_str(), UnpassedOutcome::Unknown))
             .collect();
-        all.sort_by(|(a, _), (b, _)| a.cmp(b));
+        all.sort_by(|a, b| a.gate.cmp(&b.gate));
         return all;
     };
     let runs: Vec<Run> = crate::gate_stamp::runs_on(&tree);
@@ -165,10 +178,10 @@ pub(crate) fn gather(
                 stamped,
                 done,
             };
-            resolve_one(&evidence).map(|why| (gate.clone(), why))
+            resolve_one(&evidence).map(|why| Unpassed::new(gate.as_str(), why))
         })
         .collect();
-    unpassed.sort_by(|(a, _), (b, _)| a.cmp(b));
+    unpassed.sort_by(|a, b| a.gate.cmp(&b.gate));
     unpassed
 }
 
