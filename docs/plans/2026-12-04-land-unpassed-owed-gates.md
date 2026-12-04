@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 plan-id: p-01M8Z12W67JQW8CA9MQT1YHYN1
 branch: feat/land-unpassed-owed-gates
 repos: [greengate]
