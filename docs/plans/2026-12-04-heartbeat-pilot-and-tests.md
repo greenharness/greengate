@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f21-heartbeat-pilot-and-tests
 repos: [greengate]
 adrs: [ADR-0022]
@@ -100,29 +100,49 @@ in a rehearsal snapshot (way out withheld) and outside one (way out offered).
 
 ## Phases
 
-- [ ] Phase 1: the pilot line in t20's plan, the arms test, the cadence seam,
+- [x] Phase 1: the pilot line in t20's plan, the arms test, the cadence seam,
   the two stderr tests, the ticket's Resolution. Files: `crates/greengate-runtime/src/live.rs`, `crates/greengate-runtime/src/clock.rs`, `.cargo/config.toml`, `crates/greengate/tests/it/busy_defers.rs`, `docs/plans/2026-11-27-queued-heartbeat-names-ceiling.md`, `docs/programmes/follow-ups/f21-heartbeat-pilot-and-tests.md`.
 
 ## Verification
 
 - Pilot: the pasted line equals the transcript's line byte for byte at the
-  commit, apart from marked `<redacted>` spans.
+  commit, apart from marked `<redacted>` spans → observed: extracted by
+  script from session `e435bd0c` (2026-12-01 04:27 UTC) and pasted as is; it
+  holds no path or user name, so nothing is redacted.
 - Arms: `cargo test -p greengate-runtime --lib way_out` passes; swapping the
-  two arms in `for_snapshot` fails it (checked once by hand, then restored).
+  two arms in `for_snapshot` fails it (checked once by hand, then restored)
+  → observed: pass; with the arms swapped,
+  `the_way_out_is_withheld_in_a_snapshot_and_offered_elsewhere` failed on
+  `matches!(WayOut::for_snapshot(true), WayOut::Withheld)`.
 - Stderr: `cargo test -p greengate --test it busy_defers::a_queued` passes
-  both tests; with the cadence seam reverted they fail on the missing beat.
+  both tests; with the cadence seam reverted they fail on the missing beat
+  → observed: both pass in about 20–24 s together; with the seam reverted,
+  both failed with `no queued heartbeat` (at the 90 s deadline and again at
+  160 s).
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D
   warnings` on the pinned toolchain; `busy_defers` and the `live` unit tests
-  pass whole.
+  pass whole → observed: rustc 1.94.1, fmt clean, clippy clean.
 - The seam moves the beat in every `test-hooks` build: `cargo test --workspace`
   passes whole, and a grep of `crates/greengate/tests` for stderr assertions
   (`stderr` with `is_empty` or a line count) finds none that a beat at 15 s
-  real time could break.
+  real time could break → observed: `cargo test --workspace` passed (959 s);
+  the grep found no assertion on heartbeat absence or exact stderr.
 
 ## Decision log
 
 - 2026-12-04 — the pilot is a real line from a session transcript, not a
   scratch run on held slots: it is what the ticket asks for, and holding the
   real slots would stall other sessions.
+- 2026-12-04 — from review: the fixture sets `timeout 120`, not 600, so a
+  regression fails within two minutes (Codex's completion bound); the beat
+  deadline is a scaled 160 s, not 90 s, since the release follows the beat
+  line and the wider deadline costs nothing on a pass (backend, 40 s real,
+  still under the 60 s real beat of a reverted seam); the gate writes a
+  marker and the tests assert it ran and did not defer (Codex).
+
+## Implementation review
+- implementation-review (opus): approve-with-changes, Delta approve-with-changes, final Delta approve; fixed: same-line discard reason, t20's Not-done line, 120 s and 160 s logged above (Behaviour keeps the reviewed numbers), Phase 1 ticked. 113k, 117 s.
+- lang:rust (sonnet): approve-with-changes, then Delta approve; fixed: `clock.rs` reflow, bounded stderr hand-over, `Queued` struct. 56k, 26 s.
+- backend (sonnet): approve; lows fixed (deadline 160 s, bounded join); deliberate: no kill-on-drop guard for the child, since its pipes are always piped and the `Holder` drop frees the slot. 47k, 22 s.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=f276df688b06 -->
