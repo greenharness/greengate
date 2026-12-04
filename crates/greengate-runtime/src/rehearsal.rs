@@ -1577,7 +1577,7 @@ fn show_log_tail() {
 
 #[cfg(test)]
 mod tests {
-    use super::prepare_failure;
+    use super::*;
     use greenharness_slots::WaitEnd;
 
     /// A busy host is named only for a ceiling; a failed queue keeps its own
@@ -1611,8 +1611,6 @@ mod tests {
             assert!(!text.contains("deferred to CI"), "{text}");
         }
     }
-
-    use super::*;
 
     fn sample() -> State {
         State {
