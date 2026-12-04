@@ -1,9 +1,9 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # `a_session_moves_its_own_waiting_job_to_the_head` flakes on CI
 
@@ -30,3 +30,10 @@ registration, as f14 found for `cluster_gates`? What makes it deterministic?
   observable state (the ticket in the queue, or the waiter's first stderr
   line) instead of a sleep. Run the test 20 times through `greengate slot run`
   to show it passes every time.
+
+## Resolution
+
+gist: the same failure as f15; closed as its duplicate: #546 already made the test keep the holder until the waiter prints its id line.
+
+- f15's Resolution (greengate#627) names the race: the test released the holder before the waiter printed its `id …; move ahead` line, so on a slow host the waiter was granted silently and stderr was empty. Both runs above (#533, #536) predate #546, which fixed it.
+- Evidence (from f15): 50 of 50 passes at load 23–115, and no failed CI run since #546 names this test.
