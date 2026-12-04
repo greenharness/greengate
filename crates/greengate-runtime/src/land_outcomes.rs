@@ -109,8 +109,8 @@ fn resolve_one(evidence: &GateEvidence) -> Option<UnpassedOutcome> {
 /// same tree in the very second the pre-stage started counts for this land.
 /// Accepted (f37): a finer key would change the on-disk record format to
 /// close a window of under a second. The `covered` stamp check in `gather`
-/// compares the same way, so a stamp in the start second also counts as a
-/// pass for this land.
+/// compares the same way, so a covered record in the start second also
+/// counts as a pass for this land.
 fn window(runs: &[Run], gate: &str, since: u64) -> Vec<RunOutcome> {
     runs.iter()
         .filter(|r| r.at >= since && r.gate == gate)
@@ -347,5 +347,6 @@ mod tests {
             run_at(10, RunOutcome::Passed),
         ];
         assert_eq!(window(&runs, "g", 10), vec![RunOutcome::Passed]);
+        assert!(window(&runs, "g", 11).is_empty());
     }
 }
