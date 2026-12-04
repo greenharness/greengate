@@ -172,6 +172,31 @@ pub(crate) fn gather(
     unpassed
 }
 
+/// Test seam (f36): remove the gate notes on `sha` and its tree, and the
+/// fingerprint-keyed inputs ref, as an older
+/// greengate that rewrote them or a lost ref would. Destructive, and it can
+/// only move a gate toward `unknown`. `Err` names the git failure.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn lose_evidence(sha: &str) -> Result<(), String> {
+    use crate::gate_stamp::{CLUSTER_REF, DONE_REF, NOTES_REF};
+    let tree = crate::git::stdout(&["rev-parse", &format!("{sha}^{{tree}}")])
+        .ok_or_else(|| format!("cannot name the tree of {sha}"))?;
+    for notes_ref in [NOTES_REF, DONE_REF, CLUSTER_REF] {
+        for obj in [sha, tree.as_str()] {
+            let ref_arg = format!("--ref={notes_ref}");
+            if !crate::git::succeeds(&["notes", &ref_arg, "remove", "--ignore-missing", obj]) {
+                return Err(format!("git notes remove failed on {notes_ref} {obj}"));
+            }
+        }
+    }
+    // Declared-input stamps are keyed by fingerprint, not by tree: a note on
+    // the tree alone would leave them vouching for it.
+    if !crate::git::succeeds(&["update-ref", "-d", crate::gate_stamp::INPUTS_FULL_REF]) {
+        return Err("git update-ref -d failed on the inputs ref".to_string());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

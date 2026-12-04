@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f36-lost-note-reads-unknown-test
 repos: [greengate]
 adrs: []
@@ -46,7 +46,7 @@ Expected for the test: land exits with its refusal code, the push hook refuses `
 The picture shows the window the seam opens: after the rehearsal child exits and `prestage` checks its signal, before gather reads the notes, when the presence flag removes them. The push hook reads the same notes after land: with them gone it refuses `evidence-missing` and runs no gate.
 
 ## Phases
-- [ ] Phase 1 — the presence seam: the removal function in `crates/greengate-runtime/src/land_outcomes.rs`, its call in `prestage` in `crates/greengate-runtime/src/land.rs`, and the test `a_lost_note_names_the_owed_gate_unknown` in `crates/greengate/tests/it/land.rs`, with the ticket's Resolution naming the seam.
+- [x] Phase 1 — the presence seam: the removal function in `crates/greengate-runtime/src/land_outcomes.rs`, its call in `prestage` in `crates/greengate-runtime/src/land.rs`, and the test `a_lost_note_names_the_owed_gate_unknown` in `crates/greengate/tests/it/land.rs`, with the ticket's Resolution naming the seam.
 
 ## Verification
 - `cargo test -p greengate --test it a_lost_note_names_the_owed_gate_unknown --features test-hooks`: expected pass. Input: the fixture's commit with its gate, the notes removed by the seam. Expected: land exits with the documented refusal code (asserted exactly); stderr holds the seam notice and `evidence-missing`; the report on stdout holds `gates.unpassed` as exactly `[{gate: pre-push-gate, outcome: unknown}]`; the remote SHA read before and after the land is the same; the gate's side-effect marker shows no run during the push. Observed results recorded at closing.
@@ -60,7 +60,7 @@ The picture shows the window the seam opens: after the rehearsal child exits and
 - 2026-12-04 — round 1 (unix): the test does not unset the variable for the rehearsal child or the push hook. Rejected: only the land parent's `prestage` calls the seam, and neither the child nor the hook calls it.
 
 ## Outcome
-Set at closing.
+Shipped as planned, with one change: the seam also deletes the fingerprint-keyed inputs ref, because declared-input stamps otherwise still vouched for the tree. The test sits in `push_gates.rs` beside the land fixture, not `land.rs`. Clippy with and without `test-hooks`, `land` and `land_outcomes` tests pass.
 
 ## Full reviews (reference)
 
