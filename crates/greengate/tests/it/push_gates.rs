@@ -1426,3 +1426,168 @@ fn land_with_an_unrecorded_commit_time_namesake_pushes_on_its_first_attempt() {
     }
     assert_eq!(crate::land::tip(&fx, "feat/twin"), crate::land::head(&fx));
 }
+
+/// A repo whose push owes the built-in `pre-push-cargo-test` (a `.rs`
+/// change), with that gate's tree note holding a pass sealed under greengate
+/// 0.0.1, as land's pre-stage under 0.0.1 would leave it (f13). Returns the
+/// repo, the base and the tip.
+fn stamped_by_another_version() -> (Repo, String, String) {
+    let r = Repo::new();
+    r.stage("a.txt", "base\n");
+    r.commit("chore: base");
+    let base = head(&r);
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    r.stage("greengate.conf", "set timeout 600\n");
+    r.commit("chore: the manifest");
+    crate::tree_gates::trust_and_install(&r);
+    r.stage(
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    r.stage("src/lib.rs", "pub fn f() {}\n");
+    r.commit("feat: some rust");
+    let tip = head(&r);
+    // f13's recipe for a built-in gate's token under another version.
+    let mut hash = std::process::Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(&r.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("git hash-object");
+    {
+        use std::io::Write;
+        hash.stdin
+            .take()
+            .expect("stdin")
+            .write_all(b"builtin\0pre-push-cargo-test\x000.0.1")
+            .expect("write");
+    }
+    let out = hash.wait_with_output().expect("wait");
+    let token = format!(
+        "pre-push-cargo-test@{}",
+        &String::from_utf8_lossy(&out.stdout).trim()[..16]
+    );
+    let tree = String::from_utf8_lossy(&r.git(&["rev-parse", "HEAD^{tree}"]).stdout)
+        .trim()
+        .to_string();
+    let note = format!("greengate-gate-v1 {token}\nrun 1 pre-push-cargo-test pass 5");
+    r.git(&[
+        "notes",
+        "--ref=greengate-gate",
+        "add",
+        "-f",
+        "-m",
+        &note,
+        &tree,
+    ]);
+    (r, base, tip)
+}
+
+/// f40: land's push of a tree whose pass another greengate version sealed.
+/// The refusal is still `evidence-missing` with the same exit, and now names
+/// the version land said it is, this hook's, and the land to run under this
+/// hook's binary.
+#[test]
+fn an_evidence_missing_refusal_names_the_version_the_stamp_passed_under() {
+    if missing("cargo") {
+        return;
+    }
+    let (r, base, tip) = stamped_by_another_version();
+    let land = format!("{tip} {base}");
+    let (bare, _, _) = hook(&r, &push_line(&base, &tip), &[("GREENGATE_LAND", &land)]);
+    let (code, out, err) = hook(
+        &r,
+        &push_line(&base, &tip),
+        &[
+            ("GREENGATE_LAND", &land),
+            ("GREENGATE_LAND_VERSION", "0.0.1"),
+        ],
+    );
+    assert_ne!(code, 0, "{out}{err}");
+    assert_eq!(code, bare, "the exit code is unchanged: {err}");
+    let lines: Vec<&str> = err.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "greengate-land: evidence-missing")
+        .unwrap_or_else(|| panic!("no sentinel: {err}"));
+    let after = lines[at..].join("\n");
+    assert!(
+        after.contains("these passed under greengate 0.0.1:"),
+        "{err}"
+    );
+    assert!(after.contains("pre-push-cargo-test"), "{err}");
+    assert!(
+        after.contains(&format!(
+            "this hook is greengate {}",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{err}"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.trim_start().ends_with(" land")),
+        "the re-run is not last: {err}"
+    );
+    for line in &lines[at..lines.len() - 1] {
+        assert!(line.chars().count() <= 80, "{line:?}");
+        assert!(!line.contains('\u{1b}'), "{line:?}");
+    }
+}
+
+/// f40: an older land sets no version: the refusal says the stamp is another
+/// version's without naming one it never read.
+#[test]
+fn an_older_lands_refusal_says_the_version_was_not_recorded() {
+    if missing("cargo") {
+        return;
+    }
+    let (r, base, tip) = stamped_by_another_version();
+    let land = format!("{tip} {base}");
+    let (code, out, err) = hook(&r, &push_line(&base, &tip), &[("GREENGATE_LAND", &land)]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(err.contains("greengate-land: evidence-missing"), "{err}");
+    assert!(
+        err.contains("these passed under a different greengate version (not recorded):"),
+        "{err}"
+    );
+    assert!(!err.contains("greengate 0.0.1"), "{err}");
+}
+
+/// f40: `GREENGATE_LAND_VERSION` is read once and removed, whatever
+/// `GREENGATE_LAND` holds: a gate the hook runs never sees it.
+#[test]
+fn a_gate_the_hook_runs_does_not_see_lands_version() {
+    let r = Repo::new();
+    let log = r.path(".git/env.log");
+    r.stage(
+        "gate.sh",
+        &format!(
+            "printf '%s' \"${{GREENGATE_LAND_VERSION-unset}}\" > '{}'\n",
+            log.to_str().expect("utf8")
+        ),
+    );
+    r.commit("chore: base");
+    let base = head(&r);
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    r.stage(
+        "greengate.conf",
+        "pre-push    suite  *.txt  block  sh gate.sh\n",
+    );
+    r.commit("chore: the gate");
+    crate::tree_gates::trust_and_install(&r);
+    r.stage("a.txt", "hello\n");
+    r.commit("feat: something to push");
+    r.git(&["config", "greengate.pushGates", "inline"]);
+    let (code, out, err) = hook(
+        &r,
+        &push_line(&base, &head(&r)),
+        &[("GREENGATE_LAND_VERSION", "0.0.1")],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(&log).expect("the gate ran"),
+        "unset"
+    );
+}

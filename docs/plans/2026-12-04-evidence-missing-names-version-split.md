@@ -117,22 +117,26 @@ After the change:
 
 ## Phases
 
-- [ ] Phase 1 — land re-checks after the pre-stage (in `prestage`, after `rehearse --wait` exits 0, before `push()`), and `split` always probes through `split_with`: `crates/greengate-runtime/src/land.rs`, `crates/greengate-runtime/src/land_hook.rs`; the f13-shape test in `crates/greengate/tests/it/land.rs`.
-- [ ] Phase 2 — the hook names the split: `gate_identity::builtin_token_for` in `crates/greengate-runtime/src/gate_identity.rs`, the env var in `crates/greengate-runtime/src/rehearsal.rs` and `crates/greengate-runtime/src/land.rs`, the lines in `crates/greengate-runtime/src/dispatch.rs` and `crates/greengate-runtime/src/land_hook.rs`; the tests in `crates/greengate/tests/it/push_gates.rs`; a fragment under `changes/`; the Resolution in `docs/programmes/follow-ups/f40-evidence-missing-names-version-split.md`.
+- [x] Phase 1 — land re-checks after the pre-stage (in `prestage`, after `rehearse --wait` exits 0, before `push()`), and `split` always probes through `split_with`: `crates/greengate-runtime/src/land.rs`, `crates/greengate-runtime/src/land_hook.rs`; the f13-shape test in `crates/greengate/tests/it/land.rs`.
+- [x] Phase 2 — the hook names the split: `gate_identity::builtin_token_for` in `crates/greengate-runtime/src/gate_identity.rs`, the env var in `crates/greengate-runtime/src/rehearsal.rs` and `crates/greengate-runtime/src/land.rs`, the lines in `crates/greengate-runtime/src/dispatch.rs` and `crates/greengate-runtime/src/land_hook.rs`; the tests in `crates/greengate/tests/it/push_gates.rs`; a fragment under `changes/`; the Resolution in `docs/programmes/follow-ups/f40-evidence-missing-names-version-split.md`.
 
 ## Verification
 
-- Unit: `builtin_token_for("pre-push-cargo-test", v)` equals f13's recipe: `1a412c1f905ca181` for 5.1.1, `2653670353ffc0f5` for 5.2.0.
-- Unit: `split_with` with `hook_bin == me` and a probe answering another version reports a split (it fails on the old shortcut); a failing probe reports none.
-- Unit: `land_refusal` with stale gates: the new lines follow the names, the sentinel stays first, every line but the command fits 80 columns, no ESC byte (the line-set test in `dispatch.rs`).
-- Integration, hook: a tree stamped with a built-in gate's token sealed under `0.0.1` plus a `run … pass` line; a push with `GREENGATE_LAND` and `GREENGATE_LAND_VERSION=0.0.1` is refused with the same exit as before, and stderr holds `evidence-missing`, `greengate 0.0.1`, the hook's version and the `land` re-run line. The same push with `GREENGATE_LAND_VERSION` unset says `a different version (not recorded)`.
-- Integration, land (unix only): a scratch copy of greengate baked into the pre-push shim; the gate's own command replaces that file with a script answering `greengate 0.0.1`; land refuses after the pre-stage, stderr holds `changed during the pre-stage` and both versions, and the remote ref is unchanged (`git ls-remote`).
-- A gate command run by the hook does not see `GREENGATE_LAND_VERSION`.
-- `cargo clippy -p greengate-runtime --all-targets -- -D warnings`: exit 0.
+- Unit: `builtin_token_for("pre-push-cargo-test", v)` equals f13's recipe: `1a412c1f905ca181` for 5.1.1, `2653670353ffc0f5` for 5.2.0. Actual: equal (`land_hook_seals_another_version_as_f13_measured`).
+- Unit: `split_with` with `hook_bin == me` and a probe answering another version reports a split (it fails on the old shortcut); a failing probe reports none. Actual: passes (`land_hook_asks_the_version_even_of_lands_own_path`); with the shortcut, `hook_bin == me` returned before the probe.
+- Unit: `land_refusal` with stale gates: the new lines follow the names, the sentinel stays first, every line but the command fits 80 columns, no ESC byte (the line-set test in `dispatch.rs`). Actual: passes; `stale_in`'s cases (named, not recorded, own token, no pass, other gate, failed seal) pass too.
+- Integration, hook: a tree stamped with a built-in gate's token sealed under `0.0.1` plus a `run … pass` line; a push with `GREENGATE_LAND` and `GREENGATE_LAND_VERSION=0.0.1` is refused with the same exit as before, and stderr holds `evidence-missing`, `greengate 0.0.1`, the hook's version and the `land` re-run line. The same push with `GREENGATE_LAND_VERSION` unset says `a different version (not recorded)`. Actual: both pass, same exit as the push without the variable; the wording shipped is `a different greengate version (not recorded)`.
+- Integration, land (unix only): a scratch copy of greengate baked into the pre-push shim; the gate's own command replaces that file with a script answering `greengate 0.0.1`; land refuses after the pre-stage, stderr holds `changed during the pre-stage` and both versions, and the remote ref is unchanged (`git ls-remote`). Actual: passes, checked with `git rev-parse` in the bare remote, as f06's test does; the sentence is printed only by the new re-check.
+- A gate command run by the hook does not see `GREENGATE_LAND_VERSION`. Actual: the inline gate wrote `unset`.
+- `cargo clippy -p greengate-runtime --all-targets -- -D warnings`: exit 0. Actual: exit 0 with `-p greengate` too; `cargo fmt --check` clean. The 11 selected `land::`/`push_gates::` tests passed (26 s), f06's test among them.
 - The refusal text is the field signal; no new metric.
 
 ## Decision log
 
+- 2026-12-04 — the f13 cause is the timing (a Homebrew upgrade inside a 35-minute pre-stage), read from the note's run lines and the release time; the same-file shortcut is a second blind spot, fixed with it. `main.rs` primes `land_version()` beside `land_env()` (not named in the phases).
+
 ## Outcome
+
+Land refuses a hook binary that changed during its pre-stage, naming both versions and the hook's land first; `split` always asks. The hook's `evidence-missing` names the stamp's version (or not recorded), its own and the re-run, sentinel and exit unchanged.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=1bd96f53ab4c -->

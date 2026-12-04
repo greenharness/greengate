@@ -456,6 +456,7 @@ fn main() {
     let _ = greengate_runtime::rehearsal::in_snapshot();
     // The same, for the variable `amont land` sets on its own push.
     greengate_runtime::rehearsal::land_env();
+    greengate_runtime::rehearsal::land_version();
     greengate_runtime::rehearsal::prestage();
     greengate_runtime::rehearsal::source_worktree();
     match parse(std::env::args_os().skip(1).collect()) {

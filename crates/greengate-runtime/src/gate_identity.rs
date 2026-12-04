@@ -42,6 +42,12 @@ pub fn token(externals: &[External], name: &str) -> Option<String> {
     }
 }
 
+/// Is the gate called `name` a built-in, one no manifest entry declares? Its
+/// token then seals the greengate version alone (f40).
+pub fn is_builtin(externals: &[External], name: &str) -> bool {
+    declared(externals, name).is_none()
+}
+
 /// The declared check called `name`: by id, then by a pre-commit short name.
 fn declared<'a>(externals: &'a [External], name: &str) -> Option<&'a External> {
     externals.iter().find(|e| e.id == name).or_else(|| {
@@ -134,10 +140,14 @@ pub(crate) fn cluster_token(
 
 /// A built-in gate's token.
 pub fn builtin_token(name: &str) -> Option<String> {
-    seal(
-        name,
-        &format!("builtin\0{name}\0{}", env!("CARGO_PKG_VERSION")),
-    )
+    builtin_token_for(name, env!("CARGO_PKG_VERSION"))
+}
+
+/// The token greengate `version` seals for the built-in gate `name`. Only
+/// [`builtin_token`] stamps; another version's token is asked for to name a
+/// stamp another greengate made (f40).
+pub fn builtin_token_for(name: &str, version: &str) -> Option<String> {
+    seal(name, &format!("builtin\0{name}\0{version}"))
 }
 
 /// The name a token was written under, for display and accounting only.
