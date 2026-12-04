@@ -477,6 +477,10 @@ pub struct Lease {
     id: String,
     /// Boxed: it carries the whole holder, and `Poll::Granted` holds a lease.
     release: Box<Release>,
+    /// Why a holder record of this lease could not be written at the grant,
+    /// after `holders/` was made again: the slot is held all the same, and
+    /// the survey shows it as `no record`.
+    record_error: Option<String>,
 }
 
 /// What the release row of a [`Lease`] says: who took it, and when.
@@ -499,6 +503,21 @@ static LEASE_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// its lease id first.
 fn record_json(holder: &Holder, lease: &str) -> String {
     holder.to_json_with(Some(lease))
+}
+
+/// Write a grant's holder record. When `holders/` is gone (the directory was
+/// removed and its slot files made again by a probe's `O_CREAT`, which
+/// leaves no `holders/`), make the directory again through [`safe_dir`] and
+/// retry once: a lost record would show its holder as `no record` for as
+/// long as it holds the slot.
+fn write_grant_record(dir: &Path, path: &Path, json: &str) -> io::Result<()> {
+    match write_record(path, json) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            safe_dir(dir).map_err(io::Error::other)?;
+            write_record(path, json)
+        }
+        other => other,
+    }
 }
 
 /// Write `json` to the holder record `path` through a hidden temp file and a
@@ -547,6 +566,13 @@ impl Lease {
     /// How many slots this lease holds.
     pub fn weight(&self) -> usize {
         self.files.len()
+    }
+
+    /// Why a holder record of this lease was not written at the grant, when
+    /// one was not: the first error, naming its path. The lease holds its
+    /// slots either way; a caller that prints it says so once.
+    pub fn record_error(&self) -> Option<&str> {
+        self.record_error.as_deref()
     }
 
     /// Rewrite the holder record of each slot of this lease as `holder`, with
@@ -638,8 +664,8 @@ pub struct Queue {
     pub waiting: usize,
     /// Who holds the slots now, where they said so.
     pub holders: Vec<Holder>,
-    /// Slots held by a client that writes no record (amont ≤ 1.61, old
-    /// relais).
+    /// Held slots with no live holder record: an old client's, a lost
+    /// record, or a dead writer's (see [`Unrecorded`]).
     pub unknown: usize,
     /// Why this waiter was not admitted on this poll, when it was decided.
     pub reason: Option<WaitReason>,
@@ -875,7 +901,8 @@ impl Waiter {
             }
         };
         if !admit {
-            let (holders, unknown) = read_holders(&self.dir, &held);
+            let (holders, unrecorded) = read_holders(&self.dir, &held);
+            let unknown = unrecorded.len();
             let reason = if position > 0 {
                 WaitReason::Behind { ahead: position }
             } else if free.len() < weight {
@@ -911,9 +938,12 @@ impl Waiter {
         let record = record_json(&self.holder, &id);
         let mut files = Vec::new();
         let mut who = Vec::new();
+        let mut record_error = None;
         for (index, file) in free.into_iter().take(weight) {
             let path = self.dir.join("holders").join(format!("slot-{index}.who"));
-            let _ = write_record(&path, &record); // best-effort: a missing record shows "unknown"
+            if let Err(error) = write_grant_record(&self.dir, &path, &record) {
+                record_error.get_or_insert(error.to_string());
+            }
             who.push(path);
             files.push(file);
         }
@@ -933,6 +963,7 @@ impl Waiter {
             who,
             id,
             release,
+            record_error,
         }))
     }
 
@@ -1349,8 +1380,55 @@ fn held_jobs(dir: &Path, held: &[u32], missing: u32) -> u32 {
 pub struct Status {
     pub cap: u32,
     pub holders: Vec<Holder>,
+    /// How many held slots have no live record: `unrecorded.len()`.
     pub unknown: usize,
     pub waiting: usize,
+    /// Each held slot with no live record, and why. Empty when the
+    /// admission lock was busy and the slots could not be probed.
+    pub unrecorded: Vec<Unrecorded>,
+}
+
+/// A held slot whose holder record does not name a live holder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrecorded {
+    /// The slot's index: `slot-N`.
+    pub slot: u32,
+    /// The slot file, whose flock the holder has: what `lsof` is asked about.
+    pub file: PathBuf,
+    pub cause: RecordCause,
+}
+
+/// Why a held slot's record does not count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordCause {
+    /// No `holders/slot-N.who`: a client that writes none, or a record lost.
+    NoRecord,
+    /// A record naming `pid`, which has exited: the slot is held by another.
+    Stale { pid: u32 },
+    /// A record that cannot be read or parsed: a shape this reader does not
+    /// write.
+    OldClient,
+}
+
+impl RecordCause {
+    /// The JSON token: `no_record`, `stale` or `old_client`.
+    pub fn token(self) -> &'static str {
+        match self {
+            RecordCause::NoRecord => "no_record",
+            RecordCause::Stale { .. } => "stale",
+            RecordCause::OldClient => "old_client",
+        }
+    }
+}
+
+impl std::fmt::Display for RecordCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RecordCause::NoRecord => f.write_str("no record"),
+            RecordCause::Stale { pid } => write!(f, "stale record (pid {pid} exited)"),
+            RecordCause::OldClient => f.write_str("old client"),
+        }
+    }
 }
 
 /// Read the slots without taking any: under the admission lock when it is
@@ -1377,16 +1455,18 @@ pub fn status_in_on(dir: &Path, sizing: Sizing, machine: Machine) -> io::Result<
             holders,
             unknown: 0,
             waiting,
+            unrecorded: Vec::new(),
         });
     };
     let Probed { free, held } = probe_slots(dir, cap)?;
     drop(free);
-    let (holders, unknown) = read_holders(dir, &held);
+    let (holders, unrecorded) = read_holders(dir, &held);
     Ok(Status {
         cap,
         holders,
-        unknown,
+        unknown: unrecorded.len(),
         waiting,
+        unrecorded,
     })
 }
 
@@ -1849,26 +1929,34 @@ fn probe_slots(dir: &Path, cap: u32) -> io::Result<Probed> {
     Ok(probed)
 }
 
-/// The records of the held slots whose writer is still alive; a held slot
-/// with none is an old client's.
-fn read_holders(dir: &Path, held: &[u32]) -> (Vec<Holder>, usize) {
+/// The records of the held slots whose writer is still alive, and each held
+/// slot with none, with why.
+fn read_holders(dir: &Path, held: &[u32]) -> (Vec<Holder>, Vec<Unrecorded>) {
     let mut holders = Vec::new();
-    let mut unknown = 0;
-    for index in held {
+    let mut unrecorded = Vec::new();
+    for &index in held {
         let path = dir.join("holders").join(format!("slot-{index}.who"));
-        match fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| Holder::from_json(&s))
-        {
-            Some(h) if platform::alive(h.pid) => {
-                if !holders.contains(&h) {
-                    holders.push(h);
+        let cause = match fs::read_to_string(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => RecordCause::NoRecord,
+            Err(_) => RecordCause::OldClient,
+            Ok(text) => match Holder::from_json(&text) {
+                None => RecordCause::OldClient,
+                Some(h) if platform::alive(h.pid) => {
+                    if !holders.contains(&h) {
+                        holders.push(h);
+                    }
+                    continue;
                 }
-            }
-            _ => unknown += 1,
-        }
+                Some(h) => RecordCause::Stale { pid: h.pid },
+            },
+        };
+        unrecorded.push(Unrecorded {
+            slot: index,
+            file: dir.join(format!("slot-{index}")),
+            cause,
+        });
     }
-    (holders, unknown)
+    (holders, unrecorded)
 }
 
 /// Escape `s` per the JSON spec. Copied from greengate-quiet (a leaf utility,
@@ -2334,6 +2422,80 @@ mod tests {
         let s = status_in(&d, Sizing::Fixed(1)).unwrap();
         assert!(s.holders.is_empty(), "{s:?}");
         assert_eq!(s.unknown, 1);
+        assert_eq!(
+            s.unrecorded[0].cause,
+            RecordCause::Stale {
+                pid: i32::MAX as u32
+            }
+        );
+    }
+
+    /// Each held slot without a live record says why: none, unparsable, or
+    /// a dead writer's; `unknown` counts them.
+    #[test]
+    fn a_held_slot_without_a_live_record_says_why() {
+        let d = scratch("why");
+        safe_dir(&d).unwrap();
+        let _locks: Vec<_> = (0..3)
+            .map(|i| {
+                platform::try_lock(&d.join(format!("slot-{i}")))
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect();
+        fs::write(d.join("holders/slot-1.who"), "{").unwrap();
+        let dead = Holder {
+            pid: i32::MAX as u32,
+            ..Holder::default()
+        };
+        fs::write(d.join("holders/slot-2.who"), dead.to_json()).unwrap();
+        let s = status_in(&d, Sizing::Fixed(3)).unwrap();
+        let causes: Vec<_> = s.unrecorded.iter().map(|u| (u.slot, u.cause)).collect();
+        assert_eq!(
+            causes,
+            [
+                (0, RecordCause::NoRecord),
+                (1, RecordCause::OldClient),
+                (
+                    2,
+                    RecordCause::Stale {
+                        pid: i32::MAX as u32
+                    }
+                ),
+            ]
+        );
+        assert_eq!(s.unknown, s.unrecorded.len());
+        assert_eq!(s.unrecorded[0].file, d.join("slot-0"));
+        assert_eq!(s.unrecorded[0].cause.to_string(), "no record");
+        assert_eq!(s.unrecorded[1].cause.token(), "old_client");
+    }
+
+    /// A grant made after `holders/` went away makes it again and writes the
+    /// record: the 2026-12-02 holder with no record (f32).
+    #[test]
+    fn a_grant_makes_holders_again_and_writes_its_record() {
+        let d = scratch("holders-gone");
+        let mut w = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "x")).unwrap();
+        fs::remove_dir_all(d.join("holders")).unwrap();
+        let lease = granted(w.poll_with(idle(0)).unwrap());
+        assert_eq!(lease.record_error(), None);
+        assert!(d.join("holders/slot-0.who").exists());
+        let s = status_in(&d, Sizing::Fixed(1)).unwrap();
+        assert!(s.unrecorded.is_empty(), "{s:?}");
+    }
+
+    /// A record that still cannot be written is kept on the lease, and the
+    /// grant stands.
+    #[test]
+    fn a_record_that_cannot_be_written_is_kept_on_the_lease() {
+        let d = scratch("holders-file");
+        let mut w = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "x")).unwrap();
+        fs::remove_dir_all(d.join("holders")).unwrap();
+        fs::write(d.join("holders"), "").unwrap();
+        let lease = granted(w.poll_with(idle(0)).unwrap());
+        let error = lease.record_error().expect("a record error");
+        assert!(error.contains("holders"), "{error}");
+        assert_eq!(lease.weight(), 1);
     }
 
     /// A fresh directory is made 0700 and accepted; a 0755 one and a
@@ -2719,7 +2881,7 @@ mod tests {
         let reader = std::thread::spawn(move || {
             let mut unknown = 0;
             while !reader_stop.load(Ordering::SeqCst) {
-                let (_, bad) = read_holders(&dir, &[0]);
+                let bad = read_holders(&dir, &[0]).1.len();
                 unknown += bad;
             }
             unknown

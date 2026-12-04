@@ -1011,7 +1011,18 @@ fn wait_for_slot(
             crate::hooks::common::say(&format!("  see: {BIN} slots"));
         }
     })
+    .inspect(|lease| {
+        if let Some(error) = lease.record_error() {
+            crate::hooks::common::warn(&record_lost(error));
+        }
+    })
     .map_err(Reason::Ended)
+}
+
+/// The one line a grant whose holder record was not written prints: the slot
+/// is held, and the survey shows it as `no record`.
+pub fn record_lost(error: &str) -> String {
+    format!("host slots: the holder record was not written: {error}; see {BIN} slots")
 }
 
 /// `queued behind relais: cargo test (greengate-wt-x, 4m) · 2 waiting`.
@@ -1019,7 +1030,7 @@ pub fn behind(queue: &greenharness_slots::Queue) -> String {
     let now = greenharness_slots::now_ms();
     let mut who: Vec<String> = queue.holders.iter().map(|h| h.describe(now)).collect();
     if queue.unknown > 0 {
-        who.push(format!("{} unknown (old client)", queue.unknown));
+        who.push(format!("{} unrecorded", queue.unknown));
     }
     let reason = queue
         .reason
