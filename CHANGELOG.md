@@ -8,6 +8,14 @@ missing here.
 
 ## Unreleased
 
+- **The queued heartbeat names each check's own wait bound (f20).** An
+  `onBusy defer` check now reads `defers to CI in at most 40s
+  (greengate.slotWait)`, a bounded `warn` check of land's pre-stage
+  `(greengate.warnSlotWait)`, and any other wait `(greengate.timeout)`; before,
+  every row counted down from `greengate.timeout`, so a 60 s wait said "at most
+  59m00s". A deferring check that then waits on a sibling of its own run to the
+  ceiling moves its row's end to `greengate.timeout`.
+
 ## v6.11.0
 
 - **`greengate land` names the owed gates that did not pass (f34).** A land

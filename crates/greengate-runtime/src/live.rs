@@ -76,7 +76,7 @@ struct Slot {
     activity: Option<Arc<crate::hooks::common::Activity>>,
     /// Waiting for a host slot since, and how many slots there are
     /// (ADR-0009).
-    queued: Option<(Instant, u64)>,
+    queued: Option<(Instant, u64, QueueBound)>,
     /// Under quiet: where the tool's output goes instead of `buf` (the whole
     /// of it to a log, a bounded excerpt in memory). `buf` keeps the check's
     /// own messages. See [`crate::capture`].
@@ -219,7 +219,7 @@ impl Stage {
     }
 
     /// Slot `idx` is waiting for a host slot (`Some`), or no longer is.
-    pub fn queue(&self, idx: usize, since: Option<(Instant, u64)>) {
+    pub fn queue(&self, idx: usize, since: Option<(Instant, u64, QueueBound)>) {
         let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(slot) = slots.get_mut(idx) {
             slot.queued = since;
@@ -430,7 +430,15 @@ pub struct Row {
     /// Waiting for a host slot: for how many seconds, out of how many
     /// slots.
     pub queued: Option<(f64, u64)>,
+    /// Where that wait ends, when queued: seconds from the start of the wait
+    /// and the setting that sets them.
+    pub queue_bound: Option<QueueBound>,
 }
+
+/// Where a check's wait in line ends: its own bound in seconds, counted from
+/// the start of the wait, and the setting that sets it (`greengate.slotWait`,
+/// `greengate.warnSlotWait` or `greengate.timeout`).
+pub type QueueBound = (u64, &'static str);
 
 /// What a running check's CPU is doing, as far as the displays may say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,7 +490,8 @@ fn row_of(s: &Slot, now: Instant, elapsed: f64) -> Row {
         load,
         queued: s
             .queued
-            .map(|(since, n)| (now.duration_since(since).as_secs_f64(), n)),
+            .map(|(since, n, _)| (now.duration_since(since).as_secs_f64(), n)),
+        queue_bound: s.queued.map(|(_, _, bound)| bound),
     }
 }
 
@@ -899,7 +908,13 @@ fn beat_line(row: &Row, first: bool, budgets: Budgets, on_push: bool, way_out: W
         human_secs(row.quiet as u64)
     );
     if let Some((secs, n)) = row.queued {
-        line.push_str(&queued_note(secs, n, budgets.ceiling));
+        let bound = row.queue_bound.unwrap_or_else(|| {
+            (
+                crate::host_slots::wait_ceiling_secs(budgets.ceiling),
+                "greengate.timeout",
+            )
+        });
+        line.push_str(&queued_note(secs, n, bound));
     } else if let Some((kind, waited)) = row.wait {
         line.push_str(&format!(
             ", waiting for {} {}",
@@ -1015,15 +1030,16 @@ impl WayOut {
 }
 
 /// What the heartbeat says of a check waiting in line for a host slot: how
-/// long, and what the wait ends at. The end is at most what is left of
-/// `greengate.timeout` (an `onBusy defer` or `warn` check ends sooner); a hook
+/// long, and what the wait ends at: what is left of the check's own bound
+/// (`greengate.slotWait` for an `onBusy defer` check, `greengate.warnSlotWait`
+/// for a `warn` check of land's pre-stage, else `greengate.timeout`); a hook
 /// check defers to CI there. Plain text: this is a log line.
-fn queued_note(secs: f64, slots: u64, timeout: u64) -> String {
+fn queued_note(secs: f64, slots: u64, (bound, setting): QueueBound) -> String {
     use crate::hooks::common::human_secs;
-    let left = crate::host_slots::wait_ceiling_secs(timeout).saturating_sub(secs as u64);
+    let left = bound.saturating_sub(secs as u64);
     format!(
         ", queued {} for a host slot (greengate.hostSlots {slots}), defers to CI \
-         in at most {} (greengate.timeout)",
+         in at most {} ({setting})",
         human_secs(secs as u64),
         human_secs(left)
     )
@@ -1347,6 +1363,7 @@ mod tests {
             wait: None,
             load: None,
             queued: None,
+            queue_bound: None,
         }
     }
 
@@ -1377,10 +1394,22 @@ mod tests {
     /// the queue's own 3600 s. The text is plain: no escape bytes.
     #[test]
     fn a_queued_note_counts_down_to_the_ceiling() {
-        assert!(queued_note(3590.0, 2, 3600).contains("in at most 10s (greengate.timeout)"));
-        assert!(queued_note(7200.0, 2, 3600).contains("in at most 0s (greengate.timeout)"));
-        assert!(queued_note(60.0, 2, 0).contains("in at most 59m00s (greengate.timeout)"));
-        assert!(!queued_note(60.0, 2, 3600).contains('\x1b'));
+        let t = |secs, bound| queued_note(secs, 2, (bound, "greengate.timeout"));
+        assert!(t(3590.0, 3600).contains("in at most 10s (greengate.timeout)"));
+        assert!(t(7200.0, 3600).contains("in at most 0s (greengate.timeout)"));
+        assert!(t(60.0, 3600).contains("in at most 59m00s (greengate.timeout)"));
+        assert!(!t(60.0, 3600).contains('\x1b'));
+        // A disabled timeout (0) is 3600 s, in a row that carries no bound.
+        let mut r = row("pre-push-run-tests-js", 60.0);
+        r.queued = Some((60.0, 2));
+        let off = Budgets { ceiling: 0, ..B };
+        assert!(beat_line(&r, false, off, false, WayOut::Offered)
+            .contains("in at most 59m00s (greengate.timeout)"));
+        // Each check names its own bound and the setting behind it.
+        assert!(queued_note(20.0, 2, (60, "greengate.slotWait"))
+            .contains("in at most 40s (greengate.slotWait)"));
+        assert!(queued_note(20.0, 2, (600, "greengate.warnSlotWait"))
+            .contains("in at most 9m40s (greengate.warnSlotWait)"));
     }
 
     /// The way out ends the line, after a first beat's kill rule, so nothing
