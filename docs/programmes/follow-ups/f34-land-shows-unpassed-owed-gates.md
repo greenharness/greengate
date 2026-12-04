@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate", "relais"]
 +++
@@ -21,3 +21,27 @@ repos = ["greengate", "relais"]
 ## Answer looks like
 
 Land's text output and its JSON name every owed gate with one of the four outcomes, in the same order as `gates_owed`. A `warn` gate that did not pass prints its own line and no longer reads as a clean landing. Covered by a test in `crates/greengate/tests/it/` where a `warn` gate is deferred on a busy host and the land result names it as deferred. Existing consumers of `gates_owed` keep reading the same array.
+
+## Resolution
+
+Shipped in greengate 6.11.0 (PR #611, plan
+`docs/plans/2026-12-04-land-unpassed-owed-gates.md`). The shape differs from
+"Answer looks like", by the plan's review: land does not give every owed gate
+an outcome. `gates.owed` is unchanged, and a new `gates.unpassed`
+(`[{"gate", "outcome"}]`, always present, `[]` when every owed gate passed)
+names only the gates that did not pass, with `deferred`, `warned`, `failed`,
+`unavailable` or `unknown`. Each one prints
+`gate <name> did not pass (<outcome>)` on stderr, after the `next` commands
+and before the verdict. Exit codes and `status` are unchanged, so a warn gate
+still does not block.
+
+relais needs no change: it reads no `gates.owed` field. It was named here
+because the evidence came from a relais land (PR #710).
+
+The review's carried findings are f35–f39; f35 is the post-release rollback
+count.
+
+## Verification
+
+The plan's Verification record holds the observed results; CI on #611 and the
+6.11.0 release run passed on all six targets.
