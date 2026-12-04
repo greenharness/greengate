@@ -114,7 +114,10 @@ the JS templates move the proof to main:
   since <sha>` or `new (no baseline)`, and posts the status
   `greensummit/main-tests`: `main green`, or `red main since <sha>: <ids>`.
   The next agent that merges reads it and files it; nothing blocks the
-  merge (`ci.red-rnd-main-is-fixed-forward`).
+  merge (`ci.red-rnd-main-is-fixed-forward`). When the `js` job succeeded,
+  the `sign` job signs the gate `ci-main-js` for main's tree with the CI
+  key (see [Signing main's evidence](#signing-mains-evidence)); a red main
+  signs nothing.
 - **A `v*` tag** re-runs no test (`release.prerequisite-evidence`,
   ADR-0041). The `js` job is skipped, and the `evidence` job fetches main's
   last 50 commits and looks, on main's first-parent line, for a commit with
@@ -126,12 +129,17 @@ the JS templates move the proof to main:
   when main failed on that tree, when the only commit is `[skip ci]` (main's
   CI never runs on it), when the tree is not on main, or when the token gets
   HTTP 401, 403 or 404. A version bump committed just before the tag is a
-  new tree, so the release waits for main's run on it. The job holds a
-  runner while it waits, so the pool needs a second slot for main's run.
-  `audit` still runs, blocking. A job you add to publish what ships needs
-  `evidence`. The
-  evidence is the commit status, which anyone holding the repository's
-  write token could post: the same trust as `greensummit/push-gate`.
+  new tree, so the release waits for main's run on it. The status only
+  says when to stop waiting: the job then waits up to 15 minutes for the
+  `sign` job's note naming `ci-main-js` on the tree (one line per 30 s
+  poll), and greensummit verifies it, signed by `ci@main` on linux, against
+  the tagged tree's `allowed_signers`. No verified note, no release
+  (ADR-0087: a skip stands only on a verified attestation). The log then
+  reads `release reuses main's evidence for tree <tree>` and `ci-main-js
+  signed by ci@main; greensummit/main-tests success on <sha>`. The job holds
+  a runner while it waits (`timeout-minutes: 50`), so the pool needs a
+  second slot for main's run. `audit` still runs, blocking. A job you add
+  to publish what ships needs `evidence`.
 
 The jobs need `statuses: write`. On Forgejo the automatic token must be
 allowed to post commit statuses. A pull request from a fork gets a
@@ -150,6 +158,33 @@ fields of `greengate-list-v1`. The mode snippet, the labelling script and
 the release-evidence snippet sit between `# >>>` and `# <<<` markers and
 are copied verbatim; greengate's own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
 the mode for now: each other stack needs its own failure-id extraction.
+
+### Signing main's evidence
+
+An `rnd` repository needs a CI key before it adopts the template's `sign`
+job (greengate 6.9.0); without it main goes red and every release refuses.
+Once per repository:
+
+```sh
+umask 077; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+ssh-keygen -q -t ed25519 -N '' -C ci@main -f "$d/k"
+# the private half, $d/k, becomes the secret ATTEST_SIGNING_KEY:
+#   GitHub:  gh secret set ATTEST_SIGNING_KEY < "$d/k"
+#   Forgejo: Settings, Actions, Secrets (or PUT /repos/<o>/<r>/actions/secrets/ATTEST_SIGNING_KEY)
+printf 'ci@main namespaces="greensummit" %s\n' "$(cut -d' ' -f1,2 "$d/k.pub")" \
+  >> .forgejo/allowed_signers   # .github/allowed_signers on GitHub
+```
+
+Commit the `allowed_signers` line with the template change, in one pull
+request, after the secret is set. The verifier asks for the principal
+`ci@main` by name, so the laptop's key in the same file never counts as
+main's evidence. What the key changes: the forge's status table, which any
+job holding a `statuses: write` token can write, stops being what a release
+trusts; the evidence is a signature bound to the tree, the gate and the
+platform. What it does not change: the key is a repository secret, and a
+branch of the repository can read it, so this is still the trust of write
+access, as for every greensummit CI key. The `sign` and verify actions are
+pinned by commit sha, because the first one receives the key.
 
 ## Skipping what pre-push already proved
 
