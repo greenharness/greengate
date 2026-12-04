@@ -485,8 +485,7 @@ mod tests {
         let survived = alive().then(|| {
             let ps = survivor_state(pid);
             // SAFETY: as above; a real survivor must not outlive the test.
-            // ESRCH means it died meanwhile; the panic below reports it either way.
-            unsafe { libc_kill(pid, SIGKILL) };
+            unsafe { libc_kill(pid, SIGKILL) }; // ESRCH: died meanwhile, reported below
             ps
         });
         let _ = std::fs::remove_dir_all(&dir);
