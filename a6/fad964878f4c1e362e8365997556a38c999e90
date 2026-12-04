@@ -1,0 +1,21 @@
+greengate-provenance-v1
+commit 5c8b6bd0c999a035e957b27fd46b2214bc1ade32
+tree a6fad964878f4c1e362e8365997556a38c999e90
+canon 7cb36c50d2bd7a77531d0e4140f9866cd1f12525
+patch 1d9b44a88a5f4c5c4e6ab08ed0137b60fc71b666
+plan docs/plans/2026-12-04-refusal-hint-names-greengate-slots.md a121e28cd07ad0f06fd5a7bbdb1eba0e715d03022b99501f1da352653aa43e9b
+review reviewed f95ccc87caa6e696f5d1c56c2a07253d89db9336fcba6359ebf3ccf851fc1bad
+code-review backend reviewed f95ccc87caa6e696f5d1c56c2a07253d89db9336fcba6359ebf3ccf851fc1bad
+code-review lang:rust reviewed f95ccc87caa6e696f5d1c56c2a07253d89db9336fcba6359ebf3ccf851fc1bad
+code-review unix reviewed f95ccc87caa6e696f5d1c56c2a07253d89db9336fcba6359ebf3ccf851fc1bad
+code-review tui reviewed f95ccc87caa6e696f5d1c56c2a07253d89db9336fcba6359ebf3ccf851fc1bad
+code-review architect reviewed f95ccc87caa6e696f5d1c56c2a07253d89db9336fcba6359ebf3ccf851fc1bad
+preview not-required
+producer greenbelay 6.23.2
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAOMiha2cqs+wc8rM5kEF6HALn3guYdPjvKeqdCJxm/X
+YJx0CUatPvVTGoEcKAiwTUoT4xKbfMIN+FgsH1U9FEDw==
+-----END SSH SIGNATURE-----
