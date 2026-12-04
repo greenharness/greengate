@@ -125,7 +125,7 @@ time"), and drops the 20 ms sleep and its `deliberate`/`holds-until` comment.
 
 ## Phases
 
-- [ ] Phase 1 — crate seam (greengate PR): `crates/greenharness-slots/src/lib.rs`,
+- [x] Phase 1 — crate seam (greengate PR): `crates/greenharness-slots/src/lib.rs`,
   a fragment under `changes/`, this plan.
 - [ ] Phase 2 — release greengate (next minor) with the `tag-release` skill:
   `CHANGELOG.md`, `Cargo.toml` (the workspace version and the internal
@@ -163,20 +163,45 @@ time"), and drops the 20 ms sleep and its `deliberate`/`holds-until` comment.
   spends a 1 s real wait against `tests.no-real-waits`, and the seam is
   additive and keeps one loop.
 - 2026-12-04 — Version: a minor bump of the workspace (additions only).
+- 2026-12-04 — `wait_in_line_clocked` takes `&(impl LineClock + ?Sized)`, a
+  widening of the planned `&impl LineClock` so a caller can pass a trait
+  object (lang:rust code review). A fourth crate test, the ceiling from the
+  caller's own start (Codex, carried), was added.
 
 ## Verification
 
-- Crate: `cargo test -p greenharness-slots` passes, with the three new tests.
-- relais: `cargo test -p relais a_stalled_line_ends_the_wait_and_the_row_says_so`
+- Crate, Phase 1 (observed on the pushed tree): `cargo test -p greenharness-slots`
+  130 passed on the final tree. The four new tests, each through
+  `wait_in_line_clocked` on a hand clock with a full one-slot line:
+  - stall: 1 s per pause, stamp at the start → expected `Stalled { 10 s, 0 }`
+    after 10 pauses, at most 2 reads a poll; observed: so, in 0.01 s.
+  - wall jump: 1 s and 1 h per pause, stamp 1 h back → expected the caller's
+    own break after 5 pauses; observed: so. With `elapsed` computed from the
+    wall clock instead (a throwaway edit), it went red with `Stalled`.
+  - stamp ahead: stamp 1 h ahead, 1 s per pause → expected the caller's break
+    after 20 pauses; observed: so.
+  - ceiling: origin a day back, no window, 30 s ceiling → expected
+    `Ceiling { waited: 30 s }` after 30 pauses; observed: so.
+  `cargo clippy -p greenharness-slots --all-targets -D warnings` and
+  `cargo fmt --check` clean; `cargo doc -D warnings` fails only on three
+  pre-existing private links (f24). `cargo test -p greengate --test it
+  slot_run` 17 passed.
+- Phase 3, not run in this PR — relais: `cargo test -p relais a_stalled_line_ends_the_wait_and_the_row_says_so`
   passes in under 100 ms (timed; about 1 s before); `heavy/tests.rs` holds no
   `thread::sleep` for it and no `holds-until` for this seam. The stalled row
   and reason text are asserted unchanged by the same test.
-- relais, one throwaway local run under `timeout 120`, not committed: with
+- Phase 3, not run in this PR — relais, one throwaway local run under `timeout 120`, not committed: with
   `ManualClock::new()` in the stalled-line test it fails (the 600 s budget on
   the manual clock ends the wait, not `Stalled`) and does not hang.
-- relais: the whole `verify::heavy` test module passes; `cargo clippy -D
+- Phase 3, not run in this PR — relais: the whole `verify::heavy` test module passes; `cargo clippy -D
   warnings` and `cargo fmt --check` clean in both repositories.
 - Rollback trigger: a production wait that stalls where it did not, or the
   reverse, reverts the relais PR; the crate additions can stay.
+
+## Implementation review
+
+- Phase 1, implementation-review (opus): round 1 approve-with-changes, 1 blocking (`d` → `dir`) fixed, 3 plan-record findings fixed here; delta approve (55k+27k, 113+52 s).
+- backend (sonnet): approve; 3 lows kept deliberate: read counting covers `monotonic` (the bound the doc states), the retry path is the shared loop's own tests, test wording (45k, 29 s).
+- lang:rust (sonnet): approve; 2 lows: the read note, and the `?Sized` widening now in the Decision log (39k, 20 s).
 
 <!-- panel: repos=greengate,relais adds=contract reviewers=architect,backend,lang:rust,platform,po,tui,unix,codex body-sha=0799943503bc -->
