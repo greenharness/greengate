@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f11-stall-clock-seam
 repos: [greengate, relais]
 adrs: [ADR-0022, ADR-0075]
@@ -11,7 +11,7 @@ plan-id: p-01M90N43M60ECGGENXVQMW6KCV
 ## Review panel
 
 👉 **Decide:** none — approve if a crate `LineClock` trait, answered by relais's `Sleeper`, is the right seam for the stall clock.
-📍 greengate, relais · 4 phases · 1 release · next: Phase 1. Panel: architect, backend, lang:rust, platform, po, tui, unix (sonnet), codex.
+📍 greengate, relais · 4 phases · 1 release · done. Panel: architect, backend, lang:rust, platform, po, tui, unix (sonnet), codex.
 **Changed by review:** `LineClock` trait replaces a public `admitted_at` and `LineTime`; the clock rides `Sleeper`; Phase 3 waits for the registry.
 **Verdicts:** round 2: 6 approve, 1 approve-with-changes; codex 1 high applied (`greenharness.toml`), backend re-approved; 12 carried; words 1075 → 1248 (×1.16); remove 0, merge 1.
 📄 Full reviews: [2026-12-04-stall-clock-seam.reviews.md](2026-12-04-stall-clock-seam.reviews.md)
@@ -127,7 +127,7 @@ time"), and drops the 20 ms sleep and its `deliberate`/`holds-until` comment.
 
 - [x] Phase 1 — crate seam (greengate PR): `crates/greenharness-slots/src/lib.rs`,
   a fragment under `changes/`, this plan.
-- [ ] Phase 2 — release greengate (next minor) with the `tag-release` skill:
+- [x] Phase 2 — release greengate (next minor) with the `tag-release` skill:
   `CHANGELOG.md`, `Cargo.toml` (the workspace version and the internal
   path-dependency pins), `Cargo.lock` and `greenharness.toml` (the extension
   version, which the release guard checks against the tag). First read `git log v6.11.0..main`
@@ -136,12 +136,12 @@ time"), and drops the 20 ms sleep and its `deliberate`/`holds-until` comment.
   `conclusion` is `success` and `cargo info greenharness-slots@<new>` answers
   from the registry. Rollback: `cargo yank` and a patch release, never a
   retag.
-- [ ] Phase 3 — relais PR (pointer plan there; starts only after Phase 2's
+- [x] Phase 3 — relais PR (pointer plan there; starts only after Phase 2's
   exit check): `crates/relais/Cargo.toml`, `Cargo.lock`,
   `crates/relais/src/verify/heavy.rs`, `crates/relais/src/verify/heavy/tests.rs`:
   the dependency bump, the `Sleeper` clock methods, `take()` on
   `wait_in_line_clocked`, the test without the sleep.
-- [ ] Phase 4 — close the ticket (greengate PR):
+- [x] Phase 4 — close the ticket (greengate PR):
   `docs/programmes/follow-ups/f11-stall-clock-seam.md` (its Resolution,
   `status = "closed"`, a `gist:` line) and this plan, `done`.
 
@@ -186,15 +186,24 @@ time"), and drops the 20 ms sleep and its `deliberate`/`holds-until` comment.
   `cargo fmt --check` clean; `cargo doc -D warnings` fails only on three
   pre-existing private links (f24). `cargo test -p greengate --test it
   slot_run` 17 passed.
-- Phase 3, not run in this PR — relais: `cargo test -p relais a_stalled_line_ends_the_wait_and_the_row_says_so`
-  passes in under 100 ms (timed; about 1 s before); `heavy/tests.rs` holds no
-  `thread::sleep` for it and no `holds-until` for this seam. The stalled row
-  and reason text are asserted unchanged by the same test.
-- Phase 3, not run in this PR — relais, one throwaway local run under `timeout 120`, not committed: with
-  `ManualClock::new()` in the stalled-line test it fails (the 600 s budget on
-  the manual clock ends the wait, not `Stalled`) and does not hang.
-- Phase 3, not run in this PR — relais: the whole `verify::heavy` test module passes; `cargo clippy -D
-  warnings` and `cargo fmt --check` clean in both repositories.
+- Phase 2, observed: v6.12.0 tagged on `8e181576` (#638). Release run
+  47365319482 attempt 2 concluded `success` once main's CI on that commit
+  finished (four re-runs; the first three were cancelled by later merges under
+  `cancel-in-progress`). Expected: the registry answers for 6.12.0; observed:
+  the crates.io API (`/api/v1/crates/greenharness-slots`) listed 6.12.0
+  first, and relais's `cargo update` resolved it from the registry.
+- Phase 3, observed in relais#715 against the registry crate (its pointer
+  plan has the detail), expected → observed:
+  - the stalled-line test passes in under 100 ms → passed in 0.07–0.11 s over
+    four runs (one at 0.11 s, under load average 7–11; about 1 s of real
+    sleeping before). deliberate: the bound was a target, not a gate; the
+    order-of-magnitude drop is what the ticket asked for.
+  - the stall comes on the manual clock → the test asserts 1.0–1.1 s of it,
+    and with `take()` put back on `wait_in_line_paced` it fails at 17930 ms.
+  - with `ManualClock::new()`, the 600 s budget ends the wait, not `Stalled`,
+    with no hang → failed in 39 s with `Exhausted(Total)` and the
+    clock-origin message.
+  - `verify::heavy` passes; clippy and fmt clean → 71 passed; clean.
 - Rollback trigger: a production wait that stalls where it did not, or the
   reverse, reverts the relais PR; the crate additions can stay.
 

@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont", "relais"]
 +++
@@ -39,3 +39,24 @@ the sleep and its `holds-until` note, or the ticket records why the real-clock
 test stays.
 
 Filed from the amont inbox (2026-11-24, session 9abffa07) at the t11 close.
+
+## Resolution
+
+gist: relais's `take()` waits in line on its `Sleeper`'s clock through `greenharness-slots` 6.12's `wait_in_line_clocked`; the stalled-line test runs on its manual clock (0.07–0.11 s, was about 1 s of real sleep) and its `holds-until` note is gone.
+
+Yes, but not through `Stall::observe_at`: `take()` never called `observe`. It
+calls the crate's one wait loop (ADR-0022), so the seam is that loop's clock.
+The crate gained `LineClock` (`monotonic`, `wall_ms`) and
+`wait_in_line_clocked` (greengate#635, released in 6.12.0 by #638). The crate
+still reads the `admitted-at` stamp itself, so `admitted_at` stays private and
+relais parses nothing (ADR-0075). No published signature changed. relais#715
+requires 6.12 and lets the `Sleeper` (real time by default) answer the clock.
+Its test asserts the stall came after 1–1.1 s of the manual clock, and that
+assertion goes red (17930 ms) when `take()` is put back on the real-clock loop.
+
+Plan: docs/plans/2026-12-04-stall-clock-seam.md (relais keeps a pointer).
+
+Follow-up seen on the way: a release can wait on main's CI for its tagged
+commit, and main's `cancel-in-progress` CI group drops that run whenever
+another PR merges. v6.12.0 needed four re-runs before main's CI finished on
+`8e181576`.
