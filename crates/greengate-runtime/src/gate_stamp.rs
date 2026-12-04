@@ -352,9 +352,25 @@ pub struct Note {
     /// documentation. Never trimmed with the runs.
     pub deferred: Vec<String>,
     pub runs: Vec<Run>,
+    /// Gates the push skipped as already passed (a stamp, a commit-time
+    /// pair, a cluster proof): `covered <epoch> <gate>`. Kept apart from
+    /// `runs`, which counts only gates that ran; read by land's report of
+    /// owed gates that did not pass (f34). Trimmed to [`MAX_RUNS`].
+    pub covered: Vec<Covered>,
     /// [`PROVENANCE`] lines, verbatim, kept through every rewrite.
     pub provenance: Vec<String>,
 }
+
+/// A gate a push skipped as already passed, and when (f34).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Covered {
+    /// Seconds since the epoch.
+    pub at: u64,
+    pub gate: String,
+}
+
+/// The first word of a covered line.
+const COVERED: &str = "covered";
 
 /// The first word of a deferral line.
 const DEFERRED: &str = "deferred";
@@ -381,6 +397,7 @@ impl Note {
         }
         let mut deferred = Vec::new();
         let mut runs = Vec::new();
+        let mut covered = Vec::new();
         let mut provenance = Vec::new();
         for line in lines {
             if is_provenance(line) {
@@ -394,6 +411,14 @@ impl Note {
                         deferred.push(gate.to_string());
                     }
                 }
+                (Some(COVERED), Some(at), Some(gate)) if t.next().is_none() => {
+                    if let Ok(at) = at.parse() {
+                        covered.push(Covered {
+                            at,
+                            gate: gate.to_string(),
+                        });
+                    }
+                }
                 _ => runs.extend(Run::parse(line)),
             }
         }
@@ -401,6 +426,7 @@ impl Note {
             tokens: tokens.map(str::to_string).collect(),
             deferred,
             runs,
+            covered,
             provenance,
         }
     }
@@ -416,6 +442,10 @@ impl Note {
         for run in &self.runs {
             body.push('\n');
             body.push_str(&run.render());
+        }
+        for c in &self.covered {
+            body.push('\n');
+            body.push_str(&format!("{COVERED} {} {}", c.at, c.gate));
         }
         for line in &self.provenance {
             body.push('\n');
@@ -660,21 +690,35 @@ fn write_note_in(notes_ref: &str, key: &str, note: &Note) -> bool {
 /// is blocked on; warning about it on every push would train people to ignore
 /// the warnings that do gate something.
 pub fn record_runs(key: &str, runs: &[Run]) {
+    record_evidence_note(key, runs, &[]);
+}
+
+/// [`record_runs`], and on the same note in the same write the gates the
+/// push skipped as already passed (`covered`, f34): one read and one write,
+/// so the two halves cannot race each other.
+pub(crate) fn record_evidence_note(key: &str, runs: &[Run], covered: &[Covered]) {
     // A gate name with whitespace in it would forge a second field on read.
     // Refused rather than escaped: every id this repository can produce is
     // already free of it, so the escaping would be a code path no real input
     // ever reaches — untested by construction.
-    let runs: Vec<Run> = runs
-        .iter()
-        .filter(|r| !r.gate.is_empty() && !r.gate.contains(char::is_whitespace))
-        .cloned()
-        .collect();
-    if runs.is_empty() {
+    let fits = |gate: &str| !gate.is_empty() && !gate.contains(char::is_whitespace);
+    let runs: Vec<Run> = runs.iter().filter(|r| fits(&r.gate)).cloned().collect();
+    let covered: Vec<Covered> = covered.iter().filter(|c| fits(&c.gate)).cloned().collect();
+    if runs.is_empty() && covered.is_empty() {
         return;
     }
     let mut note = note_at(key);
     note.add_runs(&runs);
-    let _ = write_note(key, &note);
+    note.covered.extend(covered);
+    if note.covered.len() > MAX_RUNS {
+        note.covered.drain(..note.covered.len() - MAX_RUNS);
+    }
+    let _ = write_note(key, &note); // best-effort evidence: a lost line reads as unknown unless a stamp or done-note answers
+}
+
+/// The covered records on `key` (a tree), oldest first (f34).
+pub(crate) fn covered_on(key: &str) -> Vec<Covered> {
+    note_at(key).covered
 }
 
 /// pre-commit: record on `tree` (the staged tree, which is the commit's)
@@ -985,6 +1029,29 @@ pub enum Completion {
     PassedUnderWarn,
 }
 
+impl Completion {
+    /// Every kind, for a reader that must recognise each one.
+    pub(crate) const ALL: [Completion; 5] = [
+        Completion::Warned,
+        Completion::FailedUnderWarn,
+        Completion::PassedUnderWarn,
+        Completion::Unavailable,
+        Completion::Deferred,
+    ];
+
+    /// The first word of this kind's record, before the token (and, for the
+    /// dated kinds, the epoch).
+    fn prefix(self) -> &'static str {
+        match self {
+            Completion::Warned => "warned:",
+            Completion::FailedUnderWarn => "failed-under-warn:",
+            Completion::PassedUnderWarn => "passed-under-warn:",
+            Completion::Unavailable => "unavailable:",
+            Completion::Deferred => "deferred:",
+        }
+    }
+}
+
 /// How long an `Unavailable`, `Deferred` or `PassedUnderWarn` completion
 /// answers for.
 const UNAVAILABLE_FOR_SECS: u64 = 60 * 60;
@@ -994,12 +1061,12 @@ const CLOCK_SKEW_SECS: u64 = 60;
 
 /// The record word for `token` completed as `how`, at `now`.
 fn completion_word(how: Completion, token: &str, now: u64) -> String {
+    let prefix = how.prefix();
     match how {
-        Completion::Warned => format!("warned:{token}"),
-        Completion::FailedUnderWarn => format!("failed-under-warn:{token}"),
-        Completion::Unavailable => format!("unavailable:{now}:{token}"),
-        Completion::Deferred => format!("deferred:{now}:{token}"),
-        Completion::PassedUnderWarn => format!("passed-under-warn:{now}:{token}"),
+        Completion::Warned | Completion::FailedUnderWarn => format!("{prefix}{token}"),
+        Completion::Unavailable | Completion::Deferred | Completion::PassedUnderWarn => {
+            format!("{prefix}{now}:{token}")
+        }
     }
 }
 
@@ -1095,6 +1162,72 @@ pub fn done_on_every(commits: &[String], token: &str, severity: crate::check::Se
                     .any(|word| completion_answers(word, token, severity, now))
             })
         })
+}
+
+/// What the done-notes say about `token` on a tree, read for a report only
+/// (f34): never consulted to skip a gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoneAnswer {
+    /// No record that still answers.
+    None,
+    /// Exactly one kind of record still answers.
+    One(Completion),
+    /// Records of more than one kind still answer, and the undated ones
+    /// cannot be ordered: the report says `unknown` rather than pick.
+    Conflict,
+}
+
+/// The kind of completion `word` records for `token`, when it still answers
+/// under `severity` at `now`: the same rules as [`completion_answers`].
+fn completion_kind(
+    word: &str,
+    token: &str,
+    severity: crate::check::Severity,
+    now: u64,
+) -> Option<Completion> {
+    if !completion_answers(word, token, severity, now) {
+        return None;
+    }
+    Completion::ALL
+        .into_iter()
+        .find(|kind| word.starts_with(kind.prefix()))
+}
+
+/// The done-note completions on `tree` that still answer for `token` under
+/// `severity`, folded into one [`DoneAnswer`].
+pub(crate) fn done_answer(tree: &str, token: &str, severity: crate::check::Severity) -> DoneAnswer {
+    done_answer_in(
+        &stamp_in(|s| s.done_ref, tree).tokens,
+        token,
+        severity,
+        now_secs(),
+    )
+}
+
+fn done_answer_in(
+    words: &[String],
+    token: &str,
+    severity: crate::check::Severity,
+    now: u64,
+) -> DoneAnswer {
+    let mut found: Option<Completion> = None;
+    for kind in words
+        .iter()
+        .filter_map(|w| completion_kind(w, token, severity, now))
+    {
+        match found {
+            None => found = Some(kind),
+            Some(seen) if seen == kind => {}
+            Some(_) => return DoneAnswer::Conflict,
+        }
+    }
+    found.map_or(DoneAnswer::None, DoneAnswer::One)
+}
+
+/// The run records on `key` (a tree), oldest first: evidence, read for a
+/// report only (f34).
+pub(crate) fn runs_on(key: &str) -> Vec<Run> {
+    note_at(key).runs
 }
 
 /// pre-push: which of `commits` carry a stamp, and for which scripts.
@@ -1274,6 +1407,84 @@ pub fn forget_in(repo: &std::path::Path) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// f34: a covered line survives a parse and a render, beside the runs,
+    /// and is never read as a run (the fleet's run counts stay real runs).
+    #[test]
+    fn covered_lines_round_trip_apart_from_runs() {
+        let body = format!(
+            "{FORMAT} tok-a\nrun 10 gate-a pass 5\ncovered 11 gate-b\ncovered x gate-c\ncovered 12 gate-d extra"
+        );
+        let note = Note::parse(&body);
+        assert_eq!(note.runs.len(), 1);
+        assert_eq!(
+            note.covered,
+            vec![Covered {
+                at: 11,
+                gate: "gate-b".into()
+            }]
+        );
+        let again = Note::parse(&note.render());
+        assert_eq!(again, note);
+    }
+
+    /// f34: the report reads the kind of the one completion that answers,
+    /// under the same identity, severity and expiry rules as the skip.
+    #[test]
+    fn done_answer_names_the_one_kind_that_answers() {
+        use crate::check::Severity::{Block, Warn};
+        let now = 1_700_000_000;
+        let word = |how| completion_word(how, "gate-tok", now);
+        for how in [
+            Completion::Warned,
+            Completion::FailedUnderWarn,
+            Completion::PassedUnderWarn,
+            Completion::Unavailable,
+            Completion::Deferred,
+        ] {
+            assert_eq!(
+                done_answer_in(&[word(how)], "gate-tok", Warn, now),
+                DoneAnswer::One(how),
+                "{how:?}"
+            );
+        }
+        // Another gate's word, and none at all.
+        assert_eq!(
+            done_answer_in(&[word(Completion::Warned)], "other-tok", Warn, now),
+            DoneAnswer::None
+        );
+        assert_eq!(done_answer_in(&[], "gate-tok", Warn, now), DoneAnswer::None);
+        // Expired: an hour and a second later.
+        assert_eq!(
+            done_answer_in(&[word(Completion::Deferred)], "gate-tok", Warn, now + 3601),
+            DoneAnswer::None
+        );
+        // Set back to block: a failure or pass under warn no longer answers.
+        assert_eq!(
+            done_answer_in(&[word(Completion::FailedUnderWarn)], "gate-tok", Block, now),
+            DoneAnswer::None
+        );
+        assert_eq!(
+            done_answer_in(&[word(Completion::PassedUnderWarn)], "gate-tok", Block, now),
+            DoneAnswer::None
+        );
+        // Two kinds that both still answer: not ordered, so a conflict.
+        assert_eq!(
+            done_answer_in(
+                &[word(Completion::Warned), word(Completion::PassedUnderWarn)],
+                "gate-tok",
+                Warn,
+                now
+            ),
+            DoneAnswer::Conflict
+        );
+        // An expired word beside a live one does not conflict with it.
+        let old = completion_word(Completion::Deferred, "gate-tok", now - 7200);
+        assert_eq!(
+            done_answer_in(&[old, word(Completion::Warned)], "gate-tok", Warn, now),
+            DoneAnswer::One(Completion::Warned)
+        );
+    }
 
     /// A completion answers only as long as it should (ADR-0018): a failure
     /// under `warn` stops answering once the gate blocks again, and a gate

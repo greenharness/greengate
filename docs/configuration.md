@@ -502,8 +502,25 @@ reports `would-land` without reading the network.
 `greengate land --json` reports what the pre-stage did in a `gates` object:
 `owed` (the gates the push owed) and `prestage` — `stamped` (nothing left to
 run), `ran`, `failed`, `refused`, `interrupted`, or empty when land stopped
-before it. `ref` is the ref pushed (`refs/heads/…` or `refs/tags/…`);
-`branch` is empty for a tag.
+before it — and `unpassed`, the owed gates that did not pass, as
+`[{"gate": …, "outcome": …}]`, always present and `[]` when every owed gate
+passed.
+`outcome` is `deferred` (deferred to CI on a busy host, or at commit),
+`warned`, `failed` (failed, under `warn` severity or blocking),
+`unavailable` (could not run), or `unknown` (no record of what became of it,
+for example a gate a blocking failure stopped before it ran). Land reads
+these back from the records left on the pushed tree at or after the
+pre-stage started (or the rehearsal it followed): a gate that failed in a
+blocking pre-stage is named, while an ask-back, an interrupted pre-stage, or
+a refusal before any gate ran reports none. Each also prints as
+`gate <name> did not pass (<outcome>)` on stderr, after the `next` commands
+and before the verdict; several gates that are all `unknown` print as one
+line, naming five and counting the rest. Nothing about them changes the exit
+code or `status`: a land whose `warn` gate failed still `landed`. The
+background run of a detached land writes the same key to its receipt.
+
+`ref` is the ref pushed (`refs/heads/…` or `refs/tags/…`); `branch` is empty
+for a tag.
 
 ## `greengate.auditMaxAge` — how long an audit's record answers
 

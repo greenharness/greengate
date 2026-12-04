@@ -1736,6 +1736,10 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
     // opinion about a gate that failed, and a dataset that kept only the
     // passes could never say a gate is flaky.
     let mut evidence: Vec<crate::gate_stamp::Run> = Vec::new();
+    // The gates skipped as already passed, for land's report (f34): kept
+    // apart from `evidence`, which counts only gates that ran.
+    let mut covered: Vec<crate::gate_stamp::Covered> = Vec::new();
+
     // The question `amont list` answers with "inert here — needs go.sum":
     // does this repository carry the marker that turns the check on? Asked
     // of the index, once, and answered the same way here — a check the
@@ -1789,6 +1793,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                     valid_sign(),
                     highlight(check.name()),
                 );
+                covered.push(covered_now(check.name()));
                 passed.push(check.name().to_string());
                 continue;
             }
@@ -1807,6 +1812,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                     valid_sign(),
                     highlight(&short),
                 );
+                covered.push(covered_now(check.name()));
                 passed.push(check.name().to_string());
                 continue;
             }
@@ -1825,6 +1831,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                 if let crate::hooks::run_tests::Coverage::Tips(tips) = coverage {
                     crate::say!("    the code at tip {} passed at commit", tips.join(", "));
                 }
+                covered.push(covered_now(check.name()));
                 passed.push(check.name().to_string());
                 continue;
             }
@@ -1868,7 +1875,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                         highlight(&format!("{BIN} rehearse --wait")),
                     );
                     crate::downgrade::note(settings, &downgraded);
-                    record_evidence(&tips, &evidence);
+                    record_evidence(&tips, &evidence, &covered);
                     println!("\n🚨  Error raised by hook {}", highlight(check.name()));
                     return Verdict::Block;
                 }
@@ -2035,7 +2042,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                     // here: this is the path a FAILURE leaves by, and a record
                     // written only on the way out of a successful push would
                     // be a dataset of passes calling itself a dataset of runs.
-                    record_evidence(&tips, &evidence);
+                    record_evidence(&tips, &evidence, &covered);
                     println!("\n🚨  Error raised by hook {}", highlight(check.name()));
                     return Verdict::Block;
                 }
@@ -2150,7 +2157,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
         crate::attest::provenance_push(ctx.settings, &remote, ctx.push.get());
     }
     crate::downgrade::note(settings, &downgraded);
-    record_evidence(&tips, &evidence);
+    record_evidence(&tips, &evidence, &covered);
     Verdict::Proceed
 }
 
@@ -2282,8 +2289,12 @@ fn deferral_advice(
 /// The first tip's tree is that key, falling back to `HEAD` — and to nothing
 /// at all when git will not name either, which costs a row in a report and
 /// never a verdict.
-fn record_evidence(tips: &[String], runs: &[crate::gate_stamp::Run]) {
-    if runs.is_empty() {
+fn record_evidence(
+    tips: &[String],
+    runs: &[crate::gate_stamp::Run],
+    covered: &[crate::gate_stamp::Covered],
+) {
+    if runs.is_empty() && covered.is_empty() {
         return;
     }
     let tree = tips
@@ -2291,7 +2302,15 @@ fn record_evidence(tips: &[String], runs: &[crate::gate_stamp::Run]) {
         .and_then(|tip| crate::git::stdout(&["rev-parse", &format!("{tip}^{{tree}}")]))
         .or_else(|| crate::git::stdout(&["rev-parse", "HEAD^{tree}"]));
     if let Some(tree) = tree {
-        crate::gate_stamp::record_runs(&tree, runs);
+        crate::gate_stamp::record_evidence_note(&tree, runs, covered);
+    }
+}
+
+/// A [`crate::gate_stamp::Covered`] record for `name`, dated now.
+fn covered_now(name: &str) -> crate::gate_stamp::Covered {
+    crate::gate_stamp::Covered {
+        at: crate::gate_evidence::now(),
+        gate: name.to_string(),
     }
 }
 
@@ -2329,6 +2348,21 @@ pub fn scoped_push_gates(
         // never turned on is not work a rehearsal owes a stamp for.
         .filter(|c| c.scope().opted_in(&tracked))
         .map(|c| c.name().to_string())
+        .collect()
+}
+
+/// The effective severity of each selected pre-push gate, by name: the one
+/// `pre_push` applies (an override, or the declared one). For land's report
+/// of owed gates that did not pass (f34); never consulted to skip.
+pub(crate) fn push_gate_severities(
+    settings: &crate::config::Settings,
+    manifest: &crate::manifest::Manifest,
+) -> std::collections::HashMap<String, Severity> {
+    let in_progress = crate::git_states_in_progress();
+    let overrides = Overrides::read(settings);
+    selected_quietly(settings, Stage::PrePush, &in_progress, manifest)
+        .into_iter()
+        .map(|c| (c.name().to_string(), overrides.of(c)))
         .collect()
 }
 
