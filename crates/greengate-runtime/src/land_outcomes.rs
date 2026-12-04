@@ -104,6 +104,13 @@ fn resolve_one(evidence: &GateEvidence) -> Option<UnpassedOutcome> {
 
 /// `gate`'s run outcomes among `runs` recorded at or after `since`: this
 /// invocation's, not an earlier rehearsal's of the same tree.
+///
+/// `at` and `since` are whole seconds, so a record from an earlier run of the
+/// same tree in the very second the pre-stage started counts for this land.
+/// Accepted (f37): a finer key would change the on-disk record format to
+/// close a window of under a second. The `covered` stamp check in `gather`
+/// compares the same way, so a covered record in the start second also
+/// counts as a pass for this land.
 fn window(runs: &[Run], gate: &str, since: u64) -> Vec<RunOutcome> {
     runs.iter()
         .filter(|r| r.at >= since && r.gate == gate)
@@ -322,6 +329,24 @@ mod tests {
             window(&runs, "g", 0),
             vec![RunOutcome::Failed, RunOutcome::Passed]
         );
+        assert!(window(&runs, "g", 11).is_empty());
+    }
+
+    #[test]
+    fn a_record_in_the_start_second_counts_for_this_land() {
+        // Pins the accepted collision: `at == since` is inside the window,
+        // whichever run wrote it; one second earlier is outside.
+        let run_at = |at, outcome| Run {
+            at,
+            gate: "g".into(),
+            outcome,
+            ms: 1,
+        };
+        let runs = [
+            run_at(9, RunOutcome::Failed),
+            run_at(10, RunOutcome::Passed),
+        ];
+        assert_eq!(window(&runs, "g", 10), vec![RunOutcome::Passed]);
         assert!(window(&runs, "g", 11).is_empty());
     }
 }

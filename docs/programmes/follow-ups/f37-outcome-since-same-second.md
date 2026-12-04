@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -19,3 +19,9 @@ Land's outcome reader keeps run records with `at >= since`, where `since` is the
 ## Answer looks like
 
 Either a narrower key with a test where two runs share a second and only the land's own counts, or a test that pins the same-second rule with a comment saying why it is accepted.
+
+## Resolution
+
+gist: the same-second rule is accepted and pinned, not narrowed; a finer key would change the record format for a sub-second window.
+
+A record at `at == since` counts for this land. The `window` doc comment says why it is accepted, and `a_record_in_the_start_second_counts_for_this_land` pins it.
