@@ -1351,7 +1351,7 @@ fn land_with_an_unrecorded_commit_time_namesake_pushes_on_its_first_attempt() {
     fx.r.git(&["config", "greengate.testPushedTree", "true"]);
     let ran = crate::land::land(&fx, &["--json"]);
     assert!(ran.stderr.contains("no record of it"), "{}", ran.stderr);
-    assert!(ran.stderr.contains("stamped"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("for this tree"), "{}", ran.stderr);
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     for stream in [&ran.stdout, &ran.stderr] {
         assert!(
