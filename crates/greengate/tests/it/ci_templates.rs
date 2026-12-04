@@ -131,6 +131,7 @@ fn every_copy_of_the_snippets_is_identical() {
         "greengate project mode",
         "greengate red-main labels",
         "greengate release evidence",
+        "greengate verified gate",
     ] {
         assert_eq!(
             between(&template("github"), name),
@@ -409,8 +410,11 @@ fn an_rnd_tag_runs_evidence_and_audit_not_the_tests() {
         for want in [
             "    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))\n",
             "  evidence:\n    needs: mode\n    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')\n",
-            "    timeout-minutes: 35\n    permissions:\n      contents: read\n      statuses: read\n",
-            "          sha=$(gg_release_evidence 1800 30)\n",
+            "    timeout-minutes: 50\n",
+            "    permissions:\n      contents: read\n      statuses: read\n",
+            "          sha=$(gg_release_evidence 1800 30)\n          gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" 900 30\n",
+            "greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          principal: ci@main\n          platform: linux\n",
+            "          gg_verified_gate \"$GATES\" \"$tree\"\n",
             "  audit:\n    needs: mode\n    if: needs.mode.outputs.full == 'true'\n",
         ] {
             assert!(template_text.contains(want), "{forge}: missing {want:?}");
@@ -513,13 +517,35 @@ struct Evidence {
 }
 
 #[cfg(unix)]
-/// Run the snippet in a fresh shallow clone of `origin` at tag `t-<tag>`.
+/// Run the snippet's `gg_release_evidence` in a fresh shallow clone of
+/// `origin` at tag `t-<tag>`.
 fn evidence(
     snippet: &str,
     origin: &Path,
     tag: char,
     stub: &Path,
     wait: u32,
+    token: Option<&str>,
+) -> Evidence {
+    evidence_call(
+        snippet,
+        origin,
+        tag,
+        stub,
+        &format!("gg_release_evidence {wait} 1"),
+        token,
+    )
+}
+
+#[cfg(unix)]
+/// Run the snippet, then `call`, in a fresh shallow clone of `origin` at
+/// tag `t-<tag>`.
+fn evidence_call(
+    snippet: &str,
+    origin: &Path,
+    tag: char,
+    stub: &Path,
+    call: &str,
     token: Option<&str>,
 ) -> Evidence {
     let work = scratch(&format!("evidence-work-{tag}"));
@@ -553,9 +579,7 @@ fn evidence(
     let mut cmd = Command::new("bash");
     crate::common::Repo::strip_git_env_impl(&mut cmd);
     cmd.arg("-c")
-        .arg(format!(
-            "set -euo pipefail\n{snippet}gg_release_evidence {wait} 1\n"
-        ))
+        .arg(format!("set -euo pipefail\n{snippet}{call}\n"))
         .current_dir(&work)
         .env("PATH", path)
         .env("STUB", stub)
@@ -734,4 +758,208 @@ fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
     assert!(run.stderr.contains("TOKEN is unset"), "{}", run.stderr);
 
     let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
+}
+
+/// The comment that opens the job after `sign` in both templates.
+const AFTER_SIGN: &str = "\n  # `rnd` release";
+
+/// The `sign` job of `forge`'s template, from its key to the next job.
+fn sign_job(forge: &str) -> String {
+    let text = template(forge).replace("\r\n", "\n");
+    let start = text.find("\n  sign:\n").expect("no `  sign:` job");
+    let rest = &text[start + 1..];
+    let end = rest[1..]
+        .find(AFTER_SIGN)
+        .unwrap_or_else(|| panic!("no {AFTER_SIGN:?} after the sign job"));
+    rest[..end + 1].to_string()
+}
+
+/// rnd main signs `ci-main-js` in a job of its own, only after `js`
+/// succeeded, and no other job sees the key (ADR-0087: a red main signs
+/// nothing; the key never shares a container with the tests).
+#[test]
+fn only_the_sign_job_holds_the_key_and_only_after_js_passed() {
+    for forge in ["github", "forgejo"] {
+        let job = sign_job(forge);
+        for want in [
+            "  sign:\n    needs: [mode, js]\n    if: needs.mode.outputs.mode == 'rnd' && github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
+            "      contents: write # refs/notes/greensummit\n",
+            "/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          key: ${{ secrets.ATTEST_SIGNING_KEY }}\n          gates: ci-main-js\n",
+            "            pushed | already-present)\n",
+        ] {
+            assert!(job.contains(want), "{forge}: sign job lacks {want:?}");
+        }
+        assert!(
+            !job.contains("always()"),
+            "{forge}: sign runs on a red main"
+        );
+        assert!(
+            !job.contains("npm "),
+            "{forge}: sign runs the repository's code"
+        );
+        assert_eq!(
+            template(forge).matches("ATTEST_SIGNING_KEY }}").count(),
+            1,
+            "{forge}: another job sees the key"
+        );
+    }
+}
+
+#[cfg(unix)]
+/// Put a greensummit-shaped note naming `gates` on `origin`'s tree of `rev`.
+fn note(origin: &Path, rev: &str, gates: &str) {
+    let mut cmd = Command::new("git");
+    crate::common::Repo::strip_git_env_impl(&mut cmd);
+    let out = cmd
+        .args(["rev-parse", &format!("{rev}^{{tree}}")])
+        .current_dir(origin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rev-parse {rev}^{{tree}}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let body = format!("greensummit-v2\ntree {tree}\ngates {gates}\nplatform x86_64-linux\n");
+    git(
+        origin,
+        &[
+            "notes",
+            "--ref",
+            "greensummit",
+            "add",
+            "-f",
+            "-m",
+            &body,
+            &tree,
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_rnd_release_waits_for_main_s_ci_main_js_note() {
+    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
+        return;
+    }
+    let snippet = between(&template("github"), "greengate release evidence");
+    let call = "gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" 2 1";
+    let stub = scratch("note-stub");
+
+    // No notes on origin yet: "not yet", a waiting line, then refused after
+    // the wait with what, why and next, each within 80 columns.
+    let (origin, _) = evidence_origin();
+    let run = evidence_call(&snippet, &origin, 'm', &stub, call, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    for want in [
+        "waiting for the ci-main-js note on tree",
+        "signed no ci-main-js note.",
+        "why: main's sign job failed, or ATTEST_SIGNING_KEY is unset.",
+        "next: set ATTEST_SIGNING_KEY if unset, re-run main's sign",
+        "job, then this release",
+    ] {
+        assert!(run.stderr.contains(want), "{want}: {}", run.stderr);
+    }
+    // The snippet's own lines (ASCII) fit 80 columns; git's are not ours.
+    let ours = ["waiting ", "main's ", "why: ", "next: ", "  main's"];
+    assert!(
+        run.stderr
+            .lines()
+            .filter(|l| ours.iter().any(|p| l.starts_with(p)))
+            .all(|l| l.len() <= 80),
+        "a line wider than 80 columns: {}",
+        run.stderr
+    );
+
+    // A note on the tree that names other gates, or a longer name: refused
+    // on the first look (wait 0), saying the note names no ci-main-js.
+    let once = "gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
+    note(&origin, "t-m", "pre-push-typecheck ci-main-js2");
+    let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("has a note, but it names no ci-main-js"),
+        "{}",
+        run.stderr
+    );
+
+    // The note names ci-main-js as a word: found on the first look.
+    note(&origin, "t-m", "pre-push-typecheck ci-main-js");
+    let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+
+    // The pull request's head has the merge commit's tree: the same note.
+    let run = evidence_call(&snippet, &origin, 'p', &stub, once, Some(TOKEN));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+
+    // Origin cannot be read: 3, with the reason and what to do.
+    let unreachable = format!(
+        "git remote set-url origin file://{}/gone && {once}",
+        origin.display()
+    );
+    let run = evidence_call(&snippet, &origin, 'm', &stub, &unreachable, Some(TOKEN));
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("could not read refs/notes/greensummit from origin")
+            && run
+                .stderr
+                .contains("next: check the network and the job token"),
+        "{}",
+        run.stderr
+    );
+
+    // A missing or non-numeric argument: a usage error.
+    for bad in [
+        "gg_signed_note",
+        "gg_signed_note abc 2",
+        "gg_signed_note abc x 1",
+    ] {
+        let run = evidence_call(&snippet, &origin, 'm', &stub, bad, Some(TOKEN));
+        assert_eq!(run.code, 2, "{bad}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("usage: gg_signed_note"),
+            "{}",
+            run.stderr
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
+}
+
+/// The release's decision: only a verified `ci-main-js` element ships it.
+#[cfg(unix)]
+#[test]
+fn only_a_verified_ci_main_js_ships_the_release() {
+    if tool_absent("bash") {
+        return;
+    }
+    let snippet = between(&template("forgejo"), "greengate verified gate");
+    for (gates, code) in [
+        ("", 1),
+        ("[]", 1),
+        (r#"["ci-main-js2"]"#, 1),
+        (r#"["pre-push-typecheck"]"#, 1),
+        (r#"["pre-push-typecheck","ci-main-js"]"#, 0),
+    ] {
+        let mut cmd = Command::new("bash");
+        let out = cmd
+            .arg("-c")
+            .arg(format!(
+                "set -euo pipefail\n{snippet}gg_verified_gate \"$GATES\" abc1234\n"
+            ))
+            .env("GATES", gates)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{gates:?}: {stderr}");
+        if code == 1 {
+            assert!(
+                stderr.contains("no verified ci-main-js on linux for tree abc1234"),
+                "{stderr}"
+            );
+        }
+    }
 }

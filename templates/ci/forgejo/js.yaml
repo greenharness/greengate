@@ -9,9 +9,11 @@
 # `greensummit/push-gate`, which is that pull request's green — and the full
 # set on each push to main, where failing tests are labelled new or still
 # failing and summed up in the status `greensummit/main-tests`. A v* tag in
-# `rnd` re-runs no test: the `evidence` job finds main's
-# `greensummit/main-tests` success for the tagged tree, or refuses, and only
-# `audit` and what you add to ship run (ADR-0041). Any other repository
+# `rnd` re-runs no test: after main's run the `sign` job signs the gate
+# `ci-main-js` for main's tree with the CI key (ATTEST_SIGNING_KEY, principal
+# `ci@main`), and the `evidence` job ships only on that verified note for
+# the tagged tree, or refuses; only `audit` and what you add to ship run
+# (ADR-0041, ADR-0087). Any other repository
 # (`maintenance`, or no `set mode`) runs everything everywhere.
 name: checks
 
@@ -303,28 +305,90 @@ jobs:
             *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
 
+  # rnd main only: sign the gate `ci-main-js` ("the rnd main `js` job
+  # passed on this tree") as a greensummit note, which is what an rnd release
+  # ships on (ADR-0041, ADR-0087). Its own job, so the key never shares a
+  # container with `npm ci` and the tests, and only after `js` succeeded (the
+  # default `success()`, never `always()`): a red main signs nothing. Never
+  # `pre-push-run-tests-js`: main runs the tests with a JSON reporter, not
+  # the push gate's command. Setup, once per repository (see
+  # https://greenharness.github.io/greengate/ci.html#signing-mains-evidence):
+  # an ed25519 key whose private half is the
+  # secret ATTEST_SIGNING_KEY in the repository's Actions secrets (Settings, Actions, Secrets), and whose public
+  # half is a `ci@main namespaces="greensummit" ssh-ed25519 …` line in
+  # .forgejo/allowed_signers. Without them this job fails and main is red. Two
+  # main runs may push the notes ref at once: the action retries a rejected
+  # push (attempts, default 5). Trust: a branch of this repository
+  # can read the secret, so this moves the release's trust from the forge's
+  # status table to a signature bound to tree, gate and platform; it is
+  # still the trust of write access.
+  sign:
+    needs: [mode, js]
+    if: needs.mode.outputs.mode == 'rnd' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: docker
+    container:
+      image: node:lts
+    timeout-minutes: 10
+    permissions:
+      contents: write # refs/notes/greensummit
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@v4
+      - id: sign
+        uses: https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        with:
+          key: ${{ secrets.ATTEST_SIGNING_KEY }}
+          gates: ci-main-js
+          producer: rnd-main-sign
+      - name: ci-main-js reached origin
+        shell: bash
+        env:
+          STATUS: ${{ steps.sign.outputs.status }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in
+            pushed | already-present)
+              echo "ci-main-js signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
+              ;;
+            *)
+              echo "::error::ci-main-js not signed (status: ${STATUS:-none}); releases of this tree refuse"
+              echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
+              echo "  .forgejo/allowed_signers (see https://greenharness.github.io/greengate/ci.html#signing-mains-evidence)," >&2
+              echo "  then re-run this job" >&2
+              exit 1
+              ;;
+          esac
+
   # `rnd` release: main's full run already proved this tree, so a tag
   # re-runs no test (release.prerequisite-evidence, ADR-0041). It needs
   # main's `greensummit/main-tests` success on a commit of main's
   # first-parent line with the tagged tree; it waits up to 30 min for that
   # run, and refuses when main failed, never runs on the tree (`[skip ci]`),
-  # or the token cannot read statuses. A version bump committed just before
+  # or the token cannot read statuses. Then it waits up to 15 min for the
+  # `sign` job's note naming `ci-main-js` on the tree, and ships only when
+  # greensummit verifies that note, signed by `ci@main` on linux, against
+  # the tagged tree's allowed_signers: the status alone is no evidence
+  # (ADR-0087). A version bump committed just before
   # the tag is a new tree: the wait covers main's run on it. A job that
   # publishes what ships needs `evidence` (and `audit`). It holds a runner
-  # while it waits: the pool needs a second slot for main's run.
+  # while it waits: the pool needs a second slot, for main's `js` and then
+  # its `sign`. A tree main ran before this template has no note: tag a
+  # merge commit main ran with the `sign` job.
   evidence:
     needs: mode
     if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')
     runs-on: docker
     container:
       image: node:lts
-    timeout-minutes: 35
+    # 30 min for main's status + 15 for its note + about 5 for checkout and
+    # verify: the job refuses before the runner would kill it.
+    timeout-minutes: 50
     permissions:
       contents: read
       statuses: read
     steps:
       - uses: https://code.forgejo.org/actions/checkout@v4
-      - name: main's evidence for this tree
+      - id: evidence
+        name: main's evidence for this tree
         shell: bash
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -416,11 +480,103 @@ jobs:
               sleep "$2"
             done
           }
+          # gg_signed_note waits for the `sign` job's note on the tree: a note
+          # of refs/notes/greensummit whose `gates` line names ci-main-js as a
+          # whole word. Unverified: it only says when to stop waiting; the
+          # verify step decides. Returns 0 found; 1 none after the wait
+          # (what, why, next on stderr); 2 usage; 3 origin's notes, or the
+          # note on the tree, could not be read (a missing ref is "not yet").
+          gg_signed_note() { # <tree> <wait-s> <poll-s>
+            local tree=${1:-} start now rc note err said=
+            case "${2:-}:${3:-}" in
+              *[!0-9:]* | :* | *:) tree= ;;
+            esac
+            if [ -z "$tree" ]; then
+              echo "evidence: usage: gg_signed_note <tree> <wait-s> <poll-s>" >&2
+              return 2
+            fi
+            start=$(date +%s)
+            while :; do
+              rc=0
+              err=$(GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/notes/greensummit 2>&1 > /dev/null) || rc=$?
+              if [ "$rc" = 0 ]; then
+                err=$(GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --depth=1 origin \
+                  '+refs/notes/greensummit:refs/notes/greensummit' 2>&1) || rc=128
+              fi
+              if [ "$rc" = 0 ]; then
+                rc=0
+                err=$(git notes --ref greensummit list "$tree" 2>&1 > /dev/null) || rc=$?
+                case $rc in
+                  0)
+                    if ! note=$(git notes --ref greensummit show "$tree" 2>&1); then
+                      err=$note rc=128
+                    elif printf '%s\n' "$note" | awk '$1 == "gates" { for (i = 2; i <= NF; i++) if ($i == "ci-main-js") f = 1 } END { exit !f }'; then
+                      return 0
+                    elif [ -z "$said" ]; then
+                      echo "evidence: tree ${tree:0:7} has a note, but it names no ci-main-js" >&2
+                      said=1
+                    fi
+                    ;;
+                  1) rc=0 ;; # no note on the tree yet
+                esac
+              elif [ "$rc" = 2 ]; then
+                rc=0 # origin has no notes yet
+              fi
+              if [ "$rc" != 0 ]; then
+                echo "evidence: could not read refs/notes/greensummit from origin:" >&2
+                printf '  %s\n' "$(printf '%s\n' "$err" | tail -n 1 | cut -c1-76)" >&2
+                echo "next: check the network and the job token, then re-run this release" >&2
+                return 3
+              fi
+              now=$(date +%s)
+              if [ $((now - start)) -ge "$2" ]; then
+                echo "main's CI passed tree ${tree:0:7} but signed no ci-main-js note." >&2
+                echo "why: main's sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
+                echo "next: set ATTEST_SIGNING_KEY if unset, re-run main's sign" >&2
+                echo "  job, then this release (see "+U+")" >&2
+                return 1
+              fi
+              echo "waiting for the ci-main-js note on tree ${tree:0:7} ($((now - start))/$2 s)" >&2
+              sleep "$3"
+            done
+          }
           # <<< greengate release evidence
           GG_API="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
           sha=$(gg_release_evidence 1800 30)
-          printf "release reuses main's evidence for tree %s\n  greensummit/main-tests success on %s; no test job runs\n" \
-            "$(git rev-parse --short=7 'HEAD^{tree}')" "$sha" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          gg_signed_note "$(git rev-parse 'HEAD^{tree}')" 900 30
+          echo "sha=$sha" >> "${GITHUB_OUTPUT:-/dev/null}"
+      # greensummit verifies the note against the tagged tree's
+      # .forgejo/allowed_signers: signed by ci@main, on linux. In `js` an empty answer
+      # only re-runs a test; here it refuses the release.
+      - id: signed
+        uses: https://github.com/greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        with:
+          principal: ci@main
+          platform: linux
+      - name: the release reuses it
+        shell: bash
+        env:
+          GATES: ${{ steps.signed.outputs.gates }}
+          SHA: ${{ steps.evidence.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse --short=7 'HEAD^{tree}')
+          # >>> greengate verified gate (keep every copy identical)
+          # The decision: 0 when the verify step's `gates` (a JSON array) holds
+          # ci-main-js as an element; else what and next on stderr, and 1.
+          gg_verified_gate() { # <gates-json> <short-tree>
+            case "${1:-}" in
+              *'"ci-main-js"'*) return 0 ;;
+            esac
+            echo "no verified ci-main-js on linux for tree ${2:-?} signed by ci@main" >&2
+            echo "next: read the verify step's reasons above, or run" >&2
+            echo "  greensummit covered --principal ci@main --platform linux" >&2
+            return 1
+          }
+          # <<< greengate verified gate
+          gg_verified_gate "$GATES" "$tree"
+          printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; greensummit/main-tests success on %s; no test job runs\n" \
+            "$tree" "$SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   # pre-push-audit-js's split: advisory on branches, blocking on a v* release.
   # An `rnd` pull request skips it (the push gate ran audit-js); main runs it.
