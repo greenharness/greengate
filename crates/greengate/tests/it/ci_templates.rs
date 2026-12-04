@@ -48,10 +48,15 @@ fn between(text: &str, name: &str) -> String {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gg-ci-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d); // best-effort: a stale scratch dir
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    // Unique per call: `cargo test` runs these tests as threads of one
+    // process, so the process id alone would let two tests share a dir and
+    // one would remove the other's origin.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("gg-ci-{name}-{}-{call}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir); // best-effort: a stale scratch dir
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 fn git(dir: &Path, args: &[&str]) {
