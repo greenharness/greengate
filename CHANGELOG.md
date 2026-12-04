@@ -333,8 +333,10 @@ counted before a later release refuses it.
 
 `greengate slot promote` has an off switch. If promotion misbehaves on a
 machine, `git config --global greengate.hostPromote 0` (or `--system`) turns
-it off without a reinstall, and `git config --global --unset
-greengate.hostPromote` turns it back on (see `docs/host-slots.md`).
+it off without a reinstall. To turn it back on, unset each scope that holds a
+value (see `docs/host-slots.md`):
+`git config --global --unset greengate.hostPromote` for a global one, and
+`sudo git config --system --unset greengate.hostPromote` for a system one.
 `GREENGATE_HOST_PROMOTE=0` turns it off for one process. The environment can
 only turn promotion off: a `1` there never undoes a host `0`. Between the two
 git scopes the usual order holds, so a `--global` value beats a `--system`
