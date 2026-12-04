@@ -828,6 +828,9 @@ impl Openers {
 /// A command's exit code (`None` when killed by a signal) and its stdout.
 type RunOutput = (Option<i32>, Vec<u8>);
 
+/// How the survey runs a command: [`run_capped`], or a test's stand-in.
+type Runner<'a> = dyn FnMut(&str, &[String], Duration) -> Result<RunOutput, RunFail> + 'a;
+
 /// Run `program` with `args`, stdin and stderr null and `LC_ALL=C`, for at
 /// most `budget`; on timeout the child is killed and reaped. stdout is read
 /// on a thread so a full pipe never stalls the child.
@@ -864,12 +867,15 @@ fn run_capped(program: &str, args: &[String], budget: Duration) -> Result<RunOut
             Ok(None) => {
                 let _ = child.kill(); // best-effort: it may have just exited
                 let _ = child.wait(); // reap it
-                let _ = reader.join(); // best-effort: the pipe closed with the child
+                                      // The reader is not joined: a grandchild holding the pipe
+                                      // would keep it past the budget. It ends with the pipe.
+                drop(reader);
                 return Err(RunFail::Timeout);
             }
             Err(_) => {
                 let _ = child.kill(); // best-effort: the child is abandoned
                 let _ = child.wait(); // reap it
+                drop(reader); // not joined: it ends with the pipe
                 return Err(RunFail::Failed);
             }
         }
@@ -885,7 +891,7 @@ fn openers_of(
     files: &[std::path::PathBuf],
     own: u32,
     budget: Duration,
-    run: &mut dyn FnMut(&str, &[String], Duration) -> Result<RunOutput, RunFail>,
+    run: &mut Runner<'_>,
 ) -> Openers {
     let started = Instant::now();
     let mut args: Vec<String> = ["+c", "0", "-F0pcfn", "--"].map(String::from).to_vec();
@@ -895,7 +901,7 @@ fn openers_of(
         Err(why) => return Openers::Unknown(why),
     };
     // lsof exits 1 when some named file has no opener: still an answer.
-    if !matches!(code, Some(0) | Some(1)) {
+    if !matches!(code, Some(0 | 1)) {
         return Openers::Unknown(RunFail::Failed);
     }
     // lsof names a file by its real path (`/private/tmp` on macOS).
@@ -1045,7 +1051,9 @@ fn unrecorded_json(unrecorded: &[greenharness_slots::Unrecorded], openers: &Open
         .map(|u| {
             let record_pid = match u.cause {
                 greenharness_slots::RecordCause::Stale { pid } => pid.to_string(),
-                _ => "null".to_string(),
+                greenharness_slots::RecordCause::NoRecord
+                | greenharness_slots::RecordCause::OldClient
+                | greenharness_slots::RecordCause::Unreadable => "null".to_string(),
             };
             let (open_by, error) = match openers.of(&u.file) {
                 Err(why) => ("null".to_string(), format!("\"{}\"", why.token())),

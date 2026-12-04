@@ -6,7 +6,7 @@
   `ps` within 3 s (`open by: unknown (lsof missing|failed|timed out)` when
   `lsof` gives no answer; the command still exits 0). `--json` keeps
   `unknown` and adds `unrecorded` (`slot`, `cause`, `record_pid`, `open_by`,
-  `open_by_error`). The queued line says `N unrecorded`. A grant whose
+  `open_by_error`). The queued line says `N with no record`. A grant whose
   `holders/` directory is gone makes it again before writing its record,
   and a record that still cannot be written is printed once on stderr.
   `greenharness-slots` adds `Status.unrecorded`, `Unrecorded`, `RecordCause`

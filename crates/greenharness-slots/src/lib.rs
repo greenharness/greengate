@@ -1405,18 +1405,21 @@ pub enum RecordCause {
     NoRecord,
     /// A record naming `pid`, which has exited: the slot is held by another.
     Stale { pid: u32 },
-    /// A record that cannot be read or parsed: a shape this reader does not
-    /// write.
+    /// A record that does not parse: a shape this reader does not write.
     OldClient,
+    /// A record that exists but cannot be read (a permission, a directory
+    /// in its place): an I/O failure, not a shape.
+    Unreadable,
 }
 
 impl RecordCause {
-    /// The JSON token: `no_record`, `stale` or `old_client`.
+    /// The JSON token: `no_record`, `stale`, `old_client` or `unreadable`.
     pub fn token(self) -> &'static str {
         match self {
             RecordCause::NoRecord => "no_record",
             RecordCause::Stale { .. } => "stale",
             RecordCause::OldClient => "old_client",
+            RecordCause::Unreadable => "unreadable",
         }
     }
 }
@@ -1427,6 +1430,7 @@ impl std::fmt::Display for RecordCause {
             RecordCause::NoRecord => f.write_str("no record"),
             RecordCause::Stale { pid } => write!(f, "stale record (pid {pid} exited)"),
             RecordCause::OldClient => f.write_str("old client"),
+            RecordCause::Unreadable => f.write_str("unreadable record"),
         }
     }
 }
@@ -1938,7 +1942,7 @@ fn read_holders(dir: &Path, held: &[u32]) -> (Vec<Holder>, Vec<Unrecorded>) {
         let path = dir.join("holders").join(format!("slot-{index}.who"));
         let cause = match fs::read_to_string(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => RecordCause::NoRecord,
-            Err(_) => RecordCause::OldClient,
+            Err(_) => RecordCause::Unreadable,
             Ok(text) => match Holder::from_json(&text) {
                 None => RecordCause::OldClient,
                 Some(h) if platform::alive(h.pid) => {
@@ -2436,7 +2440,7 @@ mod tests {
     fn a_held_slot_without_a_live_record_says_why() {
         let d = scratch("why");
         safe_dir(&d).unwrap();
-        let _locks: Vec<_> = (0..3)
+        let _locks: Vec<_> = (0..4)
             .map(|i| {
                 platform::try_lock(&d.join(format!("slot-{i}")))
                     .unwrap()
@@ -2449,7 +2453,8 @@ mod tests {
             ..Holder::default()
         };
         fs::write(d.join("holders/slot-2.who"), dead.to_json()).unwrap();
-        let s = status_in(&d, Sizing::Fixed(3)).unwrap();
+        fs::create_dir(d.join("holders/slot-3.who")).unwrap();
+        let s = status_in(&d, Sizing::Fixed(4)).unwrap();
         let causes: Vec<_> = s.unrecorded.iter().map(|u| (u.slot, u.cause)).collect();
         assert_eq!(
             causes,
@@ -2462,6 +2467,7 @@ mod tests {
                         pid: i32::MAX as u32
                     }
                 ),
+                (3, RecordCause::Unreadable),
             ]
         );
         assert_eq!(s.unknown, s.unrecorded.len());

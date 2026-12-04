@@ -402,13 +402,17 @@ in `greengate slots`, beside the processes that have the slot file open.
   The listing takes no lock and changes nothing.
   A held slot with no live holder record gets one line, from 6.13: `slot N:
   <cause>; open by pid P (<command>, running <age>)`. The cause is `no
-  record`, `stale record (pid P exited)` or `old client` (a record that does
-  not parse). The openers come from one `lsof +c 0 -F0pcfn` over those slot
-  files and one `ps -o pid=,etime=`, within 3 s together; `running` is the
-  process's age, an upper bound on the hold. When `lsof` gives no answer the
+  record`, `stale record (pid P exited)`, `old client` (a record that does
+  not parse) or `unreadable record` (an I/O error). The openers come from
+  one `lsof +c 0 -F0pcfn` over those slot files and one `ps -o
+  pid=,etime=`, within 3 s together. `lsof` names every process with the
+  file open, so a waiter probing that slot at that instant is named too;
+  `running` is the process's age, an upper bound on the hold. These lines
+  are not cut at 80 columns. When `lsof` gives no answer the
   line ends `open by: unknown (lsof missing|failed|timed out)`, and the
   command still exits 0. `--json` keeps `unknown` (their count) and adds
-  `unrecorded`: `slot`, `cause` (`no_record`, `stale`, `old_client`),
+  `unrecorded`: `slot`, `cause` (`no_record`, `stale`, `old_client`,
+  `unreadable`),
   `record_pid` (the dead pid for `stale`, else `null`), `open_by` (`pid`,
   `command`, `age_s`; `null` when `lsof` gave no answer) and
   `open_by_error` (`missing`, `failed`, `timeout`, else `null`). A grant
