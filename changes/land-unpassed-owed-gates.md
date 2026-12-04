@@ -9,3 +9,6 @@
   pre-stage left. The run notes gain a `covered <epoch> <gate>` line for
   gates the push skipped as already passed. Older greengate versions ignore
   that line, and it is never counted as a run.
+  An older greengate that runs in the same repository (an older installed
+  hook, say) drops that line when it rewrites the note, and land then
+  reports such a gate as `unknown` rather than passed.

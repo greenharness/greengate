@@ -3,100 +3,101 @@
 //!
 //! The rehearsal snapshot is a `git worktree` of the same repository, so the
 //! run notes and done-notes it writes are visible here. Per owed gate, in
-//! order: this invocation's run records, else this invocation's covered
-//! record or a stamp (passed), else a done-note completion that still
-//! answers under the gate's severity, else `unknown`. Read for a report only: nothing here decides whether a gate
-//! may be skipped.
+//! order: the last of this invocation's run records, else this invocation's
+//! covered record or a stamp (passed), else a done-note completion that
+//! still answers under the gate's severity, else `unknown`. Read for a
+//! report only: nothing here decides whether a gate may be skipped.
 
 use crate::check::Severity;
 use crate::gate_stamp::{Completion, DoneAnswer, Run, RunOutcome};
 
+/// An owed gate that did not pass, and why.
+pub(crate) type Unpassed = (String, UnpassedOutcome);
+
 /// Why an owed gate did not pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnpassedOutcome {
+pub(crate) enum UnpassedOutcome {
     Deferred,
     Warned,
     Failed,
-    CouldNotRun,
+    Unavailable,
     Unknown,
 }
 
 impl UnpassedOutcome {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             UnpassedOutcome::Deferred => "deferred",
             UnpassedOutcome::Warned => "warned",
             UnpassedOutcome::Failed => "failed",
-            UnpassedOutcome::CouldNotRun => "unavailable",
+            UnpassedOutcome::Unavailable => "unavailable",
             UnpassedOutcome::Unknown => "unknown",
         }
     }
 }
 
-/// A record's verdict: it passed, or it did not and here is why.
+/// Where a record leaves a gate: it passed, or it did not and here is why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
+enum Standing {
     Passed,
     Unpassed(UnpassedOutcome),
 }
 
-fn run_verdict(outcome: RunOutcome) -> Verdict {
+fn run_verdict(outcome: RunOutcome) -> Standing {
     match outcome {
-        RunOutcome::Passed | RunOutcome::Fixed | RunOutcome::Inert => Verdict::Passed,
-        RunOutcome::Failed => Verdict::Unpassed(UnpassedOutcome::Failed),
-        RunOutcome::Warned => Verdict::Unpassed(UnpassedOutcome::Warned),
-        RunOutcome::Deferred => Verdict::Unpassed(UnpassedOutcome::Deferred),
-        RunOutcome::Unavailable => Verdict::Unpassed(UnpassedOutcome::CouldNotRun),
+        RunOutcome::Passed | RunOutcome::Fixed | RunOutcome::Inert => Standing::Passed,
+        RunOutcome::Failed => Standing::Unpassed(UnpassedOutcome::Failed),
+        RunOutcome::Warned => Standing::Unpassed(UnpassedOutcome::Warned),
+        RunOutcome::Deferred => Standing::Unpassed(UnpassedOutcome::Deferred),
+        RunOutcome::Unavailable => Standing::Unpassed(UnpassedOutcome::Unavailable),
         RunOutcome::Cold
         | RunOutcome::Busy
         | RunOutcome::Skew
         | RunOutcome::Withheld
         | RunOutcome::Cancelled
-        | RunOutcome::Slow => Verdict::Unpassed(UnpassedOutcome::Unknown),
+        | RunOutcome::Slow => Standing::Unpassed(UnpassedOutcome::Unknown),
     }
 }
 
-fn done_verdict(done: DoneAnswer) -> Verdict {
+fn done_verdict(done: DoneAnswer) -> Standing {
     match done {
-        DoneAnswer::One(Completion::PassedUnderWarn) => Verdict::Passed,
-        DoneAnswer::One(Completion::Warned) => Verdict::Unpassed(UnpassedOutcome::Warned),
-        DoneAnswer::One(Completion::FailedUnderWarn) => Verdict::Unpassed(UnpassedOutcome::Failed),
-        DoneAnswer::One(Completion::Unavailable) => Verdict::Unpassed(UnpassedOutcome::CouldNotRun),
-        DoneAnswer::One(Completion::Deferred) => Verdict::Unpassed(UnpassedOutcome::Deferred),
-        DoneAnswer::Conflict | DoneAnswer::None => Verdict::Unpassed(UnpassedOutcome::Unknown),
+        DoneAnswer::One(Completion::PassedUnderWarn) => Standing::Passed,
+        DoneAnswer::One(Completion::Warned) => Standing::Unpassed(UnpassedOutcome::Warned),
+        DoneAnswer::One(Completion::FailedUnderWarn) => Standing::Unpassed(UnpassedOutcome::Failed),
+        DoneAnswer::One(Completion::Unavailable) => {
+            Standing::Unpassed(UnpassedOutcome::Unavailable)
+        }
+        DoneAnswer::One(Completion::Deferred) => Standing::Unpassed(UnpassedOutcome::Deferred),
+        DoneAnswer::Conflict | DoneAnswer::None => Standing::Unpassed(UnpassedOutcome::Unknown),
     }
 }
 
 /// What the records say about one owed gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GateEvidence {
+struct GateEvidence {
     /// This invocation's run records for the gate (at or after its start).
-    pub runs: Vec<RunOutcome>,
+    runs: Vec<RunOutcome>,
     /// This invocation skipped the gate as already passed, or a stamp (or
     /// cluster proof) on the pushed commit names it.
-    pub stamped: bool,
+    stamped: bool,
     /// The done-note completions that still answer for it.
-    pub done: DoneAnswer,
+    done: DoneAnswer,
 }
 
 /// Why the gate did not pass, or `None` when it passed. This invocation's
-/// runs win; records that disagree are `Unknown`, never a pick.
-pub fn resolve_one(evidence: &GateEvidence) -> Option<UnpassedOutcome> {
-    let verdict = if let Some((first, rest)) = evidence.runs.split_first() {
-        let first = run_verdict(*first);
-        if rest.iter().all(|o| run_verdict(*o) == first) {
-            first
-        } else {
-            Verdict::Unpassed(UnpassedOutcome::Unknown)
-        }
+/// runs win, and of them the last: a gate retried within the window ends
+/// where its last run left it.
+fn resolve_one(evidence: &GateEvidence) -> Option<UnpassedOutcome> {
+    let verdict = if let Some(last) = evidence.runs.last() {
+        run_verdict(*last)
     } else if evidence.stamped {
-        Verdict::Passed
+        Standing::Passed
     } else {
         done_verdict(evidence.done)
     };
     match verdict {
-        Verdict::Passed => None,
-        Verdict::Unpassed(why) => Some(why),
+        Standing::Passed => None,
+        Standing::Unpassed(why) => Some(why),
     }
 }
 
@@ -112,19 +113,19 @@ fn window(runs: &[Run], gate: &str, since: u64) -> Vec<RunOutcome> {
 /// The owed gates of the push of `sha` that did not pass, sorted by name,
 /// read from the records left at or after `since` (seconds since the epoch).
 /// A tree git cannot name makes every owed gate `Unknown`.
-pub fn gather(
+pub(crate) fn gather(
     sha: &str,
     owed: &[String],
     since: u64,
     settings: &crate::config::Settings,
     manifest: &crate::manifest::Manifest,
-) -> Vec<(String, UnpassedOutcome)> {
+) -> Vec<Unpassed> {
     let Some(tree) = crate::git::stdout(&["rev-parse", &format!("{sha}^{{tree}}")]) else {
-        let mut all: Vec<(String, UnpassedOutcome)> = owed
+        let mut all: Vec<Unpassed> = owed
             .iter()
             .map(|g| (g.clone(), UnpassedOutcome::Unknown))
             .collect();
-        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all.sort_by(|(a, _), (b, _)| a.cmp(b));
         return all;
     };
     let runs: Vec<Run> = crate::gate_stamp::runs_on(&tree);
@@ -132,7 +133,7 @@ pub fn gather(
     let tips = [sha.to_string()];
     let stamps = crate::gate_stamp::stamps_for(&tips);
     let severities = crate::dispatch::push_gate_severities(settings, manifest);
-    let mut unpassed: Vec<(String, UnpassedOutcome)> = owed
+    let mut unpassed: Vec<Unpassed> = owed
         .iter()
         .filter_map(|gate| {
             let token = crate::gate_identity::token(&manifest.externals, gate);
@@ -159,7 +160,7 @@ pub fn gather(
             resolve_one(&evidence).map(|why| (gate.clone(), why))
         })
         .collect();
-    unpassed.sort_by(|a, b| a.0.cmp(&b.0));
+    unpassed.sort_by(|(a, _), (b, _)| a.cmp(b));
     unpassed
 }
 
@@ -184,7 +185,7 @@ mod tests {
         assert_eq!(UnpassedOutcome::Deferred.as_str(), "deferred");
         assert_eq!(UnpassedOutcome::Warned.as_str(), "warned");
         assert_eq!(UnpassedOutcome::Failed.as_str(), "failed");
-        assert_eq!(UnpassedOutcome::CouldNotRun.as_str(), "unavailable");
+        assert_eq!(UnpassedOutcome::Unavailable.as_str(), "unavailable");
         assert_eq!(UnpassedOutcome::Unknown.as_str(), "unknown");
     }
 
@@ -198,9 +199,9 @@ mod tests {
         assert_eq!(one(RunOutcome::Deferred), Some(UnpassedOutcome::Deferred));
         assert_eq!(
             one(RunOutcome::Unavailable),
-            Some(UnpassedOutcome::CouldNotRun)
+            Some(UnpassedOutcome::Unavailable)
         );
-        for tree in [
+        for outcome in [
             RunOutcome::Cold,
             RunOutcome::Busy,
             RunOutcome::Skew,
@@ -208,18 +209,30 @@ mod tests {
             RunOutcome::Cancelled,
             RunOutcome::Slow,
         ] {
-            assert_eq!(one(tree), Some(UnpassedOutcome::Unknown), "{tree:?}");
+            assert_eq!(one(outcome), Some(UnpassedOutcome::Unknown), "{outcome:?}");
         }
     }
 
     #[test]
-    fn disagreeing_runs_are_unknown_and_agreeing_ones_keep_their_outcome() {
-        let mixed = ev(
+    fn the_last_run_in_the_window_decides() {
+        let retried = ev(
+            &[RunOutcome::Failed, RunOutcome::Passed],
+            false,
+            DoneAnswer::None,
+        );
+        assert_eq!(resolve_one(&retried), None);
+        let busy_then_passed = ev(
+            &[RunOutcome::Busy, RunOutcome::Passed],
+            false,
+            DoneAnswer::None,
+        );
+        assert_eq!(resolve_one(&busy_then_passed), None);
+        let regressed = ev(
             &[RunOutcome::Passed, RunOutcome::Failed],
             false,
             DoneAnswer::None,
         );
-        assert_eq!(resolve_one(&mixed), Some(UnpassedOutcome::Unknown));
+        assert_eq!(resolve_one(&regressed), Some(UnpassedOutcome::Failed));
         let same = ev(
             &[RunOutcome::Failed, RunOutcome::Failed],
             false,
@@ -263,7 +276,7 @@ mod tests {
         );
         assert_eq!(
             done(Completion::Unavailable),
-            Some(UnpassedOutcome::CouldNotRun)
+            Some(UnpassedOutcome::Unavailable)
         );
         assert_eq!(done(Completion::Deferred), Some(UnpassedOutcome::Deferred));
     }

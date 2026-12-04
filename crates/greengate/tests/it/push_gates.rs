@@ -493,6 +493,34 @@ fn land_names_a_warn_gate_that_failed_in_the_pre_stage() {
     );
 }
 
+/// f34: a land whose only gate is already stamped (a rehearsal passed it)
+/// runs nothing, names nothing, and reports `"unpassed":[]`: the skip is on
+/// record as covered, so it is a pass, not an `unknown`.
+#[test]
+fn an_all_stamped_land_names_no_gate() {
+    if missing("node") {
+        return;
+    }
+    let (fx, log) = land_fixture(0);
+    let out = common::amont_cmd()
+        .args(["rehearse", "--wait"])
+        .current_dir(&fx.r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("rehearse");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after_rehearsal = runs(&log);
+    let ran = crate::land::land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(runs(&log), after_rehearsal, "not run again: {}", ran.stderr);
+    assert!(ran.stdout.contains("\"unpassed\":[]"), "{}", ran.stdout);
+    assert!(!ran.stderr.contains("did not pass"), "{}", ran.stderr);
+}
+
 /// f34: a `warn` gate answered from an earlier rehearsal's record is not
 /// run again, and still named as not passed (the done-note says why).
 #[test]

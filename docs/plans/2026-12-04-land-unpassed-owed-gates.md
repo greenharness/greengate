@@ -101,6 +101,30 @@ Reuse: `check::Outcome` names; `gate_stamp::Completion` for the done-note cases;
 - 2026-12-04: the summary line (the panel's open decision) applies when two or more gates are unpassed and all are `unknown`: `gates a, b, … and N more did not pass (unknown: no record)`, capped at five names. Otherwise there is one line per gate.
 - 2026-12-04: a detached land's background run goes through `prestage` too, so its receipt carries `gates.unpassed` and its lines go to the land log. The person's terminal shows nothing, which is what the plan meant by "prints no line".
 
+- 2026-12-04, implementation review round 1 (implementation-review, backend, lang:rust, unix, tui; all approve-with-changes). Applied:
+  - same-line reason on the discarded note write (blocking);
+  - runs and covered lines written in one note read and write;
+  - the last in-window run decides, so a retried gate is not `unknown`;
+  - `record_evidence` gets its doc back;
+  - `land_outcomes` and the new readers are `pub(crate)`;
+  - one `Completion::prefix` shared by the writer and readers;
+  - the `Unpassed` alias, plus the `Unavailable` and `Standing` renames;
+  - `(unknown)` everywhere and `(+N more)` in the summary;
+  - bidi and zero-width characters escaped;
+  - the `since` granularity comment;
+  - docs: a refused-by-failure pre-stage names its gate, and records count from the start;
+  - changelog: an older binary drops `covered` lines;
+  - an all-stamped land test.
+- 2026-12-04, rejected findings:
+  - unpassed lines before `next` (tui): a refusal's indented commands stay under its reason line, the placement the panel chose;
+  - per-name truncation (tui): gate ids are short;
+  - `write!` instead of `format!` (rust): it matches `Run::render`;
+  - not overwriting a note whose read failed (backend): pre-existing in `record_runs`, out of scope.
+- 2026-12-04, verification items covered without a test of their own:
+  - a dispatch regression test that a done-note gate stays in `owed`: `land_names_a_warn_gate_answered_from_an_earlier_rehearsal` shows the gate owed and named;
+  - a land-level busy-host deferral test: the hook-level test asserts the `deferred` run record, and `each_run_outcome_maps` maps it; a land on a held host would add a 30 s slot fixture for no new path;
+  - a detached-land check: the background run goes through the same `prestage` and `receipt_body`, and `unpassed_gates_are_in_the_json_and_the_receipt` covers the receipt key.
+
 ## Verification record (input → expected → actual)
 
 - `cargo test -p greengate-runtime` → all pass → 978 passed, 0 failed (includes `land_outcomes` 8 tests, `gate_stamp` covered round trip and `done_answer` kinds, land JSON, receipt and `unpassed_lines`).
@@ -109,7 +133,7 @@ Reuse: `check::Outcome` names; `gate_stamp::Completion` for the done-note cases;
 - block gate passes in land (`land_runs_the_gate_before_the_push…`) → `"unpassed":[]`, no `did not pass` line → as expected.
 - block gate fails in the pre-stage (`a_failing_gate_in_the_pre_stage_pushes_nothing`) → exit 1, `prestage failed`, gate named `failed` → as expected.
 - busy-host deferral in the pre-stage (`busy_defers::a_prestage_warn_gate_stops_waiting_at_warn_slot_wait`) → a `run … pre-push-probe deferred …` record on the pushed tree, which land maps to `deferred` → as expected.
-- `cargo test -p greengate --test it -- push_gates:: land:: land_detach:: busy_defers::` → all pass → 96 passed, 0 failed; the key-order check in `land_detach.rs` is unchanged (`unpassed` sits inside `gates`).
+- `cargo test -p greengate --test it -- push_gates:: land:: land_detach:: busy_defers::` → all pass → 96 passed, 0 failed (97 after review round 1, with `an_all_stamped_land_names_no_gate`); the key-order check in `land_detach.rs` is unchanged (`unpassed` sits inside `gates`).
 - `cargo clippy -p greengate-runtime -p greengate --all-targets -- -D warnings` → clean → clean.
 
 <!-- panel: repos=greengate adds= reviewers=architect,backend,lang:rust,po,tui,unix body-sha=72f17bdf9565 -->

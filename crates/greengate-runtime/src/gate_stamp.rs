@@ -690,45 +690,34 @@ fn write_note_in(notes_ref: &str, key: &str, note: &Note) -> bool {
 /// is blocked on; warning about it on every push would train people to ignore
 /// the warnings that do gate something.
 pub fn record_runs(key: &str, runs: &[Run]) {
+    record_evidence_note(key, runs, &[]);
+}
+
+/// [`record_runs`], and on the same note in the same write the gates the
+/// push skipped as already passed (`covered`, f34): one read and one write,
+/// so the two halves cannot race each other.
+pub(crate) fn record_evidence_note(key: &str, runs: &[Run], covered: &[Covered]) {
     // A gate name with whitespace in it would forge a second field on read.
     // Refused rather than escaped: every id this repository can produce is
     // already free of it, so the escaping would be a code path no real input
     // ever reaches — untested by construction.
-    let runs: Vec<Run> = runs
-        .iter()
-        .filter(|r| !r.gate.is_empty() && !r.gate.contains(char::is_whitespace))
-        .cloned()
-        .collect();
-    if runs.is_empty() {
+    let fits = |gate: &str| !gate.is_empty() && !gate.contains(char::is_whitespace);
+    let runs: Vec<Run> = runs.iter().filter(|r| fits(&r.gate)).cloned().collect();
+    let covered: Vec<Covered> = covered.iter().filter(|c| fits(&c.gate)).cloned().collect();
+    if runs.is_empty() && covered.is_empty() {
         return;
     }
     let mut note = note_at(key);
     note.add_runs(&runs);
-    let _ = write_note(key, &note);
-}
-
-/// Record on `key` (a tree) that the push skipped `covered` as already
-/// passed (f34). Evidence for a report only, best-effort and silent like
-/// [`record_runs`]; a gate name with whitespace is refused, as there.
-pub fn record_covered(key: &str, covered: &[Covered]) {
-    let covered: Vec<Covered> = covered
-        .iter()
-        .filter(|c| !c.gate.is_empty() && !c.gate.contains(char::is_whitespace))
-        .cloned()
-        .collect();
-    if covered.is_empty() {
-        return;
-    }
-    let mut note = note_at(key);
     note.covered.extend(covered);
     if note.covered.len() > MAX_RUNS {
         note.covered.drain(..note.covered.len() - MAX_RUNS);
     }
-    let _ = write_note(key, &note);
+    let _ = write_note(key, &note); // best-effort evidence: a lost note reads as unknown, never as passed
 }
 
 /// The covered records on `key` (a tree), oldest first (f34).
-pub fn covered_on(key: &str) -> Vec<Covered> {
+pub(crate) fn covered_on(key: &str) -> Vec<Covered> {
     note_at(key).covered
 }
 
@@ -1040,6 +1029,29 @@ pub enum Completion {
     PassedUnderWarn,
 }
 
+impl Completion {
+    /// Every kind, for a reader that must recognise each one.
+    pub(crate) const ALL: [Completion; 5] = [
+        Completion::Warned,
+        Completion::FailedUnderWarn,
+        Completion::PassedUnderWarn,
+        Completion::Unavailable,
+        Completion::Deferred,
+    ];
+
+    /// The first word of this kind's record, before the token (and, for the
+    /// dated kinds, the epoch).
+    fn prefix(self) -> &'static str {
+        match self {
+            Completion::Warned => "warned:",
+            Completion::FailedUnderWarn => "failed-under-warn:",
+            Completion::PassedUnderWarn => "passed-under-warn:",
+            Completion::Unavailable => "unavailable:",
+            Completion::Deferred => "deferred:",
+        }
+    }
+}
+
 /// How long an `Unavailable`, `Deferred` or `PassedUnderWarn` completion
 /// answers for.
 const UNAVAILABLE_FOR_SECS: u64 = 60 * 60;
@@ -1049,12 +1061,12 @@ const CLOCK_SKEW_SECS: u64 = 60;
 
 /// The record word for `token` completed as `how`, at `now`.
 fn completion_word(how: Completion, token: &str, now: u64) -> String {
+    let prefix = how.prefix();
     match how {
-        Completion::Warned => format!("warned:{token}"),
-        Completion::FailedUnderWarn => format!("failed-under-warn:{token}"),
-        Completion::Unavailable => format!("unavailable:{now}:{token}"),
-        Completion::Deferred => format!("deferred:{now}:{token}"),
-        Completion::PassedUnderWarn => format!("passed-under-warn:{now}:{token}"),
+        Completion::Warned | Completion::FailedUnderWarn => format!("{prefix}{token}"),
+        Completion::Unavailable | Completion::Deferred | Completion::PassedUnderWarn => {
+            format!("{prefix}{now}:{token}")
+        }
     }
 }
 
@@ -1155,7 +1167,7 @@ pub fn done_on_every(commits: &[String], token: &str, severity: crate::check::Se
 /// What the done-notes say about `token` on a tree, read for a report only
 /// (f34): never consulted to skip a gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DoneAnswer {
+pub(crate) enum DoneAnswer {
     /// No record that still answers.
     None,
     /// Exactly one kind of record still answers.
@@ -1176,22 +1188,14 @@ fn completion_kind(
     if !completion_answers(word, token, severity, now) {
         return None;
     }
-    let kinds = [
-        ("warned:", Completion::Warned),
-        ("failed-under-warn:", Completion::FailedUnderWarn),
-        ("passed-under-warn:", Completion::PassedUnderWarn),
-        ("unavailable:", Completion::Unavailable),
-        ("deferred:", Completion::Deferred),
-    ];
-    kinds
-        .iter()
-        .find(|(prefix, _)| word.starts_with(prefix))
-        .map(|(_, kind)| *kind)
+    Completion::ALL
+        .into_iter()
+        .find(|kind| word.starts_with(kind.prefix()))
 }
 
 /// The done-note completions on `tree` that still answer for `token` under
 /// `severity`, folded into one [`DoneAnswer`].
-pub fn done_answer(tree: &str, token: &str, severity: crate::check::Severity) -> DoneAnswer {
+pub(crate) fn done_answer(tree: &str, token: &str, severity: crate::check::Severity) -> DoneAnswer {
     done_answer_in(
         &stamp_in(|s| s.done_ref, tree).tokens,
         token,
@@ -1222,7 +1226,7 @@ fn done_answer_in(
 
 /// The run records on `key` (a tree), oldest first: evidence, read for a
 /// report only (f34).
-pub fn runs_on(key: &str) -> Vec<Run> {
+pub(crate) fn runs_on(key: &str) -> Vec<Run> {
     note_at(key).runs
 }
 

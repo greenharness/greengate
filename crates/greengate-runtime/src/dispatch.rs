@@ -2289,14 +2289,6 @@ fn deferral_advice(
 /// The first tip's tree is that key, falling back to `HEAD` — and to nothing
 /// at all when git will not name either, which costs a row in a report and
 /// never a verdict.
-/// A [`crate::gate_stamp::Covered`] record for `name`, dated now.
-fn covered_now(name: &str) -> crate::gate_stamp::Covered {
-    crate::gate_stamp::Covered {
-        at: crate::gate_evidence::now(),
-        gate: name.to_string(),
-    }
-}
-
 fn record_evidence(
     tips: &[String],
     runs: &[crate::gate_stamp::Run],
@@ -2310,8 +2302,15 @@ fn record_evidence(
         .and_then(|tip| crate::git::stdout(&["rev-parse", &format!("{tip}^{{tree}}")]))
         .or_else(|| crate::git::stdout(&["rev-parse", "HEAD^{tree}"]));
     if let Some(tree) = tree {
-        crate::gate_stamp::record_runs(&tree, runs);
-        crate::gate_stamp::record_covered(&tree, covered);
+        crate::gate_stamp::record_evidence_note(&tree, runs, covered);
+    }
+}
+
+/// A [`crate::gate_stamp::Covered`] record for `name`, dated now.
+fn covered_now(name: &str) -> crate::gate_stamp::Covered {
+    crate::gate_stamp::Covered {
+        at: crate::gate_evidence::now(),
+        gate: name.to_string(),
     }
 }
 
@@ -2355,7 +2354,7 @@ pub fn scoped_push_gates(
 /// The effective severity of each selected pre-push gate, by name: the one
 /// `pre_push` applies (an override, or the declared one). For land's report
 /// of owed gates that did not pass (f34); never consulted to skip.
-pub fn push_gate_severities(
+pub(crate) fn push_gate_severities(
     settings: &crate::config::Settings,
     manifest: &crate::manifest::Manifest,
 ) -> std::collections::HashMap<String, Severity> {

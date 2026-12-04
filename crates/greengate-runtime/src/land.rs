@@ -146,11 +146,11 @@ pub struct Report {
     /// The owed gates that did not pass, and why, sorted by name (f34):
     /// read back from the records the pre-stage left. Empty when the
     /// pre-stage was refused, interrupted or asked back.
-    pub gates_unpassed: Vec<(String, crate::land_outcomes::UnpassedOutcome)>,
+    pub(crate) gates_unpassed: Vec<crate::land_outcomes::Unpassed>,
 }
 
 /// `"unpassed":[{"gate":…,"outcome":…}]`, always emitted.
-fn unpassed_field(unpassed: &[(String, crate::land_outcomes::UnpassedOutcome)]) -> String {
+fn unpassed_field(unpassed: &[crate::land_outcomes::Unpassed]) -> String {
     let items: Vec<String> = unpassed
         .iter()
         .map(|(gate, why)| {
@@ -579,11 +579,14 @@ pub(crate) fn finish(report: &Report, json_out: bool) -> i32 {
 const SUMMARY_NAMES: usize = 5;
 
 /// `name` with control characters escaped, so a gate name cannot move the
-/// cursor or forge a line of its own.
+/// cursor or forge a line of its own; bidirectional and zero-width format
+/// characters too, so it cannot reorder or hide part of the line.
 fn printable(name: &str) -> String {
     name.chars()
         .map(|c| {
-            if c.is_control() {
+            if c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+            {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -596,25 +599,23 @@ fn printable(name: &str) -> String {
 /// verdict. Plain text, no colour: `gate <name> did not pass (<outcome>)`.
 /// When every one is `unknown` and there are several, one summary line: the
 /// records could not be read, and a line per gate would say it N times.
-pub(crate) fn unpassed_lines(
-    unpassed: &[(String, crate::land_outcomes::UnpassedOutcome)],
-) -> Vec<String> {
+pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec<String> {
     use crate::land_outcomes::UnpassedOutcome;
     let all_unknown = unpassed
         .iter()
         .all(|(_, why)| *why == UnpassedOutcome::Unknown);
     if unpassed.len() > 1 && all_unknown {
-        let mut names: Vec<String> = unpassed
+        let names: Vec<String> = unpassed
             .iter()
             .take(SUMMARY_NAMES)
             .map(|(gate, _)| printable(gate))
             .collect();
-        let more = unpassed.len().saturating_sub(SUMMARY_NAMES);
-        if more > 0 {
-            names.push(format!("and {more} more"));
-        }
+        let more = match unpassed.len().saturating_sub(SUMMARY_NAMES) {
+            0 => String::new(),
+            n => format!(" (+{n} more)"),
+        };
         return vec![format!(
-            "gates {} did not pass (unknown: no record)",
+            "gates {}{more} did not pass (unknown)",
             names.join(", ")
         )];
     }
@@ -1000,7 +1001,7 @@ struct Staged {
     owed: Vec<String>,
     state: PrestageState,
     end: Prestage,
-    unpassed: Vec<(String, crate::land_outcomes::UnpassedOutcome)>,
+    unpassed: Vec<crate::land_outcomes::Unpassed>,
 }
 
 impl Staged {
@@ -1013,10 +1014,7 @@ impl Staged {
         }
     }
 
-    fn with_unpassed(
-        mut self,
-        unpassed: Vec<(String, crate::land_outcomes::UnpassedOutcome)>,
-    ) -> Staged {
+    fn with_unpassed(mut self, unpassed: Vec<crate::land_outcomes::Unpassed>) -> Staged {
         self.unpassed = unpassed;
         self
     }
@@ -1195,7 +1193,10 @@ fn prestage(
     let before = last_rehearsal();
     // The records this pre-stage's gates leave are dated at or after this
     // second; a rehearsal already running, which it follows, started
-    // earlier, and its records count too (f34).
+    // earlier, and its records count too (f34). The window is a wall-clock
+    // second: another run of the same tree ending in this second counts as
+    // this one, and a clock stepped back hides a record, which reads as
+    // `unknown`, never as passed.
     let since = match before {
         Some((_, started, true)) => started.min(crate::gate_evidence::now()),
         _ => crate::gate_evidence::now(),
@@ -1948,11 +1949,19 @@ mod tests {
             .collect();
         assert_eq!(
             unpassed_lines(&many),
-            vec!["gates a, b, c, d, e, and 2 more did not pass (unknown: no record)".to_string()]
+            vec!["gates a, b, c, d, e (+2 more) did not pass (unknown)".to_string()]
+        );
+        assert_eq!(
+            unpassed_lines(&many[..2]),
+            vec!["gates a, b did not pass (unknown)".to_string()]
         );
         // A control character in a name cannot start a line of its own.
         let line = &unpassed_lines(&[("x\ny".into(), Failed)])[0];
         assert!(!line.contains('\n'), "{line}");
         assert!(line.contains("x\\ny"), "{line}");
+        // Nor can a bidi override reorder what the line shows.
+        let line = &unpassed_lines(&[("x\u{202E}y".into(), Failed)])[0];
+        assert!(!line.contains('\u{202E}'), "{line}");
+        assert!(line.contains("x\\u{202e}y"), "{line}");
     }
 }
