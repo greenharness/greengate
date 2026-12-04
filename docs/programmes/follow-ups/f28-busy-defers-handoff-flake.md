@@ -23,6 +23,11 @@ timeouts?
 ## Evidence
 
 - Inbox line, 2026-11-29, commit `50c61cdc`.
+- 2026-12-04: a second test in the same file,
+  `busy_defers::a_commit_never_defers_behind_its_own_checks`, failed once on
+  the ubuntu `hooks` job of greengate#622 (a land outcome-type tidy that does
+  not touch it) and passed on rerun. Look at both tests' timing: the same fix
+  likely covers them.
 - f08 and f09 are the same class of flake (load-dependent waits in the
   host-slot tests).
 
