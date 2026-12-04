@@ -250,15 +250,23 @@ apart on a mismatch.
 | 2 | `usage` | wrong invocation (also printed as a status under `--json`) |
 | 3 | `unreachable`, `unverified` | the remote could not be read, or the push was accepted and could not be read back |
 | 4 | `not-observed` | accepted, but the expected tip was not observed; `remote_after` holds what was |
+| 5 | `answer-needed` | a blocking `test-selected` asked which tests cover the change; nothing was pushed |
 | 128+n | `interrupted` | killed by signal n; no retry |
 
 `4` does not say an update was lost: another writer may have advanced or
 replaced the ref after your push. Look at `remote_after` before pushing again,
 and think twice before `--force`.
 
-The last line on stderr is always a plain-text verdict, at most 80 columns
-wide whatever the branch is called; any commands worth running next are
-printed in full on the lines before it. `--json` prints
+The last line on stderr is a plain-text verdict, at most 80 columns wide
+whatever the branch is called; any commands worth running next are printed
+in full on the lines before it. One status adds a line after it: on
+`answer-needed` the last line is
+`answer in .greengate/test-selection.md, then run: greengate land` (the same
+land, `--tag` included), never wrapped, so `tail -n1` reads it whole, even
+past 80 columns for a long tag; `land --wait <receipt>` ends the same way.
+Both paths are relative to the repository root. The request to answer is
+`.greengate/test-selection-request.md`; land without an answer exits 5
+again, and with one runs the selected tests. `--json` prints
 `{branch, remote, push_url, pushed, remote_before, remote_after, retried,
 status}` on stdout and nothing else.
 

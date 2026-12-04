@@ -24,6 +24,8 @@
 //! | 3    | `unreachable`  | the remote could not be reached, or the push was    |
 //! |      | / `unverified` | accepted but could not be checked                    |
 //! | 4    | `not-observed` | accepted, but the expected tip was not observed      |
+//! | 5    | `answer-needed`| a push gate asks which tests cover the change        |
+//! |      |                | (`test-selected`); nothing was pushed                |
 //! | 128+n| `interrupted`  | killed by signal n                                   |
 //! | 0    | `detached`     | `--detach`: a worker was started; the receipt says  |
 //! |      |                | how it ended (`--wait` reads it)                     |
@@ -87,6 +89,9 @@ pub enum Status {
     Unreachable,
     Unverified,
     NotObserved,
+    /// The pre-stage's `test-selected` asked back: the push owes an answer
+    /// in [`crate::test_select::ANSWER`], and nothing was pushed.
+    AnswerNeeded,
     /// Killed by this signal number.
     Interrupted(i32),
 }
@@ -99,6 +104,7 @@ impl Status {
             Status::Usage => 2,
             Status::Unreachable | Status::Unverified => 3,
             Status::NotObserved => 4,
+            Status::AnswerNeeded => 5,
             Status::Interrupted(sig) => 128 + sig,
         }
     }
@@ -111,6 +117,7 @@ impl Status {
             Status::Unreachable => "unreachable",
             Status::Unverified => "unverified",
             Status::NotObserved => "not-observed",
+            Status::AnswerNeeded => "answer-needed",
             Status::Interrupted(_) => "interrupted",
         }
     }
@@ -495,6 +502,24 @@ fn wait_on(_receipt: &str) -> i32 {
     finish(&Report::new(Status::Usage), false)
 }
 
+/// `word` single-quoted, so it pastes into any shell.
+pub(crate) fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// `word` as one shell word, single-quoted when it needs it.
+pub(crate) fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:".contains(c));
+    if plain {
+        word.to_string()
+    } else {
+        quoted(word)
+    }
+}
+
 /// The JSON document a usage error prints under `--json`, so a script that
 /// parses stdout never has to special-case exit 2.
 pub fn usage_json() -> String {
@@ -514,10 +539,35 @@ pub(crate) fn finish(report: &Report, json_out: bool) -> i32 {
             shown_ref(report)
         )
     );
+    // The one line after the verdict (docs/configuration.md): an ask-back
+    // ends on what to do, built from the same command as `next`, never
+    // wrapped, so `tail -n1` reads it whole.
+    if report.status == Status::AnswerNeeded {
+        let again = report.next.first().map_or(BIN, String::as_str);
+        eprintln!("{}", answer_line(again));
+    }
     if json_out {
         println!("{}", report.json());
     }
     report.status.code()
+}
+
+/// The land to run again for a push to `dst`: the tag's own land for
+/// `refs/tags/<t>`, the branch's otherwise. The tag is one shell word, so
+/// the line that names it pastes whole (a tag may hold `;` or `$`).
+pub(crate) fn again_for(dst: &str) -> String {
+    match dst.strip_prefix("refs/tags/") {
+        Some(tag) => format!("{BIN} land --tag {}", shell_word(tag)),
+        None => format!("{BIN} land"),
+    }
+}
+
+/// The last line of an ask-back: where to answer, and what to run then.
+pub(crate) fn answer_line(again: &str) -> String {
+    format!(
+        "answer in {}, then run: {again}",
+        crate::test_select::ANSWER
+    )
 }
 
 /// What the verdict line names: the branch, or for a tag land (which has none)
@@ -865,6 +915,9 @@ enum Prestage {
     Ready,
     /// Do not push; why, for the person, and what to run next.
     Refused(String, Vec<String>),
+    /// `test-selected` asked back: the push owes an answer; the command to
+    /// run once it is written.
+    AnswerNeeded(String),
     /// The pre-stage was stopped by this signal; nothing was pushed.
     Interrupted(i32),
 }
@@ -897,6 +950,16 @@ impl Staged {
                 eprintln!("{BIN}: land: {why}");
                 report.status = Status::Refused;
                 report.next = next;
+                ControlFlow::Break(Box::new(report))
+            }
+            Prestage::AnswerNeeded(again) => {
+                eprintln!("{BIN}: land: nothing was pushed; test-selected needs an answer");
+                eprintln!(
+                    "{BIN}: land: the request is in {}",
+                    crate::test_select::REQUEST
+                );
+                report.status = Status::AnswerNeeded;
+                report.next = vec![again];
                 ControlFlow::Break(Box::new(report))
             }
             Prestage::Interrupted(sig) => {
@@ -940,10 +1003,7 @@ fn prestage(
     (remote, url): (&str, &str),
 ) -> Staged {
     // What to run again after a refusal: the same land.
-    let again = match dst.strip_prefix("refs/tags/") {
-        Some(tag) => format!("{BIN} land --tag {tag}"),
-        None => format!("{BIN} land"),
-    };
+    let again = again_for(dst);
     let root = match crate::hooks::common::repo_root_checked() {
         Ok(root) => root,
         Err(e) => return Staged::refused(Vec::new(), PrestageState::Refused, e),
@@ -1041,6 +1101,10 @@ fn prestage(
     for wrapped in crate::dispatch::wrap_names(&names) {
         eprintln!("{wrapped}");
     }
+    // Read before the rehearsal is probed or started: a request the
+    // pre-stage writes is a new file (`test_select::request_identity`).
+    let request_path = std::path::Path::new(&root).join(crate::test_select::REQUEST);
+    let request_before = crate::test_select::request_identity(&request_path);
     let before = last_rehearsal();
     let status = Command::new(exe)
         .args(["rehearse", "--wait"])
@@ -1067,6 +1131,11 @@ fn prestage(
     if let Some(sig) = signal_of(&status) {
         return Staged::ended(owed, PrestageState::Interrupted, Prestage::Interrupted(sig));
     }
+    // An exit 1 is an ask-back when a blocking selector wrote a request for
+    // this tree during the pre-stage; any other exit keeps its meaning.
+    let asked = status.code() == Some(1)
+        && selector_blocks(&settings, &owed)
+        && crate::test_select::asked_back(&request_path, request_before, tree_of(sha).as_deref());
     match status.code() {
         Some(0) => {
             // `ran` when gates ran meanwhile: a rehearsal this pre-stage
@@ -1081,6 +1150,9 @@ fn prestage(
                 PrestageState::Stamped
             };
             Staged::ended(owed, state, Prestage::Ready)
+        }
+        Some(1) if asked => {
+            Staged::ended(owed, PrestageState::Failed, Prestage::AnswerNeeded(again))
         }
         Some(1) => Staged::ended(
             owed,
@@ -1109,6 +1181,31 @@ fn prestage(
 
 fn has_commit(oid: &str) -> bool {
     git::succeeds(&["cat-file", "-e", &format!("{oid}^{{commit}}")])
+}
+
+/// Whether the push owes a `test-selected` gate that blocks: only then does
+/// its request make an answer the thing the push waits on. A `warn`
+/// selector's request is advice, and another gate's failure stays a
+/// refusal.
+fn selector_blocks(settings: &crate::config::Settings, owed: &[String]) -> bool {
+    let id = format!("pre-push-{}", crate::policy::SELECTOR);
+    if !owed.contains(&id) {
+        return false;
+    }
+    let declared = settings
+        .policy()
+        .selections
+        .iter()
+        .any(|s| s.id == id && s.blocks);
+    match crate::registry::Overrides::read(settings).applied_to(&id) {
+        Some((_, severity)) => severity == crate::check::Severity::Block,
+        None => declared,
+    }
+}
+
+/// The tree `oid` (a commit or a tag) points at, which a request binds.
+fn tree_of(oid: &str) -> Option<String> {
+    git::stdout(&["rev-parse", "--verify", "-q", &format!("{oid}^{{tree}}")])
 }
 
 /// `amont land --tag <name>` (ADR-0018): pre-stage the push of one existing
@@ -1562,6 +1659,29 @@ fn push(url: &str, src: &str, dst: &str, lease: Option<&str>, land_env: &str) ->
 
 #[cfg(test)]
 mod tests {
+
+    /// An ask-back ends on where to answer and the same land to run again,
+    /// whole: `tail -n1` reads the command, a tag included.
+    #[test]
+    fn the_answer_line_names_the_file_and_the_same_land() {
+        let line = super::answer_line("greengate land");
+        assert_eq!(
+            line,
+            "answer in .greengate/test-selection.md, then run: greengate land"
+        );
+        assert!(line.chars().count() <= 80, "{line}");
+        let tag = format!("greengate land --tag v{}", "9".repeat(90));
+        let line = super::answer_line(&tag);
+        assert!(line.ends_with(&tag), "never cut: {line}");
+        assert!(!line.contains('\n'), "never wrapped: {line}");
+        assert_eq!(super::again_for("refs/heads/feat/x"), "greengate land");
+        assert_eq!(
+            super::again_for("refs/tags/v1;false"),
+            "greengate land --tag 'v1;false'"
+        );
+        assert_eq!(super::Status::AnswerNeeded.code(), 5);
+        assert_eq!(super::Status::AnswerNeeded.as_str(), "answer-needed");
+    }
 
     /// A credential in the push URL never reaches `land --json`.
     #[test]

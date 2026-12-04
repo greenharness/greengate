@@ -283,9 +283,10 @@ fn diff_tree_stdin(commits: &str) -> Vec<String> {
     // to resolve a conflict (never touched by either parent individually) is
     // invisible to a scope-gated check. `-m` diffs a merge against EACH
     // parent and unions the results, which is exactly "did this commit,
-    // merge or not, touch this path" — the caller already de-duplicates the
-    // combined list, so the extra per-parent repeats cost nothing.
-    crate::git::stdout_piped_raw(
+    // merge or not, touch this path". A path that several commits (or
+    // parents) touch is listed once each, so keep its first: a caller such
+    // as a pre-push gate hands this list on as is (`GREENGATE_FILES`).
+    let paths = crate::git::stdout_piped_raw(
         &[
             "diff-tree",
             "--no-commit-id",
@@ -298,12 +299,32 @@ fn diff_tree_stdin(commits: &str) -> Vec<String> {
         &format!("{}\n", commits.trim_end()),
     )
     .map(|raw| crate::git::split_nul_paths(&raw))
-    .unwrap_or_default()
+    .unwrap_or_default();
+    first_of_each(paths)
+}
+
+/// `paths` with every repeat dropped, in first-seen order.
+fn first_of_each(paths: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|p| seen.insert(p.clone()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_several_commits_touch_is_listed_once_in_first_order() {
+        let got = first_of_each(
+            ["b.rs", "a.rs", "b.rs", "c.rs", "a.rs"]
+                .map(String::from)
+                .to_vec(),
+        );
+        assert_eq!(got, ["b.rs", "a.rs", "c.rs"]);
+    }
 
     #[test]
     fn parses_the_four_fields() {

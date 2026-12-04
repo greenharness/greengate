@@ -74,11 +74,12 @@ fn repo_with(head: &str, class: &str) -> (Repo, PathBuf) {
              'metadata '*) sed \"s|@ROOT@|$(pwd -P)|g\" {meta} ;;\n\
              'nextest --version') echo 'cargo-nextest 0.9.0' ;;\n\
              'nextest list') printf 'a::it t::t1\\na x::tests::u\\nsolo y::tests::v\\n' ;;\n\
-             'nextest run') echo \"run $*\" >> \"$log\" ;;\n\
+             'nextest run') echo \"run $*\" >> \"$log\"; if [ -e {fail} ]; then exit 1; fi ;;\n\
              *) echo \"unexpected cargo $*\" >&2; exit 9 ;;\n\
              esac\n",
             log = r.path("calls.log").display(),
             meta = r.path("meta.json").display(),
+            fail = r.path(".git/fail-run").display(),
         ),
     );
     (r, bin)
@@ -500,10 +501,23 @@ fn on_host(cmd: &mut std::process::Command, slots: &Path) {
 /// `greengate land` in `r`, with the fake `cargo` first on `PATH`, on a host
 /// of one slot in `slots` when given.
 fn land(r: &Repo, bin: &Path, slots: Option<&Path>, env: &[(&str, &str)]) -> (i32, String) {
+    let out = land_output(r, bin, slots, env, &[]);
+    (out.status.code().unwrap_or(-1), combined(&out))
+}
+
+/// `greengate land <extra>` as [`land`] runs it, its streams kept apart.
+fn land_output(
+    repo: &Repo,
+    bin: &Path,
+    slots: Option<&Path>,
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> std::process::Output {
     let mut cmd = common::amont_cmd();
     cmd.env_remove("GREENGATE_SELECTION");
     cmd.arg("land")
-        .current_dir(&r.dir)
+        .args(extra)
+        .current_dir(&repo.dir)
         .env("PATH", path_with(bin))
         .stdin(Stdio::null());
     if let Some(slots) = slots {
@@ -512,9 +526,20 @@ fn land(r: &Repo, bin: &Path, slots: Option<&Path>, env: &[(&str, &str)]) -> (i3
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = cmd.output().expect("land");
-    (out.status.code().unwrap_or(-1), combined(&out))
+    cmd.output().expect("land")
 }
+
+/// The last line `out` printed on stderr.
+fn last_stderr_line(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .last()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// What an ask-back at land ends on (t22).
+const ANSWER_LINE: &str = "answer in .greengate/test-selection.md, then run: greengate land";
 
 /// A child's stdout then stderr, as one text.
 fn combined(out: &std::process::Output) -> String {
@@ -632,7 +657,8 @@ fn a_deferred_commit_asks_back_at_land_and_lands_on_the_answer() {
     let releaser = release_after(holder, slots, 1);
     let (code, out) = land(&repo, &bin, Some(slots), &[]);
     releaser.join().expect("releaser");
-    assert_eq!(code, 1, "the unmapped push is refused: {out}");
+    assert_eq!(code, 5, "the unmapped push asks for an answer: {out}");
+    assert_eq!(out.lines().last(), Some(ANSWER_LINE), "{out}");
     assert!(
         !out.contains("deferring it here too"),
         "never deferred: {out}"
@@ -651,7 +677,7 @@ fn a_deferred_commit_asks_back_at_land_and_lands_on_the_answer() {
     let stale = "f".repeat(tree.len());
     answer(&repo, &stale, &["a::it"]);
     let (code, out) = land(&repo, &bin, Some(slots), &[]);
-    assert_eq!(code, 1, "a stale answer is refused: {out}");
+    assert_eq!(code, 5, "a stale answer asks again: {out}");
     assert!(out.contains("is for tree"), "{out}");
     assert!(out.contains(&stale), "{out}");
     assert_eq!(remote_tip(&bare), None, "nothing was pushed: {out}");
@@ -667,5 +693,198 @@ fn a_deferred_commit_asks_back_at_land_and_lands_on_the_answer() {
     assert!(!log.contains("full"), "{log}");
     let stamps = tree_stamps(&repo, &tree);
     assert!(stamps.contains("pre-push-test-selected"), "{stamps}\n{out}");
+    assert!(!stamps.contains("cargo-test"), "{stamps}");
+}
+
+// ---- t22: what land says on an ask-back ----
+
+/// t22: an unstamped tip that asks back exits 5 with `answer-needed`. stderr
+/// ends on where to answer and the same land; with `--json` stdout is one
+/// document. With the answer written, tests that fail are a refusal (1),
+/// though the request for that tree is still on disk; then they pass and it
+/// lands.
+#[test]
+fn an_ask_back_at_land_exits_5_and_ends_on_the_answer_file() {
+    let (repo, bin) = repo();
+    let bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 22; }\n");
+    repo.commit("feat: unstamped");
+    let tip = rev(&repo, "HEAD");
+    let tree = rev(&repo, "HEAD^{tree}");
+
+    let out = land_output(&repo, &bin, None, &[], &["--json"]);
+    let said = combined(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert_eq!(last_stderr_line(&out), ANSWER_LINE, "{said}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("the request is in .greengate/test-selection-request.md"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "one JSON document: {stdout}");
+    assert!(stdout.contains("\"status\":\"answer-needed\""), "{stdout}");
+    assert!(
+        !stdout.contains("answer in"),
+        "the line is stderr's: {stdout}"
+    );
+    assert_eq!(remote_tip(&bare), None, "nothing was pushed: {said}");
+
+    // Asked again with no answer: the same identical request is a new file.
+    let (code, out) = land(&repo, &bin, None, &[]);
+    assert_eq!(code, 5, "{out}");
+
+    answer(&repo, &tree, &["a::it"]);
+    std::fs::write(repo.path(".git/fail-run"), "").expect("fail mark");
+    let out = land_output(&repo, &bin, None, &[], &[]);
+    let said = combined(&out);
+    assert_eq!(out.status.code(), Some(1), "failing tests refuse: {said}");
+    assert!(last_stderr_line(&out).starts_with("refused "), "{said}");
+    assert!(!said.contains(ANSWER_LINE), "{said}");
+    assert!(repo.path(".greengate/test-selection-request.md").is_file());
+
+    std::fs::remove_file(repo.path(".git/fail-run")).expect("unfail");
+    let (code, out) = land(&repo, &bin, None, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(remote_tip(&bare), Some(tip), "{out}");
+}
+
+/// t22: a detached land that asks back records `answer-needed` in its
+/// receipt, and `land --wait` exits 5 and ends on the answer line.
+#[test]
+fn a_detached_ask_back_waits_to_exit_5_and_says_what_to_answer() {
+    let (repo, bin) = repo();
+    let bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 28; }\n");
+    repo.commit("feat: unstamped");
+    let launched = land_output(&repo, &bin, None, &[], &["--detach", "--json"]);
+    let said = combined(&launched);
+    assert_eq!(launched.status.code(), Some(0), "{said}");
+    let stdout = String::from_utf8_lossy(&launched.stdout);
+    let receipt = stdout
+        .split("\"receipt\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a receipt path")
+        .to_string();
+    let mut cmd = common::amont_cmd();
+    cmd.args(["land", "--wait", &receipt])
+        .current_dir(&repo.dir)
+        .env("PATH", path_with(&bin))
+        .stdin(Stdio::null());
+    let waited = cmd.output().expect("wait");
+    let said = combined(&waited);
+    assert_eq!(waited.status.code(), Some(5), "{said}");
+    assert_eq!(last_stderr_line(&waited), ANSWER_LINE, "{said}");
+    let stdout = String::from_utf8_lossy(&waited.stdout);
+    assert!(
+        !stdout.contains("answer in"),
+        "the line is stderr's: {stdout}"
+    );
+    let body = std::fs::read_to_string(&receipt).expect("receipt");
+    assert!(body.contains("\"status\":\"answer-needed\""), "{body}");
+    assert_eq!(remote_tip(&bare), None, "nothing was pushed: {said}");
+}
+
+/// t22: an answer naming a test id nextest does not list asks back again,
+/// and the request file itself names the id to fix.
+#[test]
+fn an_unknown_answered_id_rewrites_the_request_with_it() {
+    let (repo, bin) = repo();
+    let _bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 23; }\n");
+    repo.commit("feat: unstamped");
+    let tree = rev(&repo, "HEAD^{tree}");
+    answer(&repo, &tree, &["a::nope"]);
+    let (code, out) = land(&repo, &bin, None, &[]);
+    assert_eq!(code, 5, "{out}");
+    assert_eq!(out.lines().last(), Some(ANSWER_LINE), "{out}");
+    let request = std::fs::read_to_string(repo.path(".greengate/test-selection-request.md"))
+        .expect("request");
+    assert!(
+        request.contains("1 answered id in .greengate/test-selection.md match no test: a::nope."),
+        "{request}"
+    );
+    assert!(request.contains(&format!("tree {tree}")), "{request}");
+}
+
+/// t22: a new branch whose two commits both touch `x.rs` lists it once in
+/// the request.
+#[test]
+fn a_file_two_pushed_commits_touch_is_listed_once() {
+    let (repo, bin) = repo();
+    let _bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 24; }\n");
+    repo.commit("feat: one");
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 25; }\n");
+    repo.commit("feat: two");
+    let (code, out) = land(&repo, &bin, None, &[]);
+    assert_eq!(code, 5, "{out}");
+    let request = std::fs::read_to_string(repo.path(".greengate/test-selection-request.md"))
+        .expect("request");
+    assert!(request.contains("## Changed (1 files)"), "{request}");
+    assert_eq!(
+        request.matches("crates/a/src/x.rs").count(),
+        2,
+        "listed, then unmapped: {request}"
+    );
+}
+
+/// t22: a `warn` selector's request is advice. When it asks back and a
+/// blocking gate after it fails, land refuses (1), never `answer-needed`.
+#[test]
+fn a_warn_selector_asking_back_leaves_another_failure_a_refusal() {
+    let (repo, bin) = repo_with("severity pre-push-test-selected warn\n", "");
+    // A blocking gate declared after the selector, so it runs second.
+    let conf = std::fs::read_to_string(repo.path("greengate.conf")).expect("conf");
+    repo.stage(
+        "greengate.conf",
+        &format!("{conf}pre-push    zz-red  *.rs  block  false\n"),
+    );
+    repo.commit("chore: a red gate after the selector");
+    let out = common::amont_cmd()
+        .arg("trust")
+        .current_dir(&repo.dir)
+        .output()
+        .expect("trust");
+    assert!(out.status.success(), "trust");
+    let _bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 26; }\n");
+    repo.commit("feat: unstamped");
+    let (code, out) = land(&repo, &bin, None, &[]);
+    assert!(
+        repo.path(".greengate/test-selection-request.md").is_file(),
+        "the selector asked: {out}"
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(!out.contains(ANSWER_LINE), "{out}");
+}
+
+/// t22: `GREENGATE_SELECTION=full greengate rehearse --wait` on a tip no hook
+/// saw runs the declared full suite once, writes no request, and stamps the
+/// pass under `test-selected`. A guard: it already worked.
+#[test]
+fn the_full_escape_rehearses_and_stamps_test_selected() {
+    let (repo, bin) = repo();
+    let _bare = with_origin(&repo);
+    repo.stage("crates/a/src/x.rs", "pub fn f() { let _ = 27; }\n");
+    repo.commit("feat: unstamped");
+    let tree = rev(&repo, "HEAD^{tree}");
+    let mut cmd = common::amont_cmd();
+    cmd.args(["rehearse", "--wait"])
+        .current_dir(&repo.dir)
+        .env("PATH", path_with(&bin))
+        .env("GREENGATE_SELECTION", "full")
+        .stdin(Stdio::null());
+    let out = cmd.output().expect("rehearse");
+    let said = combined(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert_eq!(calls(&repo), "full\n", "the full suite, once: {said}");
+    assert!(!repo.path(".greengate/test-selection-request.md").exists());
+    let stamps = tree_stamps(&repo, &tree);
+    assert!(
+        stamps.contains("pre-push-test-selected"),
+        "{stamps}\n{said}"
+    );
     assert!(!stamps.contains("cargo-test"), "{stamps}");
 }
