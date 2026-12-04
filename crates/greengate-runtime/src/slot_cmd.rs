@@ -867,8 +867,9 @@ fn run_capped(program: &str, args: &[String], budget: Duration) -> Result<RunOut
             Ok(None) => {
                 let _ = child.kill(); // best-effort: it may have just exited
                 let _ = child.wait(); // reap it
-                                      // The reader is not joined: a grandchild holding the pipe
-                                      // would keep it past the budget. It ends with the pipe.
+
+                // The reader is not joined: a grandchild holding the pipe
+                // would keep it past the budget. It ends with the pipe.
                 drop(reader);
                 return Err(RunFail::Timeout);
             }
@@ -971,16 +972,16 @@ fn lsof_files(out: &[u8]) -> Vec<(u32, String, String)> {
         let field = field.trim_start_matches('\n');
         let mut chars = field.chars();
         let Some(tag) = chars.next() else { continue };
-        let value = chars.as_str();
+        let field_text = chars.as_str();
         match tag {
             'p' => {
-                pid = value.parse::<u32>().ok();
+                pid = field_text.parse::<u32>().ok();
                 command.clear();
             }
-            'c' => command = value.chars().filter(|c| !c.is_control()).collect(),
+            'c' => command = field_text.chars().filter(|c| !c.is_control()).collect(),
             'n' => {
                 if let Some(pid) = pid {
-                    files.push((pid, command.clone(), value.to_string()));
+                    files.push((pid, command.clone(), field_text.to_string()));
                 }
             }
             _ => {}
