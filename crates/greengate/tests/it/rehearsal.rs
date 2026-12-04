@@ -540,8 +540,33 @@ fn stop_cancels_the_worker_and_removes_its_snapshot() {
     if missing("node") {
         return;
     }
-    let (r, _base) =
-        gated_repo("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);");
+    // The gate waits on a release file, not a fixed time: under load a fixed
+    // wait can pass between `phase=running` and `--stop`, so the worker has
+    // already finished. The 120 s cap only bounds a leaked process.
+    let release =
+        std::env::temp_dir().join(format!("greengate-stop-release-{}", std::process::id()));
+    let _ = std::fs::remove_file(&release); // a missing stale file is the normal case
+                                            // Releases the gate and removes the file when the test ends, panic
+                                            // included, so a failed assertion leaks no waiting process.
+    struct Release(PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            // Already released on the pass path: nothing to wait for.
+            if !self.0.exists() {
+                let _ = std::fs::write(&self.0, "go"); // the gate's 120 s cap bounds it if this fails
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let _ = std::fs::remove_file(&self.0); // a leftover temp file is harmless: the next run removes it first
+        }
+    }
+    let _guard = Release(release.clone());
+    let hold = format!(
+        "const release={:?};\nconst until=Date.now()+120000;\n\
+         while(!fs.existsSync(release)&&Date.now()<until)\
+         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);",
+        release.display().to_string()
+    );
+    let (r, _base) = gated_repo(&hold);
     let (code, out) = rehearse(&r, &[]);
     assert_eq!(code, 0, "{out}");
     wait_state(&r, "the worker to start", |s| s.contains("phase=running"));
@@ -551,9 +576,10 @@ fn stop_cancels_the_worker_and_removes_its_snapshot() {
     assert_eq!(worktrees(&r), 1, "the snapshot went with the worker");
     let (_, status) = rehearse(&r, &["--status"]);
     assert!(status.contains("no rehearsal recorded"), "{status}");
-    // Past the gate's own 2 s: a suite that survived the stop would have
-    // logged by now.
-    std::thread::sleep(Duration::from_millis(2500));
+    // Release the gate: a suite that survived the stop sees the file within
+    // its 50 ms poll and logs; give it well past that.
+    std::fs::write(&release, "go").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(runs(&r), 0, "the killed suite never reached its log line");
 }
 
