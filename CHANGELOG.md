@@ -8,6 +8,8 @@ missing here.
 
 ## Unreleased
 
+## v6.12.0
+
 - **The queued heartbeat names each check's own wait bound (f20).** An
   `onBusy defer` check now reads `defers to CI in at most 40s
   (greengate.slotWait)`, a bounded `warn` check of land's pre-stage
@@ -15,6 +17,14 @@ missing here.
   every row counted down from `greengate.timeout`, so a 60 s wait said "at most
   59m00s". A deferring check that then waits on a sibling of its own run to the
   ceiling moves its row's end to `greengate.timeout`.
+
+- **`greenharness-slots` lets a caller wait in line on its own clock (f11).**
+  `wait_in_line_clocked` is `wait_in_line_paced` with the time read from a
+  `LineClock` the caller passes. A `LineClock` has two methods, `monotonic`
+  and `wall_ms`. The crate still reads the `admitted-at` stamp itself and
+  applies the same stall rule. relais uses this to test a stalled line on a
+  hand-moved clock instead of real time. Nothing else changes:
+  `wait_in_line_paced` keeps its signature and its real clocks.
 
 ## v6.11.0
 
