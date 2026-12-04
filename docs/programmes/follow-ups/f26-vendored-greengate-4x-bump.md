@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 due = "2026-12-03"
 blocked_by = []
 repos = ["duro-app", "duro-design-system", "greenrack"]
@@ -31,3 +31,11 @@ the plan's Verification answers a 4.x writer.
   with the lockfile resolving 6.2.x and the hooks reinstalled.
 - `waits.jsonl` shows no `marker_refused` row with reason `bare` from a
   commit in those repositories after the bump.
+
+## Resolution
+
+gist: duro-app and greenrack now pin `@greenharness/greengate` `^6.11.0` (lockfiles 6.11.0, hooks re-baked, AGENTS.md regenerated); duro-design-system is a symlink to the greenrack checkout, so it is the same repository and needed no PR of its own.
+
+- greenrack: https://github.com/greenharness/greenrack/pull/263 (merged)
+- duro-app: https://github.com/fredericrous/duro-app/pull/208 (merged)
+- Not checked at close: `waits.jsonl` shows no `marker_refused` row with reason `bare` from these repositories after the bump; it needs a window of commits, so read it with the next count (f35).
