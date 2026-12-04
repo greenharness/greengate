@@ -1497,7 +1497,28 @@ fn requirements_answer(
         return held_back("out of time");
     }
     let path = dir.join("requirements.txt");
-    let text = std::fs::read_to_string(&path).ok();
+    // A FIFO, a device or a directory under the tracked name is never
+    // opened: a FIFO would block the push waiting for a writer, and so
+    // would pip-audit's own `-r` (f30). `metadata` follows a symlink; when
+    // it fails (absent, a dangling link, an unreadable parent) the run goes
+    // on as before f30, and the read below or pip-audit says why.
+    if let Some(kind) = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| not_regular_kind(&meta))
+    {
+        let shown = requirements_path(rel);
+        // Not `say`: its prefix would name the path a second time.
+        common::warn(&format!(
+            "audit-python: {shown} is {kind}, not a regular file — the audit did NOT run\n  \
+             Next: remove it, then `git checkout -- {}`",
+            crate::land::shell_word(&shown)
+        ));
+        return held_back("not a regular file");
+    }
+    // `read_include` checks the type again, so a path swapped to a FIFO
+    // since the check above is not opened here either. One swapped after
+    // this read still blocks pip-audit's own open: that window is accepted.
+    let text = read_include(&path);
     let mut sources = match text.as_deref() {
         Some(text) => file_sources(text, "requirements.txt", dir, &read_include),
         // There but unreadable here (not UTF-8, say): pip may still read
@@ -2570,9 +2591,35 @@ fn host_of(url: &str) -> String {
 /// How deep `-r`/`-c` includes are followed; a deeper one is unproven.
 const INCLUDE_DEPTH: usize = 8;
 
-/// An include's text, or None when it is not a regular file that could be
-/// read: a FIFO or a device (`/dev/stdin`) is never opened, so the hook
-/// cannot block on it.
+/// What `meta` is, said for a person, when it is not a regular file; None
+/// for a regular file. The words are display-only: nothing branches on them.
+fn not_regular_kind(meta: &std::fs::Metadata) -> Option<&'static str> {
+    let kind = meta.file_type();
+    if kind.is_file() {
+        return None;
+    }
+    if kind.is_dir() {
+        return Some("a directory");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if kind.is_fifo() {
+            return Some("a FIFO (named pipe)");
+        }
+        if kind.is_block_device() || kind.is_char_device() {
+            return Some("a device");
+        }
+        if kind.is_socket() {
+            return Some("a socket");
+        }
+    }
+    Some("an unusual file type")
+}
+
+/// A requirements file's or an include's text, or None when it is not a
+/// regular file that could be read: a FIFO or a device (`/dev/stdin`) is
+/// never opened, so the hook cannot block on it.
 fn read_include(path: &std::path::Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
