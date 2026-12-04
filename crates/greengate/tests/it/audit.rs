@@ -2047,3 +2047,91 @@ fn a_direct_reference_is_held_and_the_rest_is_audited() {
         );
     }
 }
+
+/// A fake pip-audit that records its argv and answers clean, without ever
+/// opening its `-r` input: a FIFO there must not block the test a second
+/// time (f30).
+fn argv_only_pip_audit(r: &Repo) {
+    let record = r.path(".git/recorded");
+    let _ = std::fs::remove_file(&record); // best effort: no record yet is the usual case
+    shim(
+        r,
+        "pip-audit",
+        &format!(
+            "echo \"ARGV $*\" >> {record}\necho 'No known vulnerabilities found'\nexit 0",
+            record = record.display()
+        ),
+    );
+}
+
+/// How long the FIFO test waits for the check. A failure detector only:
+/// the passing run returns at once, a regression blocks forever.
+const FIFO_CHECK_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A FIFO under the tracked name `requirements.txt` is never opened: the
+/// check returns, says why the audit did NOT run, and never starts
+/// pip-audit (f30). Before f30 the read blocked the push hook.
+#[test]
+fn a_fifo_named_requirements_txt_never_blocks_the_push() {
+    let r = repo();
+    let fifo = r.path("requirements.txt");
+    std::fs::remove_file(&fifo).expect("rm");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(made, "mkfifo failed: the FIFO case would go unchecked");
+    argv_only_pip_audit(&r);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (code, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+        let _ = tx.send((code, out, recorded(&r))); // the test may have stopped waiting
+    });
+    let Ok((code, out, sent)) = rx.recv_timeout(FIFO_CHECK_BOUND) else {
+        // Release the blocked reader so the child can end, then fail.
+        std::thread::spawn(move || {
+            let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        });
+        panic!("pre-push-audit-python blocked on a FIFO named requirements.txt");
+    };
+    assert_eq!(code, 0, "a gap never blocks a branch push: {out}");
+    assert!(sent.is_empty(), "pip-audit ran: {sent}");
+    assert!(
+        out.contains(
+            "audit-python: requirements.txt is a FIFO, not a regular file — the audit did NOT run"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("Next: remove it, then `git checkout -- requirements.txt`"),
+        "{out}"
+    );
+    assert!(!out.contains("unread include"), "{out}");
+}
+
+/// A directory in a nested project's `requirements.txt` place is named by
+/// its repository-relative path, once, and the Next line targets that
+/// path, quoted for a shell (f30).
+#[test]
+fn a_directory_named_requirements_txt_is_named_by_its_path() {
+    let r = repo();
+    r.stage("my svc/requirements.txt", "six==1.16.0\n");
+    r.commit("chore: a nested project");
+    std::fs::remove_file(r.path("requirements.txt")).expect("rm");
+    std::fs::remove_file(r.path("my svc/requirements.txt")).expect("rm");
+    std::fs::create_dir(r.path("my svc/requirements.txt")).expect("mkdir");
+    argv_only_pip_audit(&r);
+    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/heads/feat/x");
+    assert_eq!(code, 0, "a gap never blocks a branch push: {out}");
+    assert!(
+        out.contains(
+            "audit-python: my svc/requirements.txt is a directory, not a regular file — the audit did NOT run"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("Next: remove it, then `git checkout -- 'my svc/requirements.txt'`"),
+        "{out}"
+    );
+    assert!(!out.contains("requirements.txt: requirements.txt"), "{out}");
+}
