@@ -144,9 +144,15 @@ pub fn highlight(text: &str) -> String {
 ///     tab would break the layout it is trying to preserve.
 ///   * DEL and C1 (`0x80..=0x9f`) — a terminal in 8-bit mode takes `0x9b` as
 ///     CSI directly, with no ESC in sight.
-///   * The bidi overrides (`U+202A..=202E`, `U+2066..=2069`) and the
-///     directional marks — "Trojan Source": they reorder what is displayed
-///     without changing a byte of what is parsed.
+///   * The invisible format characters of the shared table
+///     ([`greenharness_slots::is_invisible_format`]): the bidi overrides and
+///     directional marks ("Trojan Source": they reorder what is displayed
+///     without changing a byte of what is parsed), the zero-width characters,
+///     the line and paragraph separators, the soft hyphen, the invisible
+///     operators, the BOM and the tag block. Each prints as `\u{xxxx}`.
+///     ZWJ and ZWNJ are escaped too, so a joined emoji or a Persian word
+///     shows `\u{200d}` or `\u{200c}`: in a trust prompt a zero-width joiner
+///     would make two different names look the same (f41).
 ///
 /// Everything else passes through untouched, including all other UTF-8 and
 /// emoji: this is a display guard, not a charset policy.
@@ -161,7 +167,7 @@ pub fn sanitize(text: &str) -> String {
             c if ('\u{80}'..='\u{9f}').contains(&c) => {
                 out.push_str(&format!("\\x{:02x}", c as u32));
             }
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            c if greenharness_slots::is_invisible_format(c) => {
                 out.push_str(&format!("\\u{{{:04x}}}", c as u32));
             }
             c => out.push(c),
@@ -177,31 +183,13 @@ pub fn sanitize(text: &str) -> String {
 pub(crate) fn printable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() || is_invisible_format(c) {
+        if c.is_control() || greenharness_slots::is_invisible_format(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
         }
     }
     out
-}
-
-/// A character that shows nothing itself but can reorder or hide text: the
-/// zero-width and bidirectional marks, line and paragraph separators, the
-/// Arabic letter mark, the soft hyphen, the invisible operators and the
-/// deprecated format characters, the BOM and the tag block.
-fn is_invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
 }
 
 /// The same, for a path that came off a walk of somebody's disk.
@@ -272,6 +260,57 @@ mod tests {
         assert_eq!(sanitize("iso\u{2066}"), "iso\\u{2066}");
         // A tab keeps its width without keeping its behaviour.
         assert_eq!(sanitize("a\tb"), "a b");
+    }
+
+    /// f41: every range `printable` escapes, `sanitize` escapes too, in its
+    /// own `\u{xxxx}` form.
+    #[test]
+    fn sanitize_escapes_every_invisible_range() {
+        for (c, shown) in [
+            ('\u{2028}', "\\u{2028}"),
+            ('\u{202E}', "\\u{202e}"),
+            ('\u{FEFF}', "\\u{feff}"),
+            ('\u{00AD}', "\\u{00ad}"),
+            ('\u{2060}', "\\u{2060}"),
+            ('\u{206F}', "\\u{206f}"),
+            ('\u{E0041}', "\\u{e0041}"),
+        ] {
+            assert_eq!(sanitize(&format!("a{c}b")), format!("a{shown}b"));
+        }
+    }
+
+    /// The joiners are escaped too (f41, Decision log): a joined emoji or a
+    /// Persian word reads `\u{200d}` / `\u{200c}` rather than hide a joiner.
+    #[test]
+    fn sanitize_shows_the_joiners() {
+        assert_eq!(sanitize("👨\u{200D}👩"), "👨\\u{200d}👩");
+        assert_eq!(sanitize("می\u{200C}خواهم"), "می\\u{200c}خواهم");
+    }
+
+    /// `sanitize` and `printable` escape the same set: for every character of
+    /// the shared table neither leaves it raw, and both name the same code
+    /// point (`sanitize` pads to four digits, `printable` does not).
+    #[test]
+    fn sanitize_and_printable_escape_the_same_set() {
+        let code_point = |shown: &str| {
+            let hex = shown
+                .strip_prefix("\\u{")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .unwrap_or_else(|| panic!("not a \\u{{..}} escape: {shown}"));
+            u32::from_str_radix(hex, 16).unwrap()
+        };
+        let mut seen = 0;
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            if c.is_control() || !greenharness_slots::is_invisible_format(c) {
+                continue;
+            }
+            seen += 1;
+            let (a, b) = (sanitize(&c.to_string()), printable(&c.to_string()));
+            assert!(!a.contains(c) && !b.contains(c), "{c:?}: {a} {b}");
+            assert_eq!(code_point(&a), c as u32, "{a}");
+            assert_eq!(code_point(&b), c as u32, "{b}");
+        }
+        assert!(seen > 150, "the table went missing: {seen}");
     }
 
     /// It is a display guard, not a charset policy.

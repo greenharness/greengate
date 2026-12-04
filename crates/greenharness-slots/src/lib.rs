@@ -31,9 +31,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod display;
 pub mod host;
 mod marker;
 mod reorder;
+
+pub use display::is_invisible_format;
 
 pub use marker::{
     held_marker, held_marker_in, held_value, refused_line, refused_line_with, Marker, MarkerLog,
