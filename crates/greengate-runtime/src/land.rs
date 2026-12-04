@@ -578,30 +578,6 @@ pub(crate) fn finish(report: &Report, json_out: bool) -> i32 {
 /// How many gate names one summary line names before `and N more`.
 const SUMMARY_NAMES: usize = 5;
 
-/// `name` with control characters escaped, so a gate name cannot move the
-/// cursor or forge a line of its own; bidirectional and zero-width format
-/// characters too, so it cannot reorder or hide part of the line.
-fn printable(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_control() || is_format_control(c) {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
-/// A bidirectional or zero-width format character: invisible itself, it can
-/// reorder or hide the text around it.
-fn is_format_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
-    )
-}
-
 /// The lines naming owed gates that did not pass (f34), printed before the
 /// verdict. Plain text, no colour: `gate <name> did not pass (<outcome>)`.
 /// When every one is `unknown` and there are several, one summary line: the
@@ -615,7 +591,7 @@ pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec
         let names: Vec<String> = unpassed
             .iter()
             .take(SUMMARY_NAMES)
-            .map(|(gate, _)| printable(gate))
+            .map(|(gate, _)| crate::ui::printable(gate))
             .collect();
         let more = match unpassed.len().saturating_sub(SUMMARY_NAMES) {
             0 => String::new(),
@@ -628,7 +604,13 @@ pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec
     }
     unpassed
         .iter()
-        .map(|(gate, why)| format!("gate {} did not pass ({})", printable(gate), why.as_str()))
+        .map(|(gate, why)| {
+            format!(
+                "gate {} did not pass ({})",
+                crate::ui::printable(gate),
+                why.as_str()
+            )
+        })
         .collect()
 }
 
@@ -1970,5 +1952,11 @@ mod tests {
         let line = &unpassed_lines(&[("x\u{202E}y".into(), Failed)])[0];
         assert!(!line.contains('\u{202E}'), "{line}");
         assert!(line.contains("x\\u{202e}y"), "{line}");
+        // And the line and paragraph separators and the tag block.
+        let line = &unpassed_lines(&[("x\u{2028}y\u{E0041}".into(), Failed)])[0];
+        assert!(
+            !line.contains('\u{2028}') && !line.contains('\u{E0041}'),
+            "{line}"
+        );
     }
 }

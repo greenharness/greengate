@@ -170,6 +170,40 @@ pub fn sanitize(text: &str) -> String {
     out
 }
 
+/// `text` with control characters and invisible format characters escaped
+/// (`\n`, `\u{202e}`), so a name or a path read from a file cannot forge an
+/// output line, drive the terminal, or reorder or hide the text around it.
+/// One function for every caller that prints such a name (f38).
+pub(crate) fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || is_invisible_format(c) {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// A character that shows nothing itself but can reorder or hide text: the
+/// zero-width and bidirectional marks, line and paragraph separators, the
+/// Arabic letter mark, the soft hyphen, the invisible operators and the
+/// deprecated format characters, the BOM and the tag block.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// The same, for a path that came off a walk of somebody's disk.
 ///
 /// `Path::display()` does not escape control bytes, and the fleet prints paths
@@ -180,7 +214,7 @@ pub fn sanitize_path(p: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{forces, wants_colour, ColourEnv};
+    use super::{forces, printable, wants_colour, ColourEnv};
 
     fn env(no_color: bool, dumb: bool, force: bool, terminal: bool) -> ColourEnv {
         ColourEnv {
@@ -387,5 +421,35 @@ mod tests {
             "an EMPTY value does NOT disable — no-color.org is explicit"
         );
         assert!(!decide(None, "dumb"), "a dumb terminal cannot render SGR");
+    }
+
+    /// f38: each invisible range is escaped, a visible name is left alone.
+    #[test]
+    fn printable_escapes_every_invisible_range() {
+        for c in [
+            '\u{2028}',
+            '\u{2029}',
+            '\u{061C}',
+            '\u{00AD}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{206A}',
+            '\u{206F}',
+            '\u{E0000}',
+            '\u{E0041}',
+            '\u{E007F}',
+            '\u{200B}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{FEFF}',
+            '\n',
+            '\u{9b}',
+        ] {
+            let shown = printable(&format!("a{c}b"));
+            assert!(!shown.contains(c), "{c:?} survived: {shown}");
+            assert!(shown.starts_with('a') && shown.ends_with('b'), "{shown}");
+            assert!(shown.contains('\\'), "{c:?} not escaped: {shown}");
+        }
+        assert_eq!(printable("pre-push-lint é ✓"), "pre-push-lint é ✓");
     }
 }
