@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f29-audit-python-directory-pins
 repos: [greengate]
 adrs: []
@@ -165,7 +165,7 @@ Observed before the push (input → expected → actual):
 - backend (sonnet): approve-with-changes, 33k, 30 s. Fixed: the tag test names the finding, a clean tag, exact kept input, references beside only private pins. deliberate: no PrivateDir-failure test (shared helper, tested).
 - lang:rust (sonnet): approve-with-changes, 28k, 22 s. Fixed: `say_nothing_public` shared, over-refusal comment. deliberate: `lines_phrase` names `requirements.txt` as every source label does; the prefix names the directory.
 - tui (sonnet): approve-with-changes, 27k, 13 s. Fixed: the line split in two, its/their, the Next line kept on the split path. deliberate: no Next on the held line; no action removes the gap but dropping the reference.
-- Delta: implementation-review approve-with-changes (32k, 106 s), the fixture `r` renamed `checkout` in the new test; backend, lang:rust, tui approve (18k each, 7–9 s); `say_nothing_public` takes the Next line, not a flag (candidate).
+- Delta: implementation-review approve-with-changes (32k, 106 s), the fixture `r` renamed `checkout` in the new test, then approve on its tree (45k, 15 s); backend, lang:rust, tui approve (18k each, 7–9 s); `say_nothing_public` takes the Next line, not a flag (candidate).
 - unix (sonnet): approve, 47k, 18 s; nothing to fix (Ctrl-C leaves the PrivateDir as the hashed route already does).
 
 ## Decision log
