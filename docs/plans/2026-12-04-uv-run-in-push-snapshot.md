@@ -33,3 +33,9 @@ pytest_gate` passes.
 
 Single-file runtime change, test-backed; the ticket's answer shape named the
 design. No panel round beyond the implementation review.
+
+Observed: without the change the shim printed `UVENV=` (empty) and the test
+failed; with it the shim names the source `.venv` and the test passes. An
+already-set `UV_PROJECT_ENVIRONMENT` is left alone, and a snapshot with no
+qualifying venv warns. The rehearsal probe-root change has no test of its own
+(a rehearsal needs a live worker); it is covered only by reading.

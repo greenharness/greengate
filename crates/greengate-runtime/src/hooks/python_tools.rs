@@ -445,9 +445,15 @@ pub fn pytest(
             // `pyproject.toml` and make an empty `.venv` there, then run
             // whatever `pytest` is first on `PATH`. Point it at the venv the
             // probe found instead.
-            if argv.get(1).map(String::as_str) == Some("run") {
+            if argv.get(1).map(String::as_str) == Some("run")
+                && std::env::var_os("UV_PROJECT_ENVIRONMENT").is_none()
+            {
                 if let Some(venv) = uv_environment(&where_, &probe_root, "pytest") {
                     cmd.env("UV_PROJECT_ENVIRONMENT", venv);
+                } else {
+                    super::common::warn(
+                        "pytest: no virtualenv holding pytest outside the snapshot — uv run may use an empty one",
+                    );
                 }
             }
         }

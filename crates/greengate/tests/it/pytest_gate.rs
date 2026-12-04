@@ -44,6 +44,8 @@ fn push(r: &Repo, from: &str) -> (i32, String) {
         .arg("pre-push-pytest")
         .current_dir(&r.dir)
         .env("PATH", path)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("UV_PROJECT_ENVIRONMENT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
