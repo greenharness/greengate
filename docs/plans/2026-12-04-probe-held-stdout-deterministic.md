@@ -50,6 +50,8 @@ Both tests take `crate::TEST_CWD`. The root cause is read from CI log `git.rs:69
 
 ## Implementation review
 - implementation-review (opus): round 1 approve-with-changes (plan ticks, comments); delta approve-with-changes, one low gist wording fixed, plan ticks done here; candidates fine.
+- code-review lang:rust (sonnet): approve, two low notes, none kept as changes.
+- code-review backend (sonnet): approve-with-changes; finding 1 (land.rs and cluster/detached.rs callers) `deliberate: the CI failure names a probe test; land and cluster paths are driven by integration tests in their own processes, and the unchecked claim is stated in the ticket`; 2 (panic skips restore) and 3 (no regression test) `deliberate: named in the Resolution, out of the ticket's scope`.
 
 ## Decision log
 - 2026-12-04 — a longer `sleep` and dropping the clock bound were the first draft; the CI log showed the failure was git's exit 128, so the draft was discarded unbuilt. The `elapsed < 4 s` bound is left as is: it is not what failed.
