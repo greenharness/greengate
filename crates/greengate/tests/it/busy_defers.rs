@@ -528,6 +528,9 @@ fn a_forged_deferral_only_moves_the_gate_to_ci() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }
 
+/// The `slotWait` (seconds) the one-wait test writes into its `amont.conf`.
+const SLOT_WAIT_S: u64 = 3;
+
 /// Three Heavy push gates on a busy host: the first waits `slotWait`, the
 /// rest defer at once, so the push waits one `slotWait`, not three. A
 /// deferred check says nothing about its refused spawn.
@@ -536,13 +539,13 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
     let repo = Repo::new();
     // ADR-0018: this test covers the inline path, where the gate runs in the push.
     repo.git(&["config", "greengate.pushGates", "inline"]);
-    repo.stage(
-        "amont.conf",
-        "set onBusy defer\nset slotWait 3\n\
+    let conf = format!(
+        "set onBusy defer\nset slotWait {SLOT_WAIT_S}\n\
          pre-push  one    *.txt  block  heavy sh -c true\n\
          pre-push  two    *.txt  block  heavy sh -c true\n\
-         pre-push  three  *.txt  block  heavy sh -c true\n",
+         pre-push  three  *.txt  block  heavy sh -c true\n"
     );
+    repo.stage("amont.conf", &conf);
     repo.commit("chore: base");
     trust(&repo);
     let base = head(&repo);
@@ -570,7 +573,7 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
         .iter()
         .map(|row| row["waited_ms"].as_u64().expect("waited_ms is an integer"))
         .collect();
-    let slot_wait_ms = 3_000;
+    let slot_wait_ms = SLOT_WAIT_S * 1_000;
     let queued = waited.iter().filter(|ms| **ms >= slot_wait_ms).count();
     let journal_path = slots.join("waits.jsonl");
     assert_eq!(
