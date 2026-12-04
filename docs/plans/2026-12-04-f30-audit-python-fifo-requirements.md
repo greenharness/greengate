@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f30-audit-python-fifo-requirements
 repos: [greengate]
 adrs: []
@@ -30,7 +30,7 @@ When the read gives nothing and the path exists (today: a file that is not UTF-8
 
 ## Phases
 
-- [ ] Phase 1 — the guard, its test and the ticket: `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/`, `docs/programmes/follow-ups/f30-audit-python-fifo-requirements.md`
+- [x] Phase 1 — the guard, its test and the ticket: `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/`, `docs/programmes/follow-ups/f30-audit-python-fifo-requirements.md`
 
 The change, in order:
 
@@ -48,6 +48,16 @@ The change, in order:
 - The new test asserts the new line only, and runs again after a rebase onto whichever of f29 and f30 lands second.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check` are clean.
 
+## Verification record
+
+Input → expected → actual, all observed before the push.
+
+- Negative control (old read restored: `read_to_string`, no type check) → the FIFO test fails by its bound, nothing left running → failed at 60.3 s with "pre-push-audit-python blocked on a FIFO named requirements.txt"; `pgrep` found no `greengate`, `pip-audit` or `cat` afterwards.
+- The two new tests → pass → pass in 0.5 s. After the rebase onto f29 and f11: all 53 `audit::` integration tests pass.
+- `cargo test -p greengate-runtime audit` → pass → pass.
+- Pilot, scratch repository, tracked `requirements.txt` replaced by a FIFO, argv-only pip-audit shim → branch build returns at once, released blocks → 6.12.0 (this branch) exit 0 in 0 s with `audit-python: requirements.txt is a FIFO, not a regular file — the audit did NOT run` (before the "(named pipe)" review fix) and its Next line, no escape codes, pip-audit not run; released 6.10.0 still blocked when `timeout 15` killed it (exit 124). The same run on `refs/tags/v1.0.0` → exit 0, the directory named NOT checked.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` → clean → clean, before and after the rebase. Both commit gates (full `it` binary) passed.
+
 ## Non-goals
 
 - No change to how `requirements.txt` directories are found (`git ls-files`), nor to the other audits' lockfile reads.
@@ -59,6 +69,17 @@ The change, in order:
 
 ## Decision log
 
+- Shipped wording, from the carried round-2 and Codex findings: `audit-python: <requirements_path(rel)> is <kind>, not a regular file — the audit did NOT run`, kind one of "a FIFO (named pipe)", "a directory", "a device", "a socket", "an unusual file type"; `Next: remove it, then git checkout -- <path>` with the path `shell_word`-quoted; written with `common::warn`, not `say`, so the path is named once. The test asserts this line and the absence of "unread include". Steps 1–2 above keep their reviewed wording.
+- A release push is not blocked either (the directory is named NOT checked, as any directory the audit could not answer for); the fragment says so, and the directory test pins it on `refs/tags/v1.0.0`.
+
 - The ticket names `repos = ["amont"]`; the code lives in greengate (amont's successor), so the plan lands here.
 - Refuse, not skip: an unread `requirements.txt` stays a gap named in the output, as f142 does for an unread include, rather than a silent skip that would read as clean.
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes, blocking same-line reason on a `let _` fixed; delta approve-with-changes, plan record here; ticket's quoted sample lacks "(named pipe)", deliberate: the test pins the exact line. 45k+27k tokens, 49+43 s.
+- backend (sonnet): approve-with-changes → approve; release-ref assertion added, window and swallow comments. 33k+16k, 23+6 s.
+- lang:rust (sonnet): approve-with-changes → approve; enum kept as strings, deliberate: display-only, said in the doc comment. 39k+15k, 17+8 s.
+- tui (sonnet): approve-with-changes → approve; line over 80 columns, deliberate: every audit-python refusal keeps its cause and "did NOT run" on one line. 34k+16k, 13+6 s.
+- unix (sonnet): approve → approve. 37k+16k, 13+7 s.
+
 <!-- panel: repos=greengate reviewers=backend,language,tui,unix,codex body-sha=4f9b27150189 -->
