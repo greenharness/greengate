@@ -620,7 +620,10 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
 /// once under load at 1 s, and the likely cause (unconfirmed) is a first
 /// check not yet granted when the second's `slotWait` ran out, so nothing
 /// was held and the second deferred. 3 s widens that allowance; it is a
-/// mitigation, and the cause is a follow-up (f28).
+/// mitigation.
+/// holds-until: the first check is granted within 3 s of the hook's start
+/// under host load; ends when the 2026-12-04 inbox follow-up on this
+/// deferral explains it.
 #[test]
 fn a_commit_never_defers_behind_its_own_checks() {
     let repo = Repo::new();
