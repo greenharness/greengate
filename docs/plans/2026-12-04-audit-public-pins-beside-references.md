@@ -113,7 +113,7 @@ Exit codes do not change.
 
 ## Phases
 
-- [ ] Phase 1 — split and tests: `crates/greengate-runtime/src/hooks/audit.rs` (unit tests there), `crates/greengate/tests/it/audit.rs`, `changes/f29-audit-public-pins-beside-references.md`, `docs/programmes/follow-ups/f29-audit-python-directory-pins.md`
+- [x] Phase 1 — split and tests: `crates/greengate-runtime/src/hooks/audit.rs` (unit tests there), `crates/greengate/tests/it/audit.rs`, `changes/f29-audit-public-pins-beside-references.md`, `docs/programmes/follow-ups/f29-audit-python-directory-pins.md`
 
 ## Verification
 
@@ -133,6 +133,24 @@ Exit codes do not change.
 | annotation trap | unit: hashed pin, then `-e .`, then `# from https://other/simple` | the pin stays sent, not private |
 | suite | `cargo test -p greengate-runtime audit`, `cargo test -p greengate --test it audit` | green |
 
+## Verification record
+
+Observed before the push (input → expected → actual):
+
+- ticket's pin, hashed, ref + private pin, continuation, finding on a tag,
+  the four whole-hold cases (include, `--pre -e`, `${…}`, references only),
+  no temp path in the output → as the table → all asserted by
+  `a_direct_reference_is_held_and_the_rest_is_audited`: pass.
+- split, refusal, annotation trap, source kind → unit tests in `audit.rs`
+  → pass.
+- `cargo test -p greengate-runtime --lib hooks::audit` → green → 46 passed;
+  `cargo test -p greengate --test it audit::` → green → 51 passed.
+- Pilot, real pip-audit 2.x, a scratch repo with `-e .` and
+  `requests==2.0.0` → reference held, requests audited → branch push exit 0
+  with `1 direct reference not sent (requirements.txt line 1) — their own
+  dependencies NOT checked`, NOT fully checked, 12 findings named; `v1.0.0`
+  tag exit 1, refused on the same 12 (on main the file read "did NOT run").
+
 ## Decision log
 
 - 2026-12-04 — A held reference leaves a gap on both routes (Codex), because
@@ -141,5 +159,10 @@ Exit codes do not change.
   a private directory where a relative include would not resolve.
 - 2026-12-04 — The ticket's `repos = ["amont"]` predates the crate's move
   to greengate; the code is in this repository.
+
+- 2026-12-04 — Built inline, not through relais: the design lived in this
+  session. The hashed route filters the text (`split_references`, which
+  drops a held reference's `# from` lines) and reuses `hashed_pins_in`,
+  instead of a second parser variant: same behaviour, one parser.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix,codex body-sha=5de6330e9014 -->
