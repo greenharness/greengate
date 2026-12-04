@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 plan-id: p-01M8Z1F39LANDOUTCOMETIDY0001
 branch: prog/follow-ups/f39-land-outcome-types-tidy
 repos: [greengate]
@@ -33,3 +33,8 @@ Any change to the land JSON, the stderr lines or the exit codes.
 ## Review panel
 
 Mechanical, test-backed tidy; no panel beyond the implementation review.
+
+## Implementation review
+
+- implementation-review round 1: approve-with-changes; the three `let _ = write!` got same-line comments and Verification got its evidence (fixed).
+- implementation-review delta: approve; both findings resolved; the weak-name candidates ruled fine (closure and comparator scope).
