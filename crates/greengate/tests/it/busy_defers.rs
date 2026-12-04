@@ -1344,6 +1344,18 @@ fn a_prestage_warn_gate_stops_waiting_at_warn_slot_wait() {
         took < std::time::Duration::from_secs(20),
         "took {took:?}\n{out}"
     );
+    // f34: the deferral is on record for the pushed tree, where land reads
+    // it back to name the gate as `deferred`.
+    let tree = String::from_utf8_lossy(&repo.git(&["rev-parse", "HEAD^{tree}"]).stdout)
+        .trim()
+        .to_string();
+    let note = repo.git(&["notes", "--ref", "greengate-gate", "show", &tree]);
+    let body = String::from_utf8_lossy(&note.stdout).into_owned();
+    assert!(
+        body.lines()
+            .any(|l| l.starts_with("run ") && l.contains(" pre-push-probe deferred ")),
+        "{body}"
+    );
     holder.join().unwrap();
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }

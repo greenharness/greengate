@@ -90,4 +90,26 @@ Reuse: `check::Outcome` names; `gate_stamp::Completion` for the done-note cases;
 - Docs: `docs/configuration.md` gets the `unpassed` key and the outcome values, with `unknown` meaning "no report".
 - After release: count lands that print a `did not pass` line and the share of those that say `unknown`. Roll back if `unknown` exceeds 5% of lands that had owed gates; that points to a broken writer or reader, not to failed gates.
 
+## Decision log
+
+- 2026-12-04: the person chose the time-filter route over a dispatcher-to-waiter handoff (Codex finding 1). Run records are keyed by tree, so a record counts for this land only if its `at` is at or after the pre-stage's start second, or the start of a rehearsal it followed.
+- 2026-12-04: the person chose for land to read the gate records itself after the child exits, instead of a child writer. The rehearsal snapshot is a `git worktree` of the same repository (`rehearsal.rs:591-606`), so notes refs are shared. This drops the `GREENGATE_OUTCOMES` env var, the 0700 temp dir (and with it the `tempfile` versus `DirBuilder` question), the writer, and their four tests: missing file, write failure, `kill -9` leak, and env var absent from gates.
+- 2026-12-04: resolution per owed gate: this invocation's run records, then this invocation's covered record or a stamp or cluster proof (passed), then a done-note completion that still answers under the gate's effective severity, then `unknown`. Disagreeing records, or two completion kinds that both answer, give `unknown`.
+- 2026-12-04: dispatch writes a new `covered <epoch> <gate>` note line for the skips that count as passed (`Stamped`, `TwinOnCluster`, `GatedAtCommit`), decided where `decide` decides them, so land does not copy `decide`. It is a separate line kind, not a `RunOutcome`, because the fleet `gates` report counts `runs` and their median ms. Older binaries drop the line. It is trimmed to `MAX_RUNS`. `HandedToCluster` is not covered: its result is not known yet, and it reads as `unknown`.
+- 2026-12-04: `dispatch.rs` changes beyond the plan's "read only": the covered records, and `push_gate_severities`, so the done-note reader uses the same effective severity as the hook. Scope and enforcement are unchanged.
+- 2026-12-04: `AnswerNeeded` (t22) exits 1 with `PrestageState::Failed`. `unpassed` stays empty on that path, because the answer line is its remediation. A blocking `Some(1)` failure does read the records: the failed gate is named, and gates it stopped before they ran read `unknown`.
+- 2026-12-04: the summary line (the panel's open decision) applies when two or more gates are unpassed and all are `unknown`: `gates a, b, … and N more did not pass (unknown: no record)`, capped at five names. Otherwise there is one line per gate.
+- 2026-12-04: a detached land's background run goes through `prestage` too, so its receipt carries `gates.unpassed` and its lines go to the land log. The person's terminal shows nothing, which is what the plan meant by "prints no line".
+
+## Verification record (input → expected → actual)
+
+- `cargo test -p greengate-runtime` → all pass → 978 passed, 0 failed (includes `land_outcomes` 8 tests, `gate_stamp` covered round trip and `done_answer` kinds, land JSON, receipt and `unpassed_lines`).
+- warn gate fails in a fresh land (`push_gates::land_names_a_warn_gate_that_failed_in_the_pre_stage`) → exit 0, `landed`, `unpassed` `[{pre-push-suite, failed}]`, line second to last before the verdict → as expected.
+- warn gate answered from an earlier rehearsal's done-note (`…answered_from_an_earlier_rehearsal`) → not run again, named `failed` → as expected.
+- block gate passes in land (`land_runs_the_gate_before_the_push…`) → `"unpassed":[]`, no `did not pass` line → as expected.
+- block gate fails in the pre-stage (`a_failing_gate_in_the_pre_stage_pushes_nothing`) → exit 1, `prestage failed`, gate named `failed` → as expected.
+- busy-host deferral in the pre-stage (`busy_defers::a_prestage_warn_gate_stops_waiting_at_warn_slot_wait`) → a `run … pre-push-probe deferred …` record on the pushed tree, which land maps to `deferred` → as expected.
+- `cargo test -p greengate --test it -- push_gates:: land:: land_detach:: busy_defers::` → all pass → 96 passed, 0 failed; the key-order check in `land_detach.rs` is unchanged (`unpassed` sits inside `gates`).
+- `cargo clippy -p greengate-runtime -p greengate --all-targets -- -D warnings` → clean → clean.
+
 <!-- panel: repos=greengate adds= reviewers=architect,backend,lang:rust,po,tui,unix body-sha=72f17bdf9565 -->

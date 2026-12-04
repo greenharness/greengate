@@ -405,6 +405,11 @@ fn a_stamp_written_under_block_does_not_skip_a_gate_now_warn() {
 
 /// A land fixture: a branch whose push owes the `*.txt` gate, hooks installed.
 fn land_fixture(exit: i32) -> (crate::land::Fx, std::path::PathBuf) {
+    land_fixture_at("block", exit)
+}
+
+/// [`land_fixture`] with the gate at severity `sev`.
+fn land_fixture_at(sev: &str, exit: i32) -> (crate::land::Fx, std::path::PathBuf) {
     let fx = crate::land::fixture("feat/gated");
     let log = fx.r.path(".git/gate.log");
     fx.r.stage(
@@ -416,7 +421,7 @@ fn land_fixture(exit: i32) -> (crate::land::Fx, std::path::PathBuf) {
     );
     fx.r.stage(
         "greengate.conf",
-        "pre-push    suite  *.txt  block  node gate.js\n",
+        &format!("pre-push    suite  *.txt  {sev}  node gate.js\n"),
     );
     fx.r.commit("chore: the gate");
     crate::tree_gates::trust_and_install(&fx.r);
@@ -443,8 +448,85 @@ fn land_runs_the_gate_before_the_push_and_the_push_does_not_repeat_it() {
     let doc = ran.stdout.trim();
     assert!(doc.starts_with('{') && doc.ends_with('}'), "{doc}");
     assert!(
-        doc.contains("\"gates\":{\"owed\":[\"pre-push-suite\"],\"prestage\":\"ran\"}"),
+        doc.contains(
+            "\"gates\":{\"owed\":[\"pre-push-suite\"],\"prestage\":\"ran\",\"unpassed\":[]}"
+        ),
         "{doc}"
+    );
+    // f34: a gate that passed is not named as one that did not.
+    assert!(!ran.stderr.contains("did not pass"), "{}", ran.stderr);
+}
+
+/// f34: a `warn` gate that fails in the pre-stage does not stop the land,
+/// and the land says so: a line before the verdict, and `gates.unpassed`.
+#[test]
+fn land_names_a_warn_gate_that_failed_in_the_pre_stage() {
+    if missing("node") {
+        return;
+    }
+    let (fx, log) = land_fixture_at("warn", 1);
+    let ran = crate::land::land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(runs(&log), 1, "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("\"status\":\"landed\""),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stdout
+            .contains("\"unpassed\":[{\"gate\":\"pre-push-suite\",\"outcome\":\"failed\"}]"),
+        "{}",
+        ran.stdout
+    );
+    let line = "gate pre-push-suite did not pass (failed)";
+    let lines: Vec<&str> = ran.stderr.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == line)
+        .unwrap_or_else(|| panic!("no {line:?} in {}", ran.stderr));
+    assert_eq!(
+        at + 2,
+        lines.len(),
+        "right before the verdict: {}",
+        ran.stderr
+    );
+}
+
+/// f34: a `warn` gate answered from an earlier rehearsal's record is not
+/// run again, and still named as not passed (the done-note says why).
+#[test]
+fn land_names_a_warn_gate_answered_from_an_earlier_rehearsal() {
+    if missing("node") {
+        return;
+    }
+    let (fx, log) = land_fixture_at("warn", 1);
+    let out = common::amont_cmd()
+        .args(["rehearse", "--wait"])
+        .current_dir(&fx.r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("rehearse");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after_rehearsal = runs(&log);
+    let ran = crate::land::land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(runs(&log), after_rehearsal, "not run again: {}", ran.stderr);
+    assert!(
+        ran.stdout
+            .contains("\"unpassed\":[{\"gate\":\"pre-push-suite\",\"outcome\":\"failed\"}]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr
+            .contains("gate pre-push-suite did not pass (failed)"),
+        "{}",
+        ran.stderr
     );
 }
 
@@ -502,6 +584,20 @@ fn a_failing_gate_in_the_pre_stage_pushes_nothing() {
         ran.stdout.contains("\"prestage\":\"failed\""),
         "{}",
         ran.stdout
+    );
+    // f34: the failed gate is named, in the text before the verdict and in
+    // the JSON, without claiming the push went through.
+    assert!(
+        ran.stdout
+            .contains("\"unpassed\":[{\"gate\":\"pre-push-suite\",\"outcome\":\"failed\"}]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr
+            .contains("gate pre-push-suite did not pass (failed)"),
+        "{}",
+        ran.stderr
     );
 }
 

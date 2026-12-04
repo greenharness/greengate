@@ -11,9 +11,3 @@ See the plan at `docs/plans/2026-12-04-land-unpassed-owed-gates.md`.
 - **unix** (sonnet): round 1 approve-with-changes (temp file cleanup and atomic rename; exit code on write failure; read on exit 0 and 1; control characters; vocabulary); round 2 approve (SIGTERM check); final approve (low: `kill -9` of land leaves a 0700 directory, accepted).
 - **Codex** (gpt-6-astra, high): approve-with-changes. Two high findings, applied: the snapshot's outcomes live in `record_evidence` records, read after exit (verified at `rehearsal.rs:1140-1167` and `dispatch.rs:1831-1845`); cached completions use a typed reader with `unknown` on conflict. Third (medium) finding applied: remediation text removed from the line.
 
-
-## Decision log
-
-- 2026-12-04: outcomes come from the snapshot's `record_evidence` records, read by the waiter after the snapshot exits, filtered to records with `at` at or after the child spawn second. Records are keyed by tree, so this filter is the only way to tell this run's records from an earlier rehearsal of the same tree. Chosen over a dispatcher-to-waiter handoff (Codex finding 1) by the person. Gates on the early blocks (`dispatch.rs:1490`, `:1724`) have no record and read as `unknown`.
-- 2026-12-04: `AnswerNeeded` (t22) exits 1 with `PrestageState::Failed`; `unpassed` stays empty on that path, because the answer line is the remediation.
-- 2026-12-04: the temp directory uses `DirBuilder` mode 0700, not a `tempfile` dependency.
