@@ -291,8 +291,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # The two shared crates other tools link (greenlift links the slots one)
       # document clean: a public doc that links a private item fails here.
-      # greengate-runtime and greengate are not clean yet (a follow-up ticket);
-      # they join this list once they are.
+      # greengate-runtime, greengate and greengate-fleet are not clean yet (a
+      # follow-up); they join this list once they are.
       - name: rustdoc (shared crates)
         env:
           RUSTDOCFLAGS: -D warnings

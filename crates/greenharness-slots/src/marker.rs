@@ -72,7 +72,7 @@ impl Marker {
 #[non_exhaustive]
 pub enum Refusal {
     /// The bare `held` a holder exports from before greengate 6.0 or relais
-    /// 0.96.0, the first releases whose holders name their lease.
+    /// 0.96, the first releases whose holders name their lease.
     Bare,
     /// Neither `held` nor `held:<pid>-<seq>`: `1`, a path, any other text.
     Malformed,
