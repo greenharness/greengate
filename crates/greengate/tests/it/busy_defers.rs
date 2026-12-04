@@ -907,7 +907,8 @@ fn a_warn_gate_waits_behind_a_queued_waiter_in_a_rehearsal() {
 
 /// A `block` push gate behind a held slot, `onBusy wait`, nothing else on
 /// the host: it queues until the holder lets go, then touches `marker`.
-/// `timeout 120` bounds the wait should the slot never free.
+/// `timeout 120` (not 600) bounds the whole run should the slot never free,
+/// so a regression fails the test within two minutes instead of ten.
 fn queued_gate_repo(marker: &Path) -> (Repo, String) {
     let repo = Repo::new();
     repo.git(&["config", "greengate.pushGates", "inline"]);
@@ -929,12 +930,43 @@ fn queued_gate_repo(marker: &Path) -> (Repo, String) {
     (repo, line)
 }
 
-/// Run the pre-push of [`queued_gate_repo`] behind a held slot and return
-/// its exit, its stderr and whether the gate ran. The slot is let go once
-/// the heartbeat has said the gate is queued (its line read off the hook's
-/// own stderr), or at a deadline of a scaled 90 s; the first beat comes at a
-/// scaled minute. The hook then has a scaled 120 s to finish, or is killed.
-fn queued_heartbeat(tag: &str, env: &[(&str, &str)]) -> (i32, String, bool) {
+/// What a queued pre-push left: its exit, its stderr, whether its gate ran.
+struct Queued {
+    code: i32,
+    err: String,
+    ran: bool,
+}
+
+impl Queued {
+    /// The queued heartbeat line, after asserting the run passed, ran its
+    /// gate once the slot freed and did not defer.
+    fn beat(&self) -> &str {
+        let err = &self.err;
+        assert_eq!(self.code, 0, "stderr was:\n{err}");
+        assert!(
+            self.ran,
+            "the gate did not run once the slot freed; stderr was:\n{err}"
+        );
+        assert!(!err.contains("deferred to CI"), "stderr was:\n{err}");
+        let beat = err
+            .lines()
+            .find(|line| line.contains("still running:") && line.contains("for a host slot"))
+            .unwrap_or_else(|| panic!("no queued heartbeat; stderr was:\n{err}"));
+        assert!(
+            beat.contains("for a host slot (greengate.hostSlots 1), defers to CI in at most "),
+            "stderr was:\n{err}"
+        );
+        beat
+    }
+}
+
+/// Run the pre-push of [`queued_gate_repo`] behind a held slot. The slot is
+/// let go once the heartbeat has said the gate is queued (its line read off
+/// the hook's own stderr), or at a deadline of a scaled 160 s: the first beat
+/// comes at a scaled minute, and without the scaled cadence at a real one,
+/// past the deadline. The hook then has a scaled 120 s to finish, or is
+/// killed; its stderr a scaled 30 s more to close.
+fn queued_heartbeat(tag: &str, env: &[(&str, &str)]) -> Queued {
     use std::sync::mpsc;
     let first_beat = common::scaled(std::time::Duration::from_secs(60));
     assert!(
@@ -954,9 +986,11 @@ fn queued_heartbeat(tag: &str, env: &[(&str, &str)]) -> (i32, String, bool) {
     drop(stdin);
     let stderr = child.stderr.take().unwrap();
     let (beat_tx, beat_rx) = mpsc::channel();
+    let (all_tx, all_rx) = mpsc::channel();
     // Reads to EOF, whatever it sees, so the hook never blocks on a full
-    // pipe; says once when the queued beat has gone by.
-    let reader = std::thread::spawn(move || {
+    // pipe; says once when the queued beat has gone by, and hands over the
+    // whole text at EOF (over a channel, so the wait for it is bounded).
+    std::thread::spawn(move || {
         let mut all = String::new();
         for line in std::io::BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
@@ -966,9 +1000,11 @@ fn queued_heartbeat(tag: &str, env: &[(&str, &str)]) -> (i32, String, bool) {
             all.push_str(&line);
             all.push('\n');
         }
-        all
+        let _ = all_tx.send(all); // the test may have given up waiting
     });
-    let _ = beat_rx.recv_timeout(common::scaled(std::time::Duration::from_secs(90)));
+    // A timeout, or a reader gone: either way the slot is freed now, and a
+    // missing beat fails below with the whole stderr.
+    let _ = beat_rx.recv_timeout(common::scaled(std::time::Duration::from_secs(160)));
     drop(holder);
     let finish_by = std::time::Instant::now() + common::scaled(std::time::Duration::from_secs(120));
     let status = loop {
@@ -982,44 +1018,31 @@ fn queued_heartbeat(tag: &str, env: &[(&str, &str)]) -> (i32, String, bool) {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    let err = reader.join().expect("the stderr reader");
+    let err = all_rx
+        .recv_timeout(common::scaled(std::time::Duration::from_secs(30)))
+        .unwrap_or_else(|_| "(stderr still open: a child of the hook holds it)".into());
     let ran = marker.exists();
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
     let Some(status) = status else {
         panic!("the hook did not finish once the slot freed; stderr was:\n{err}")
     };
-    (status.code().unwrap_or(-1), err, ran)
-}
-
-/// The queued heartbeat line in `err`, after asserting the run that wrote
-/// it passed, ran its gate once the slot freed and did not defer.
-fn queued_beat(code: i32, err: &str, ran: bool) -> &str {
-    assert_eq!(code, 0, "stderr was:\n{err}");
-    assert!(
+    Queued {
+        code: status.code().unwrap_or(-1),
+        err,
         ran,
-        "the gate did not run once the slot freed; stderr was:\n{err}"
-    );
-    assert!(!err.contains("deferred to CI"), "stderr was:\n{err}");
-    let beat = err
-        .lines()
-        .find(|l| l.contains("still running:") && l.contains("for a host slot"))
-        .unwrap_or_else(|| panic!("no queued heartbeat; stderr was:\n{err}"));
-    assert!(
-        beat.contains("for a host slot (greengate.hostSlots 1), defers to CI in at most "),
-        "stderr was:\n{err}"
-    );
-    beat
+    }
 }
 
 /// The queued heartbeat of a hook run outside a rehearsal names the slots,
 /// where the wait ends, and the way out last (t20).
 #[test]
 fn a_queued_hook_check_beats_with_the_way_out() {
-    let (code, err, ran) = queued_heartbeat("beat-offered", &[]);
-    let beat = queued_beat(code, &err, ran);
+    let run = queued_heartbeat("beat-offered", &[]);
     assert!(
-        beat.ends_with("; skip the queue: rerun with GREENGATE_ON_BUSY=now"),
-        "stderr was:\n{err}"
+        run.beat()
+            .ends_with("; skip the queue: rerun with GREENGATE_ON_BUSY=now"),
+        "stderr was:\n{}",
+        run.err
     );
 }
 
@@ -1027,9 +1050,13 @@ fn a_queued_hook_check_beats_with_the_way_out() {
 /// so its queued heartbeat names the wait's end but no way out (t20).
 #[test]
 fn a_queued_rehearsal_check_beats_without_the_way_out() {
-    let (code, err, ran) = queued_heartbeat("beat-withheld", &REHEARSAL);
-    queued_beat(code, &err, ran);
-    assert!(!err.contains("skip the queue"), "stderr was:\n{err}");
+    let run = queued_heartbeat("beat-withheld", &REHEARSAL);
+    run.beat();
+    assert!(
+        !run.err.contains("skip the queue"),
+        "stderr was:\n{}",
+        run.err
+    );
 }
 
 /// The `wait for a slot` command printed for a deferred `warn` gate waits for the

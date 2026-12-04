@@ -137,7 +137,7 @@ No release is part of this plan: a message change only, shipped with the next gr
 Shipped on this branch (not yet released): the queued heartbeat names its
 ceiling and the way out, and the roll-up label carries the resolved length.
 Not done: each check's own bound in the live row (11 of 35 hook waits were
-60 s ones), and a live pilot. Surprises: the first beat appends a kill rule
+60 s ones). Surprises: the first beat appends a kill rule
 that would have followed the way out, so the clause moves to the line's end;
 `on_push` cannot name the command run, so the clause names the variable only;
 a land rehearsal forces `onBusy wait`, so there the clause is left out.

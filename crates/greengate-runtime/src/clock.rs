@@ -1,10 +1,11 @@
 //! The one test-only knob on amont's own waits.
 //!
 //! Some behaviour exists only after a wait: a quiet run names its log once a
-//! check has run for five seconds, the heartbeat beats once a minute, `amont
-//! land` re-reads the remote after a pause, a tree gate gets `greengate.treeLintSlack` after the commit's checks.
-//! A test of that behaviour has to outlast the wait, and at full length those
-//! tests were most of the integration suite's time.
+//! check has run for five seconds, the heartbeat beats once a minute,
+//! `amont land` re-reads the remote after a pause, a tree gate gets
+//! `greengate.treeLintSlack` after the commit's checks. A test of that
+//! behaviour has to outlast the wait, and at full length those tests were
+//! most of the integration suite's time.
 //!
 //! In a `test-hooks` build (every `cargo test` build of the binary, and no
 //! `cargo build`) `GREENGATE_TEST_CLOCK_SCALE`, a factor in (0, 1], shortens
