@@ -3294,11 +3294,11 @@ mod tests {
     /// stamped at `admitted_ms`, and a waiter behind it: the holder is
     /// returned so the slot stays held.
     fn a_full_line(tag: &str, admitted_ms: u128) -> (Lease, Waiter) {
-        let d = scratch(tag);
-        let mut holder = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "h")).unwrap();
+        let dir = scratch(tag);
+        let mut holder = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "h")).unwrap();
         let held = granted(holder.poll_with(idle(WALL0)).unwrap());
-        fs::write(d.join("admitted-at"), admitted_ms.to_string()).unwrap();
-        let waiter = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "w")).unwrap();
+        fs::write(dir.join("admitted-at"), admitted_ms.to_string()).unwrap();
+        let waiter = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "w")).unwrap();
         (held, waiter)
     }
 
