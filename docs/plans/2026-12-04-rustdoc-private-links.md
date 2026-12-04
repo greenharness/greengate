@@ -77,6 +77,17 @@ Close the ticket in `docs/programmes/follow-ups/f24-rustdoc-private-links.md`: R
 | regression shows | a bracketed private link put back in `marker.rs` temporarily, the same command with `2>/dev/null` | exit non-zero, empty stdout; on stderr `links to private item` naming `marker.rs:<line>`; then reverted; command, exit and error line recorded in the PR body |
 | CI | the PR's `rust` job | the job ran (not skipped by `rust_covered`) and `rustdoc (shared crates)` is green |
 
+## Verification record (2026-12-04, before the push)
+
+| Check | Input | Expected | Actual |
+|---|---|---|---|
+| slots clean | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p greenharness-slots -p greenharness-quiet` | exit 0 | exit 0, no warning (3 errors on main) |
+| make lint carries it | `make lint` | exit 0, header shows | exit 0; line 8 of output `rustdoc -D warnings: slots, quiet` |
+| regression shows | `[`LEASE_WRITER_SINCE`]` put back in `marker.rs`, `>out 2>err` | non-zero, empty stdout, stderr names it | exit 101; stdout 0 bytes; stderr `public documentation for `Bare` links to private item `LEASE_WRITER_SINCE`` at `marker.rs:75:70`; reverted |
+| follow-up measured | `cargo doc --no-deps -p greengate-fleet` with `-D warnings` | a count | 1 error (runtime 28, greengate 2); inbox line filed |
+
+Carried from review: the regression run captured stderr to a file (backend, rust, tui round 2); `Refusal::Bare` and `journal_path` read without their private targets (codex); the follow-up names `greengate-fleet` (codex).
+
 ## Code review
 
 - greengate: lang:rust (backend, unix, tui, architect left out: doc comments and one CI step; no behaviour, output or contract change)
