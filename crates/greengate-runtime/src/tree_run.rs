@@ -485,6 +485,7 @@ mod tests {
         let survived = alive().then(|| {
             let ps = survivor_state(pid);
             // SAFETY: as above; a real survivor must not outlive the test.
+            // ESRCH means it died meanwhile; the panic below reports it either way.
             unsafe { libc_kill(pid, SIGKILL) };
             ps
         });
@@ -492,7 +493,8 @@ mod tests {
         if let Some(ps) = survived {
             panic!(
                 "grandchild {pid} still alive 5 s after the deadline kill; \
-                 ps stat,ppid,pgid = [{ps}]"
+                 ps stat,ppid,pgid = [{ps}] (a stat Z is a zombie its new \
+                 parent never reaped, not a process the kill missed)"
             );
         }
     }
@@ -505,9 +507,9 @@ mod tests {
             .args(["-o", "stat=,ppid=,pgid=", "-p", &pid.to_string()])
             .output()
         {
-            Err(_) => "ps unavailable".into(),
+            Err(e) => format!("ps unavailable: {e}"),
             Ok(o) => match String::from_utf8_lossy(&o.stdout).trim() {
-                "" => "gone".into(),
+                "" => format!("gone by the time ps ran, ps {}", o.status),
                 line => line.split_whitespace().collect::<Vec<_>>().join(" "),
             },
         }
