@@ -1,0 +1,35 @@
+---
+status: active
+plan-id: p-01M8Z1F39LANDOUTCOMETIDY0001
+branch: prog/follow-ups/f39-land-outcome-types-tidy
+repos: [greengate]
+adrs: []
+ticket: greengate:follow-ups/f39-land-outcome-types-tidy
+---
+# f39: tidy land's outcome types
+
+## Goal
+
+Three tidy-ups carried from the review of #611, with no behaviour change.
+
+## Non-goals
+
+Any change to the land JSON, the stderr lines or the exit codes.
+
+## Code review
+
+- greengate: lang:rust
+
+## Phases
+
+1. `crates/greengate-runtime/src/land_outcomes.rs` and `crates/greengate-runtime/src/land.rs`: `Unpassed` becomes a struct (`gate`, `outcome`) with `Unpassed::new`.
+2. `crates/greengate-runtime/src/ui.rs`: `printable` writes into one `String` instead of building one per character.
+3. `crates/greengate-runtime/src/gate_stamp.rs`: `Note::render` uses `write!` instead of `push_str(&format!(..))`.
+
+## Verification
+
+The existing land, gate_stamp and ui unit tests pass; the only test edits build `Unpassed` values with `Unpassed::new` in place of tuples.
+
+## Review panel
+
+Mechanical, test-backed tidy; no panel beyond the implementation review.
