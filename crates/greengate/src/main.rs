@@ -1411,6 +1411,7 @@ fn run_mode(args: &[OsString]) -> i32 {
         settings: &settings,
         handed_to_cluster: greengate_runtime::rehearsal::handed_to_cluster(),
         land: greengate_runtime::rehearsal::land_env(),
+        land_version: greengate_runtime::rehearsal::land_version(),
         audits: &audits,
         source_worktree: greengate_runtime::rehearsal::source_worktree(),
     };
@@ -1655,6 +1656,7 @@ fn run_hook(hooks_dir: &std::path::Path, hook: &str, args: &[OsString]) -> i32 {
         settings: &settings,
         handed_to_cluster: greengate_runtime::rehearsal::handed_to_cluster(),
         land: greengate_runtime::rehearsal::land_env(),
+        land_version: greengate_runtime::rehearsal::land_version(),
         audits: &audits,
         source_worktree: greengate_runtime::rehearsal::source_worktree(),
     };

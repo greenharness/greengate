@@ -44,7 +44,7 @@ pub fn token(externals: &[External], name: &str) -> Option<String> {
 
 /// Is the gate called `name` a built-in, one no manifest entry declares? Its
 /// token then seals the greengate version alone (f40).
-pub fn is_builtin(externals: &[External], name: &str) -> bool {
+pub(crate) fn is_builtin(externals: &[External], name: &str) -> bool {
     declared(externals, name).is_none()
 }
 
@@ -146,7 +146,7 @@ pub fn builtin_token(name: &str) -> Option<String> {
 /// The token greengate `version` seals for the built-in gate `name`. Only
 /// [`builtin_token`] stamps; another version's token is asked for to name a
 /// stamp another greengate made (f40).
-pub fn builtin_token_for(name: &str, version: &str) -> Option<String> {
+pub(crate) fn builtin_token_for(name: &str, version: &str) -> Option<String> {
     seal(name, &format!("builtin\0{name}\0{version}"))
 }
 

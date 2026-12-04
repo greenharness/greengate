@@ -50,6 +50,10 @@ pub struct Ctx<'a> {
     /// What `amont land` set on its own push (ADR-0018), parsed once in
     /// `main` with the rest of the environment it removes.
     pub land: &'a crate::rehearsal::LandEnv,
+    /// The version land said it is on that push (f40), read and removed in
+    /// `main` beside [`Ctx::land`]; `None` when unset or malformed. It only
+    /// words the hook's refusal of a stale stamp.
+    pub land_version: Option<&'a str>,
     /// This push's dependency-audit records and memos (ADR-0018): owned by
     /// whoever starts the hook, lent to each audit.
     pub audits: &'a crate::hooks::audit::Ledger,

@@ -55,7 +55,7 @@ impl Split {
     pub fn why_changed(&self) -> String {
         format!(
             "the pre-push hook's greengate changed during the pre-stage, from {} to {}; \
-             nothing was pushed",
+             the stamps just made would not count there; nothing was pushed",
             env!("CARGO_PKG_VERSION"),
             self.hook_version,
         )
@@ -96,7 +96,8 @@ pub(crate) fn split() -> Option<Split> {
 /// [`split`] once the hook's binary is known. The binary is always asked its
 /// version, even when it is land's own file: a binary replaced at the same
 /// path, or a symlink re-pointed (a Homebrew upgrade), is the same path with
-/// another version (f40, the f13 sighting). A probe that fails is no split.
+/// another version (f40, the f13 sighting). A probe that fails is no split;
+/// the hook's own refusal then names a stale stamp ([`stale`]).
 pub(crate) fn split_with(
     hook_bin: String,
     mine: &str,
@@ -115,7 +116,9 @@ pub(crate) fn split_with(
 pub(crate) struct Stale {
     pub gates: Vec<String>,
     /// The version the stamps were sealed under, when land said which it is
-    /// and every stale gate holds that version's token; else not recorded.
+    /// and every stale gate holds that version's token. `None` covers both an
+    /// older land that said nothing and a version no stale token matches: the
+    /// refusal says "not recorded", which is true of either.
     pub stamped: Option<String>,
 }
 
@@ -172,6 +175,11 @@ pub(crate) fn stale_in(
             .iter()
             .any(|r| r.gate == *gate && r.outcome == crate::gate_stamp::RunOutcome::Passed);
         let own = mine(gate);
+        // This version's own stamp is there: whatever else the note holds,
+        // the gate is not owed for a version split.
+        if own.as_deref().is_some_and(|o| tokens.contains(&o)) {
+            continue;
+        }
         let foreign: Vec<&str> = tokens
             .iter()
             .copied()
@@ -403,6 +411,17 @@ mod tests {
         // Another gate's token does not count.
         assert_eq!(
             stale_in(&gate, &["pre-push-secrets@0.0.1"], &runs, None, &seal),
+            None
+        );
+        // This version's own token beside another's: no split to name.
+        assert_eq!(
+            stale_in(
+                &gate,
+                &["pre-push-cargo-test@0.0.1", mine.as_str()],
+                &runs,
+                Some("0.0.1"),
+                &seal
+            ),
             None
         );
         // A seal that fails names nothing.

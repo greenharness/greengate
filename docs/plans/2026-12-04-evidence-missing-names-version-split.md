@@ -128,12 +128,15 @@ After the change:
 - Integration, hook: a tree stamped with a built-in gate's token sealed under `0.0.1` plus a `run … pass` line; a push with `GREENGATE_LAND` and `GREENGATE_LAND_VERSION=0.0.1` is refused with the same exit as before, and stderr holds `evidence-missing`, `greengate 0.0.1`, the hook's version and the `land` re-run line. The same push with `GREENGATE_LAND_VERSION` unset says `a different version (not recorded)`. Actual: both pass, same exit as the push without the variable; the wording shipped is `a different greengate version (not recorded)`.
 - Integration, land (unix only): a scratch copy of greengate baked into the pre-push shim; the gate's own command replaces that file with a script answering `greengate 0.0.1`; land refuses after the pre-stage, stderr holds `changed during the pre-stage` and both versions, and the remote ref is unchanged (`git ls-remote`). Actual: passes, checked with `git rev-parse` in the bare remote, as f06's test does; the sentence is printed only by the new re-check.
 - A gate command run by the hook does not see `GREENGATE_LAND_VERSION`. Actual: the inline gate wrote `unset`.
-- `cargo clippy -p greengate-runtime --all-targets -- -D warnings`: exit 0. Actual: exit 0 with `-p greengate` too; `cargo fmt --check` clean. The 11 selected `land::`/`push_gates::` tests passed (26 s), f06's test among them.
+- `cargo clippy -p greengate-runtime --all-targets -- -D warnings`: exit 0. Actual: exit 0 with `-p greengate` too; `cargo fmt --check` clean. After the review fixes: `cargo test -p greengate-runtime --lib` 993 passed; `cargo test -p greengate --test it -- push_gates:: land::` 61 passed, f06's test among them.
 - The refusal text is the field signal; no new metric.
 
 ## Decision log
 
 - 2026-12-04 — the f13 cause is the timing (a Homebrew upgrade inside a 35-minute pre-stage), read from the note's run lines and the release time; the same-file shortcut is a second blind spot, fixed with it. `main.rs` primes `land_version()` beside `land_env()` (not named in the phases).
+- 2026-12-04 — the hook block ships as `these passed under greengate <V>:`, the names, then `this hook is greengate <H>, …` on its own lines, so the first line fits 80 columns with `a different greengate version (not recorded)`.
+- 2026-12-04 — f06's own `next()` now shell-quotes both binaries' paths through `shell_word`, as the new lines do: a path with a space copied unquoted did not run.
+- 2026-12-04 — land's version rides on `Ctx::land_version` beside `Ctx::land` (implementation review), read and removed in `main`; a gate whose own token is on the tree is never named stale.
 
 ## Outcome
 

@@ -272,6 +272,8 @@ pub fn land_version() -> Option<&'static str> {
     static IN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     IN.get_or_init(|| {
         let raw = std::env::var_os(LAND_VERSION_ENV)?;
+        // Sound only before any thread starts: `main` primes this first,
+        // beside `land_env` (see the note there on `unsetenv`).
         std::env::remove_var(LAND_VERSION_ENV);
         let raw = raw.to_str()?.trim().to_string();
         let shaped = raw.starts_with(|c: char| c.is_ascii_digit())

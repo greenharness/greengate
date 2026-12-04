@@ -288,6 +288,7 @@ pub fn stamp(settings: &crate::config::Settings, manifest: &Manifest, names: &[S
                         settings,
                         handed_to_cluster: &[],
                         land: &crate::rehearsal::LandEnv::Absent,
+                        land_version: None,
                         audits: &audits,
                         source_worktree: None,
                     };
@@ -323,6 +324,7 @@ pub fn stamp(settings: &crate::config::Settings, manifest: &Manifest, names: &[S
                                 settings,
                                 handed_to_cluster: &[],
                                 land: &crate::rehearsal::LandEnv::Absent,
+                                land_version: None,
                                 audits: &audits,
                                 source_worktree: None,
                             };

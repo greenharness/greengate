@@ -752,6 +752,7 @@ fn run_stage_traced(
             settings: ctx.settings,
             handed_to_cluster: ctx.handed_to_cluster,
             land: ctx.land,
+            land_version: ctx.land_version,
             audits: ctx.audits,
             source_worktree: ctx.source_worktree,
         };
@@ -1147,6 +1148,7 @@ pub fn run_named(ctx: &Ctx, name: &str, all_files: bool) -> Named {
         settings: ctx.settings,
         handed_to_cluster: ctx.handed_to_cluster,
         land: ctx.land,
+        land_version: ctx.land_version,
         audits: ctx.audits,
         source_worktree: ctx.source_worktree,
     };
@@ -1356,7 +1358,8 @@ pub(crate) fn land_refusal(
         out.push(format!("{BIN}: land's pre-stage left no evidence for:"));
     }
     out.extend(wrap_names(missing));
-    if let (false, Some((stale, rerun))) = (moved, stale) {
+    // A moved remote is the answer by itself: no version lines.
+    if let Some((stale, rerun)) = stale.filter(|_| !moved) {
         out.extend(stale_lines(stale, rerun));
     }
     out
@@ -1750,7 +1753,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                         &missing,
                         &tips,
                         &ctx.manifest.externals,
-                        crate::rehearsal::land_version(),
+                        ctx.land_version,
                     );
                     let rerun = hook_rerun(ctx.push.get());
                     land_refusal(
@@ -1959,6 +1962,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
             settings: ctx.settings,
             handed_to_cluster: ctx.handed_to_cluster,
             land: ctx.land,
+            land_version: ctx.land_version,
             audits: ctx.audits,
             source_worktree: ctx.source_worktree,
         };
@@ -3053,6 +3057,7 @@ mod tests {
             settings: &settings,
             handed_to_cluster: &[],
             land: &crate::rehearsal::LandEnv::Absent,
+            land_version: None,
             audits: &Default::default(),
             source_worktree: None,
         };
