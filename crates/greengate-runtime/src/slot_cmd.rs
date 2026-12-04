@@ -503,7 +503,12 @@ fn run(own: &[OsString], cmd: &[OsString]) -> i32 {
     });
     let waited = started.elapsed().as_millis();
     let lease = match ended {
-        Ok(lease) => lease,
+        Ok(lease) => {
+            if let Some(error) = lease.record_error() {
+                eprintln!("{BIN}: {}", crate::host_slots::record_lost(error));
+            }
+            lease
+        }
         Err(end) => {
             record(waited, "timeout", Some(end.end()));
             eprintln!("{BIN}: {}", end_message(&end, max_wait));
@@ -669,7 +674,7 @@ pub fn slots_command(args: &[OsString]) -> i32 {
     let Some(sizing) = host.slots.value else {
         if json {
             println!(
-                "{{\"cap\":0,{cores_json},\"held\":0,\"holders\":[],\"unknown\":0,\"waiting\":0,\"queue\":[]}}"
+                "{{\"cap\":0,{cores_json},\"held\":0,\"holders\":[],\"unknown\":0,\"waiting\":0,\"queue\":[],\"unrecorded\":[]}}"
             );
         } else {
             let by = match host.slots.source {
@@ -701,6 +706,15 @@ pub fn slots_command(args: &[OsString]) -> i32 {
         }
     };
     let now = greenharness_slots::now_ms();
+    // Who has the slot files of the held slots with no live record open:
+    // one `lsof` and one `ps`, under one budget, only when there are any.
+    let openers = if status.unrecorded.is_empty() {
+        Openers::Found(Vec::new())
+    } else {
+        let files: Vec<std::path::PathBuf> =
+            status.unrecorded.iter().map(|u| u.file.clone()).collect();
+        openers_of(&files, std::process::id(), OPENERS_BUDGET, &mut run_capped)
+    };
     let mode = match sizing {
         greenharness_slots::Sizing::Auto => format!(
             "auto: load {}, {}",
@@ -720,8 +734,9 @@ pub fn slots_command(args: &[OsString]) -> i32 {
             .map(greenharness_slots::Holder::to_json)
             .collect();
         let queue: Vec<String> = queue.iter().map(|job| queue_json(job, now)).collect();
+        let unrecorded = unrecorded_json(&status.unrecorded, &openers);
         println!(
-            "{{\"cap\":{},{cores_json},\"held\":{held},\"holders\":[{}],\"unknown\":{},\"waiting\":{},\"queue\":[{}]}}",
+            "{{\"cap\":{},{cores_json},\"held\":{held},\"holders\":[{}],\"unknown\":{},\"waiting\":{},\"queue\":[{}],\"unrecorded\":[{unrecorded}]}}",
             status.cap,
             holders.join(","),
             status.unknown,
@@ -740,14 +755,332 @@ pub fn slots_command(args: &[OsString]) -> i32 {
             h.short_session()
         );
     }
-    if status.unknown > 0 {
-        println!("  {} unknown (old client)", status.unknown);
+    for u in &status.unrecorded {
+        println!("  {}", unrecorded_line(u, &openers));
     }
     println!("waiting: {}", status.waiting);
     for job in &queue {
         println!("{}", queue_line(job, now));
     }
     0
+}
+
+/// The whole time `slots` gives `lsof` and `ps` together.
+const OPENERS_BUDGET: Duration = Duration::from_secs(3);
+
+/// A process that has a slot file open, as `lsof` and `ps` name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Opener {
+    pid: u32,
+    /// `lsof`'s `c` field, control characters stripped.
+    command: String,
+    /// The process's age from `ps`, in whole seconds: an upper bound on how
+    /// long it has held the slot. `None` when `ps` did not list it.
+    age_s: Option<u64>,
+}
+
+/// Why `lsof` gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunFail {
+    Missing,
+    Failed,
+    Timeout,
+}
+
+impl RunFail {
+    fn token(self) -> &'static str {
+        match self {
+            RunFail::Missing => "missing",
+            RunFail::Failed => "failed",
+            RunFail::Timeout => "timeout",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            RunFail::Missing => "lsof missing",
+            RunFail::Failed => "lsof failed",
+            RunFail::Timeout => "lsof timed out",
+        }
+    }
+}
+
+/// What the survey learnt about the openers of the unrecorded slot files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Openers {
+    /// Each slot file (as asked) with the processes that have it open.
+    Found(Vec<(std::path::PathBuf, Vec<Opener>)>),
+    Unknown(RunFail),
+}
+
+impl Openers {
+    fn of(&self, file: &std::path::Path) -> Result<&[Opener], RunFail> {
+        match self {
+            Openers::Unknown(why) => Err(*why),
+            Openers::Found(found) => Ok(found
+                .iter()
+                .find(|(f, _)| f == file)
+                .map_or(&[][..], |(_, o)| o.as_slice())),
+        }
+    }
+}
+
+/// A command's exit code (`None` when killed by a signal) and its stdout.
+type RunOutput = (Option<i32>, Vec<u8>);
+
+/// How the survey runs a command: [`run_capped`], or a test's stand-in.
+type Runner<'a> = dyn FnMut(&str, &[String], Duration) -> Result<RunOutput, RunFail> + 'a;
+
+/// Run `program` with `args`, stdin and stderr null and `LC_ALL=C`, for at
+/// most `budget`; on timeout the child is killed and reaped. stdout is read
+/// on a thread so a full pipe never stalls the child.
+fn run_capped(program: &str, args: &[String], budget: Duration) -> Result<RunOutput, RunFail> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                RunFail::Missing
+            } else {
+                RunFail::Failed
+            }
+        })?;
+    let mut stdout = child.stdout.take().ok_or(RunFail::Failed)?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out); // best-effort: a short read is parsed as far as it goes
+        out
+    });
+    let deadline = Instant::now() + budget;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill(); // best-effort: it may have just exited
+                let _ = child.wait(); // reap it
+
+                // The reader is not joined: a grandchild holding the pipe
+                // would keep it past the budget. It ends with the pipe.
+                drop(reader);
+                return Err(RunFail::Timeout);
+            }
+            Err(_) => {
+                let _ = child.kill(); // best-effort: the child is abandoned
+                let _ = child.wait(); // reap it
+                drop(reader); // not joined: it ends with the pipe
+                return Err(RunFail::Failed);
+            }
+        }
+    };
+    let out = reader.join().map_err(|_| RunFail::Failed)?;
+    Ok((status.code(), out))
+}
+
+/// The processes other than `own` that have each of `files` open: one
+/// `lsof +c 0 -F0pcfn` over all of them, then one `ps` for their ages, both
+/// within `budget`. `run` is [`run_capped`], or a test's stand-in.
+fn openers_of(
+    files: &[std::path::PathBuf],
+    own: u32,
+    budget: Duration,
+    run: &mut Runner<'_>,
+) -> Openers {
+    let started = Instant::now();
+    let mut args: Vec<String> = ["+c", "0", "-F0pcfn", "--"].map(String::from).to_vec();
+    args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
+    let (code, out) = match run("lsof", &args, budget) {
+        Ok(answer) => answer,
+        Err(why) => return Openers::Unknown(why),
+    };
+    // lsof exits 1 when some named file has no opener: still an answer.
+    if !matches!(code, Some(0 | 1)) {
+        return Openers::Unknown(RunFail::Failed);
+    }
+    // lsof names a file by its real path (`/private/tmp` on macOS).
+    let real: Vec<std::path::PathBuf> = files
+        .iter()
+        .map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()))
+        .collect();
+    let mut found: Vec<(std::path::PathBuf, Vec<Opener>)> =
+        files.iter().map(|f| (f.clone(), Vec::new())).collect();
+    for (pid, command, name) in lsof_files(&out) {
+        if pid == own {
+            continue;
+        }
+        let name = std::path::PathBuf::from(name);
+        let Some(index) = real
+            .iter()
+            .position(|r| *r == name)
+            .or_else(|| files.iter().position(|f| *f == name))
+        else {
+            continue;
+        };
+        let openers = &mut found[index].1;
+        if !openers.iter().any(|o| o.pid == pid) {
+            openers.push(Opener {
+                pid,
+                command,
+                age_s: None,
+            });
+        }
+    }
+    let mut pids: Vec<u32> = found
+        .iter()
+        .flat_map(|(_, o)| o.iter().map(|o| o.pid))
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    if !pids.is_empty() {
+        let left = budget.saturating_sub(started.elapsed());
+        let list = pids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let ps_args: Vec<String> = ["-o", "pid=,etime=", "-p", &list]
+            .map(String::from)
+            .to_vec();
+        // A `ps` that fails or lists nothing leaves the ages unknown.
+        if let Ok((_, out)) = run("ps", &ps_args, left) {
+            let ages = ps_ages(&String::from_utf8_lossy(&out));
+            for opener in found.iter_mut().flat_map(|(_, o)| o.iter_mut()) {
+                opener.age_s = ages.iter().find(|(p, _)| *p == opener.pid).map(|(_, a)| *a);
+            }
+        }
+    }
+    Openers::Found(found)
+}
+
+/// `(pid, command, file name)` for each file of `lsof -F0pcfn` output: NUL
+/// ends each field, a newline each set; a `p` field starts a process, its
+/// `c` names it, and each `n` names one of its files.
+fn lsof_files(out: &[u8]) -> Vec<(u32, String, String)> {
+    let mut files = Vec::new();
+    let mut pid = None;
+    let mut command = String::new();
+    for field in out.split(|b| *b == 0) {
+        let field = String::from_utf8_lossy(field);
+        let field = field.trim_start_matches('\n');
+        let mut chars = field.chars();
+        let Some(tag) = chars.next() else { continue };
+        let field_text = chars.as_str();
+        match tag {
+            'p' => {
+                pid = field_text.parse::<u32>().ok();
+                command.clear();
+            }
+            'c' => command = field_text.chars().filter(|c| !c.is_control()).collect(),
+            'n' => {
+                if let Some(pid) = pid {
+                    files.push((pid, command.clone(), field_text.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+/// `(pid, age in seconds)` from `ps -o pid=,etime=` lines; a line that does
+/// not parse is skipped.
+fn ps_ages(out: &str) -> Vec<(u32, u64)> {
+    out.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            Some((pid, etime_seconds(words.next()?)?))
+        })
+        .collect()
+}
+
+/// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds.
+fn etime_seconds(etime: &str) -> Option<u64> {
+    let (days, clock) = match etime.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, etime),
+    };
+    let parts: Vec<u64> = clock
+        .split(':')
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, s) = match parts.as_slice() {
+        [m, s] => (0, *m, *s),
+        [h, m, s] => (*h, *m, *s),
+        _ => return None,
+    };
+    Some(((days * 24 + h) * 60 + m) * 60 + s)
+}
+
+/// `slot 0: no record; open by pid 50795 (amont, running 1h17m)`.
+fn unrecorded_line(u: &greenharness_slots::Unrecorded, openers: &Openers) -> String {
+    let by = match openers.of(&u.file) {
+        Err(why) => format!("open by: unknown ({})", why.text()),
+        Ok([]) => "open by: none".to_string(),
+        Ok(list) => {
+            let each: Vec<String> = list
+                .iter()
+                .map(|o| match o.age_s {
+                    Some(age) => format!(
+                        "pid {} ({}, running {})",
+                        o.pid,
+                        o.command,
+                        greenharness_slots::wait_text(u128::from(age) * 1000)
+                    ),
+                    None => format!("pid {} ({})", o.pid, o.command),
+                })
+                .collect();
+            format!("open by {}", each.join(", "))
+        }
+    };
+    format!("slot {}: {}; {by}", u.slot, u.cause)
+}
+
+/// The `unrecorded` entries of `slots --json`, comma-joined.
+fn unrecorded_json(unrecorded: &[greenharness_slots::Unrecorded], openers: &Openers) -> String {
+    use crate::json::escape;
+    unrecorded
+        .iter()
+        .map(|u| {
+            let record_pid = match u.cause {
+                greenharness_slots::RecordCause::Stale { pid } => pid.to_string(),
+                greenharness_slots::RecordCause::NoRecord
+                | greenharness_slots::RecordCause::OldClient
+                | greenharness_slots::RecordCause::Unreadable => "null".to_string(),
+            };
+            let (open_by, error) = match openers.of(&u.file) {
+                Err(why) => ("null".to_string(), format!("\"{}\"", why.token())),
+                Ok(list) => {
+                    let each: Vec<String> = list
+                        .iter()
+                        .map(|o| {
+                            format!(
+                                "{{\"pid\":{},\"command\":\"{}\",\"age_s\":{}}}",
+                                o.pid,
+                                escape(&o.command),
+                                o.age_s.map_or("null".to_string(), |a| a.to_string())
+                            )
+                        })
+                        .collect();
+                    (format!("[{}]", each.join(",")), "null".to_string())
+                }
+            };
+            format!(
+                "{{\"slot\":{},\"cause\":\"{}\",\"record_pid\":{record_pid},\"open_by\":{open_by},\"open_by_error\":{error}}}",
+                u.slot,
+                u.cause.token()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The widest a `slots` line may be.
@@ -827,6 +1160,174 @@ fn queue_json(job: &greenharness_slots::QueuedJob, now_ms: u128) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ps`'s `etime` in its three shapes, and nonsense refused.
+    #[test]
+    fn etime_reads_minutes_hours_and_days() {
+        assert_eq!(etime_seconds("05:03"), Some(303));
+        assert_eq!(etime_seconds("1:02:03"), Some(3723));
+        assert_eq!(etime_seconds("3-01:02:03"), Some(3 * 86_400 + 3723));
+        assert_eq!(etime_seconds("01-10:58:04"), Some(86_400 + 39_484));
+        assert_eq!(etime_seconds("x"), None);
+        assert_eq!(etime_seconds("1:2:3:4"), None);
+    }
+
+    /// `lsof -F0pcfn` as macOS prints it: each pid with its command and
+    /// files; control characters in a command are dropped.
+    #[test]
+    fn lsof_fields_name_each_pid_with_its_files() {
+        let out = b"p41949\0cgs\x07leep\0\nf3\0n/private/tmp/a/slot-0\0\nf4\0n/private/tmp/a/slot-1\0\np62749\0crelais\0\nf16\0n/private/tmp/a/slot-1\0\n";
+        assert_eq!(
+            lsof_files(out),
+            [
+                (
+                    41949,
+                    "gsleep".to_string(),
+                    "/private/tmp/a/slot-0".to_string()
+                ),
+                (
+                    41949,
+                    "gsleep".to_string(),
+                    "/private/tmp/a/slot-1".to_string()
+                ),
+                (
+                    62749,
+                    "relais".to_string(),
+                    "/private/tmp/a/slot-1".to_string()
+                ),
+            ]
+        );
+    }
+
+    fn fake(
+        lsof: Result<RunOutput, RunFail>,
+        ps: &'static str,
+    ) -> impl FnMut(&str, &[String], Duration) -> Result<RunOutput, RunFail> {
+        move |program, _args, _budget| match program {
+            "lsof" => lsof.clone(),
+            _ => Ok((Some(0), ps.as_bytes().to_vec())),
+        }
+    }
+
+    /// Each slot file gets only its own openers, the survey's own pid is left
+    /// out, and `ps` gives the ages; a pid `ps` does not list has none.
+    #[test]
+    fn openers_are_matched_to_their_slot_file_with_ages() {
+        let files = [
+            std::path::PathBuf::from("/nowhere/slot-0"),
+            std::path::PathBuf::from("/nowhere/slot-1"),
+        ];
+        let lsof = b"p7\0camont\0\nf3\0n/nowhere/slot-0\0\np8\0cslots\0\nf3\0n/nowhere/slot-0\0\np9\0crelais\0\nf5\0n/nowhere/slot-1\0\n".to_vec();
+        let mut run = fake(Ok((Some(0), lsof)), "    7    1:17:03\n");
+        let got = openers_of(&files, 8, OPENERS_BUDGET, &mut run);
+        let amont = Opener {
+            pid: 7,
+            command: "amont".into(),
+            age_s: Some(4623),
+        };
+        let relais = Opener {
+            pid: 9,
+            command: "relais".into(),
+            age_s: None,
+        };
+        assert_eq!(got.of(&files[0]), Ok(&[amont][..]));
+        assert_eq!(got.of(&files[1]), Ok(&[relais][..]));
+    }
+
+    /// lsof exit 1 with no output is an answer (no opener); a missing lsof,
+    /// a timeout or another exit is not.
+    #[test]
+    fn lsof_failures_are_named_and_exit_one_is_an_answer() {
+        let files = [std::path::PathBuf::from("/nowhere/slot-0")];
+        let none = openers_of(
+            &files,
+            1,
+            OPENERS_BUDGET,
+            &mut fake(Ok((Some(1), Vec::new())), ""),
+        );
+        assert_eq!(none.of(&files[0]), Ok(&[][..]));
+        for (answer, why) in [
+            (Err(RunFail::Missing), RunFail::Missing),
+            (Err(RunFail::Timeout), RunFail::Timeout),
+            (Ok((Some(2), Vec::new())), RunFail::Failed),
+            (Ok((None, Vec::new())), RunFail::Failed),
+        ] {
+            let got = openers_of(&files, 1, OPENERS_BUDGET, &mut fake(answer, ""));
+            assert_eq!(got, Openers::Unknown(why));
+        }
+    }
+
+    /// The survey's line and JSON entry for each cause and each answer.
+    #[test]
+    fn an_unrecorded_slot_reads_its_cause_and_openers() {
+        use greenharness_slots::{RecordCause, Unrecorded};
+        let file = std::path::PathBuf::from("/nowhere/slot-0");
+        let u = |cause| Unrecorded {
+            slot: 0,
+            file: file.clone(),
+            cause,
+        };
+        let found = Openers::Found(vec![(
+            file.clone(),
+            vec![
+                Opener {
+                    pid: 50795,
+                    command: "amont".into(),
+                    age_s: Some(4620),
+                },
+                Opener {
+                    pid: 12,
+                    command: "x".into(),
+                    age_s: None,
+                },
+            ],
+        )]);
+        assert_eq!(
+            unrecorded_line(&u(RecordCause::NoRecord), &found),
+            "slot 0: no record; open by pid 50795 (amont, running 1h17m), pid 12 (x)"
+        );
+        assert_eq!(
+            unrecorded_line(
+                &u(RecordCause::Stale { pid: 4 }),
+                &Openers::Found(Vec::new())
+            ),
+            "slot 0: stale record (pid 4 exited); open by: none"
+        );
+        assert_eq!(
+            unrecorded_line(
+                &u(RecordCause::OldClient),
+                &Openers::Unknown(RunFail::Timeout)
+            ),
+            "slot 0: old client; open by: unknown (lsof timed out)"
+        );
+        assert_eq!(
+            unrecorded_json(&[u(RecordCause::NoRecord)], &found),
+            "{\"slot\":0,\"cause\":\"no_record\",\"record_pid\":null,\"open_by\":[{\"pid\":50795,\"command\":\"amont\",\"age_s\":4620},{\"pid\":12,\"command\":\"x\",\"age_s\":null}],\"open_by_error\":null}"
+        );
+        assert_eq!(
+            unrecorded_json(&[u(RecordCause::Stale { pid: 4 })], &Openers::Unknown(RunFail::Missing)),
+            "{\"slot\":0,\"cause\":\"stale\",\"record_pid\":4,\"open_by\":null,\"open_by_error\":\"missing\"}"
+        );
+    }
+
+    /// The real runner: a missing program and a child past its budget, which
+    /// is killed and reaped well before it would end.
+    #[cfg(unix)]
+    #[test]
+    fn the_runner_names_a_missing_program_and_kills_a_slow_one() {
+        assert_eq!(
+            run_capped("greengate-no-such-program", &[], Duration::from_secs(1)),
+            Err(RunFail::Missing)
+        );
+        let started = Instant::now();
+        assert_eq!(
+            run_capped("sleep", &["10".to_string()], Duration::from_millis(200)),
+            Err(RunFail::Timeout)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let (code, out) = run_capped("echo", &["hi".to_string()], Duration::from_secs(5)).unwrap();
+        assert_eq!((code, out), (Some(0), b"hi\n".to_vec()));
+    }
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()

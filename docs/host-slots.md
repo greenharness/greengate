@@ -378,8 +378,8 @@ caps `-parallel` as well.
 
 greengate up to 1.61 and relais before it linked this crate take `slot-0..N`
 with no ticket and no load test. They jump the queue until they are
-upgraded. Their slots show as `unknown (old client)`, because they write no
-holder record.
+upgraded. They write no holder record, so their slots show as `no record`
+in `greengate slots`, beside the processes that have the slot file open.
 
 ## Commands
 
@@ -393,10 +393,29 @@ holder record.
   deprecated.
 - `greengate slot promote <id> --reason <text> [--to N]` moves one of the
   session's own waiting jobs ahead; see [Moving a job ahead](#moving-a-job-ahead).
-- `greengate slots [--json]` lists the holders, the old-client slots, the
+- `greengate slots [--json]` lists the holders, the slots with no record, the
   number of waiters and, from 5.2, the queue: one line per job, `position`,
   `id`, wait, session and command, within 80 columns (`gone` for a waiter
   that died, unnumbered; `old client` for an empty ticket). `--json` gains
   `queue`: `id`, `position` and `waited_ms` (both `null` when gone), `session`,
   `tool`, `command`, `repo` (`null` for an old client's ticket) and `gone`.
   The listing takes no lock and changes nothing.
+  A held slot with no live holder record gets one line, from 6.13: `slot N:
+  <cause>; open by pid P (<command>, running <age>)`. The cause is `no
+  record`, `stale record (pid P exited)`, `old client` (a record that does
+  not parse) or `unreadable record` (an I/O error). The openers come from
+  one `lsof +c 0 -F0pcfn` over those slot files and one `ps -o
+  pid=,etime=`, within 3 s together. `lsof` names every process with the
+  file open, so a waiter probing that slot at that instant is named too;
+  `running` is the process's age, an upper bound on the hold. These lines
+  are not cut at 80 columns. When `lsof` gives no answer the
+  line ends `open by: unknown (lsof missing|failed|timed out)`, and the
+  command still exits 0. `--json` keeps `unknown` (their count) and adds
+  `unrecorded`: `slot`, `cause` (`no_record`, `stale`, `old_client`,
+  `unreadable`),
+  `record_pid` (the dead pid for `stale`, else `null`), `open_by` (`pid`,
+  `command`, `age_s`; `null` when `lsof` gave no answer) and
+  `open_by_error` (`missing`, `failed`, `timeout`, else `null`). A grant
+  whose `holders/` directory is gone makes it again before writing its
+  record; a record that still cannot be written is printed once on stderr,
+  and the slot stays held.
