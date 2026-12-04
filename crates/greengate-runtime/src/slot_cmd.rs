@@ -221,6 +221,11 @@ fn parse_promote(
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
             _ => (word, None),
         };
+        // The list first: an arm below is unreachable until its flag is on
+        // `PROMOTE_VALUED`, which the dispatcher's allowlist reads too.
+        if name.starts_with('-') && !PROMOTE_VALUED.contains(&name) {
+            return Err(format!("unknown argument {name:?}"));
+        }
         let mut value = |flag: &str| -> Result<String, String> {
             match inline.clone() {
                 Some(v) => Ok(v),
@@ -267,10 +272,42 @@ pub fn split_at_dashes(args: &[OsString]) -> (&[OsString], &[OsString]) {
 
 /// The flags `slot run` takes with a value. `--on-timeout` is read only to
 /// refuse `run` and warn on `exit` (ADR-0022).
-const VALUED: &[&str] = &["--weight", "--max-wait", "--on-timeout"];
+const RUN_VALUED: &[&str] = &["--weight", "--max-wait", "--on-timeout"];
 
 /// The flags `slot run` takes alone; given, their value is `"true"`.
-const SWITCHES: &[&str] = &["--now"];
+const RUN_SWITCHES: &[&str] = &["--now"];
+
+/// The flags `slot promote` takes, each with a value.
+const PROMOTE_VALUED: &[&str] = &["--reason", "--to"];
+
+/// Every switch of a `slot` verb: greengate's dispatcher allowlist reads
+/// this, so a flag a verb's parser accepts is never refused before it.
+pub const SWITCHES: &[&str] = RUN_SWITCHES;
+
+/// Every valued flag of a `slot` verb, for the dispatcher allowlist.
+pub const VALUED: &[&str] = &VALUED_ALL;
+const VALUED_ALL: [&str; RUN_VALUED.len() + PROMOTE_VALUED.len()] =
+    concat(RUN_VALUED, PROMOTE_VALUED);
+
+/// The flags `slots` takes, for the dispatcher allowlist and its own check.
+pub const SLOTS_SWITCHES: &[&str] = &["--json"];
+
+/// `a` then `b`, at compile time; `N` must be their total length.
+const fn concat<const N: usize>(a: &[&'static str], b: &[&'static str]) -> [&'static str; N] {
+    assert!(a.len() + b.len() == N);
+    let mut out = [""; N];
+    let mut i = 0;
+    while i < a.len() {
+        out[i] = a[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < b.len() {
+        out[i + j] = b[j];
+        j += 1;
+    }
+    out
+}
 
 /// Read `own` (the words before `--`) into flag values, as `--flag value`
 /// or `--flag=value`, and switches alone. Anything else is a usage error.
@@ -283,14 +320,14 @@ fn parse(own: &[OsString]) -> Result<Vec<(&'static str, String)>, String> {
             Some((n, v)) => (n, Some(v.to_string())),
             None => (word, None),
         };
-        if let Some(switch) = SWITCHES.iter().find(|f| **f == name) {
+        if let Some(switch) = RUN_SWITCHES.iter().find(|f| **f == name) {
             if inline.is_some() {
                 return Err(format!("{switch} takes no value"));
             }
             out.push((*switch, "true".to_string()));
             continue;
         }
-        let Some(flag) = VALUED.iter().find(|f| **f == name) else {
+        let Some(flag) = RUN_VALUED.iter().find(|f| **f == name) else {
             return Err(format!("unknown argument {word:?}"));
         };
         let value = match inline {
@@ -610,7 +647,10 @@ pub fn doctor_line() -> String {
 }
 
 pub fn slots_command(args: &[OsString]) -> i32 {
-    if let Some(bad) = args.iter().find(|a| *a != "--json") {
+    if let Some(bad) = args
+        .iter()
+        .find(|a| !SLOTS_SWITCHES.iter().any(|s| *a == *s))
+    {
         eprintln!("{BIN}: slots: unknown argument {:?}", bad.to_string_lossy());
         return 2;
     }
@@ -880,6 +920,30 @@ mod tests {
         assert!(parse_promote(&os(&["9-0", "--why", "r"]), &[])
             .unwrap_err()
             .contains("unknown"));
+    }
+
+    /// Each verb's parser takes every flag on its own list, and the exported
+    /// lists the dispatcher reads are exactly the verbs' lists: a flag listed
+    /// with no arm, or an arm with no listing, fails here or at the gate.
+    #[test]
+    fn each_listed_flag_is_parsed_by_its_verb() {
+        for flag in PROMOTE_VALUED {
+            let got = parse_promote(&os(&["9-0", "--reason", "r", flag, "1"]), &[]);
+            assert!(got.is_ok(), "promote refused its own {flag}: {got:?}");
+        }
+        for flag in RUN_VALUED {
+            let got = parse(&os(&[flag, "1"]));
+            assert!(got.is_ok(), "run refused its own {flag}: {got:?}");
+        }
+        for flag in RUN_SWITCHES {
+            let got = parse(&os(&[flag]));
+            assert!(got.is_ok(), "run refused its own {flag}: {got:?}");
+        }
+        assert_eq!(SWITCHES, RUN_SWITCHES);
+        assert_eq!(VALUED, [RUN_VALUED, PROMOTE_VALUED].concat());
+        // A value an arm takes is never read as a flag.
+        let (_, reason, _) = parse_promote(&os(&["9-0", "--reason", "-x"]), &[]).unwrap();
+        assert_eq!(reason, "-x");
     }
 
     /// The words after `--` are the job's id only: a flag-looking one is an

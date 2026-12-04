@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use greengate_runtime::check::Stage;
 use greengate_runtime::names::BIN;
-use greengate_runtime::{pushrefs, registry, ListOptions};
+use greengate_runtime::{land, pushrefs, registry, slot_cmd, test_select, ListOptions};
 
 /// What `--help` prints, and what a usage error prints after saying why.
 ///
@@ -703,22 +703,35 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         ),
         Sub::TreeParity => (&[], &[]),
         Sub::Warm => (&["--worker"], &[]),
-        Sub::Land => (
-            &["--force", "--json", "--dry-run", "--detach", "--worker"],
-            &["--tag", "--wait", "--receipt", "--lock-fd"],
-        ),
-        // `--reason` and `--to` are `slot promote`'s.
-        Sub::Slot => (
-            &["--now"],
-            &["--weight", "--max-wait", "--on-timeout", "--reason", "--to"],
-        ),
-        Sub::Slots => (&["--json"], &[]),
+        // The verbs whose module parses its own flags: the module owns the
+        // list, so its parser and this allowlist cannot disagree (#530).
+        Sub::Land => (land::SWITCHES, land::VALUED),
+        Sub::Slot => (slot_cmd::SWITCHES, slot_cmd::VALUED),
+        Sub::Slots => (slot_cmd::SLOTS_SWITCHES, &[]),
         Sub::Stamps => (&["--json"], &["--tree"]),
         Sub::Cluster => (&["--watch"], &[]),
         Sub::Migrate => (&["--reverse", "--global", "--tracked"], &[]),
         Sub::Doctor => (&[], &[]),
         Sub::Changelog => (&["--dry-run", "--help", "-h", "--"], &["--base"]),
-        Sub::TestSelected => (&["--full"], &[]),
+        Sub::TestSelected => (test_select::SWITCHES, &[]),
+    }
+}
+
+/// The first flag `sub`'s allowlist refuses in `args`, the words before `--`
+/// for the verbs that run a command after it. [`run_sub`] refuses on it, and
+/// the tests call it, so they cannot drift from the dispatcher.
+fn refused_flag(sub: Sub, args: &[OsString]) -> Option<String> {
+    let (flags, valued) = known_flags(sub);
+    unknown_flag(own_args(sub, args), flags, valued)
+}
+
+/// The words greengate reads itself: for `slot` and `test-selected`, those
+/// before `--`; everything after it is the command's own.
+fn own_args(sub: Sub, args: &[OsString]) -> &[OsString] {
+    if sub == Sub::Slot || sub == Sub::TestSelected {
+        slot_cmd::split_at_dashes(args).0
+    } else {
+        args
     }
 }
 
@@ -778,11 +791,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
     // mutating action.
     // `amont slot run -- <cmd>`: everything after `--` is the command's own,
     // and `cargo test --help` there is cargo's question, not amont's.
-    let own = if sub == Sub::Slot || sub == Sub::TestSelected {
-        greengate_runtime::slot_cmd::split_at_dashes(args).0
-    } else {
-        args
-    };
+    let own = own_args(sub, args);
     // `cluster sign` runs in a pod: no repository and no 3.x state to move,
     // and its arguments are its own, so that `-h` prints its usage line and
     // an unknown option is named beside it, not beside this whole text.
@@ -800,8 +809,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         println!("{BIN} {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
-    let (flags, valued) = known_flags(sub);
-    if let Some(bad) = unknown_flag(own, flags, valued) {
+    if let Some(bad) = refused_flag(sub, args) {
         eprintln!("{BIN}: unknown flag {bad:?} for `{}`", verb_name(sub));
         eprint!("{USAGE}");
         // A script that parses stdout under `--json` gets a document for the
@@ -1735,6 +1743,87 @@ mod tests {
 
     fn argv(items: &[&str]) -> Vec<OsString> {
         items.iter().map(OsString::from).collect()
+    }
+
+    /// #530: `slot promote` parsed `--reason` and `--to`, its unit tests
+    /// passed, and this allowlist refused both before the verb saw them. The
+    /// forms each verb documents must pass the dispatcher as `run_sub` runs
+    /// it; the verb's module owns the list, so a new flag needs no edit here.
+    #[test]
+    fn the_dispatcher_passes_every_flag_its_verb_parses() {
+        let passes: &[(Sub, &[&str])] = &[
+            (Sub::Slot, &["promote", "9-0", "--reason", "r", "--to=1"]),
+            (Sub::Slot, &["promote", "9-0", "--reason", "r", "--to", "1"]),
+            (Sub::Slot, &["promote", "9-0", "--reason", "-x"]),
+            (
+                Sub::Slot,
+                &[
+                    "run",
+                    "--weight",
+                    "2",
+                    "--now",
+                    "--",
+                    "cargo",
+                    "test",
+                    "--nocapture",
+                ],
+            ),
+            (
+                Sub::Slot,
+                &["run", "--max-wait=5", "--on-timeout", "exit", "--", "true"],
+            ),
+            // After `--` a flag is the command's own.
+            (Sub::Slot, &["run", "--", "cargo", "--reason"]),
+            // The `slot` list is the union of its verbs': the verb's own
+            // parser refuses a flag that is another verb's.
+            (
+                Sub::Slot,
+                &["promote", "9-0", "--reason", "r", "--weight", "2"],
+            ),
+            (Sub::Slots, &["--json"]),
+            (
+                Sub::Land,
+                &[
+                    "--tag",
+                    "v1",
+                    "--json",
+                    "--receipt",
+                    "r",
+                    "--lock-fd",
+                    "3",
+                    "--wait=w",
+                ],
+            ),
+            (
+                Sub::Land,
+                &["--force", "--dry-run", "--detach", "--worker", "--tag=v2"],
+            ),
+            (Sub::TestSelected, &["rust", "--full", "--", "--nocapture"]),
+        ];
+        for (sub, args) in passes {
+            assert_eq!(
+                refused_flag(*sub, &argv(args)),
+                None,
+                "`{} {}` was refused before its verb saw it",
+                verb_name(*sub),
+                args.join(" ")
+            );
+        }
+        let refused: &[(Sub, &[&str])] = &[
+            (Sub::Slot, &["promote", "9-0", "--bogus"]),
+            (Sub::Slots, &["--bogus"]),
+            (Sub::Land, &["--bogus"]),
+            (Sub::TestSelected, &["rust", "--bogus"]),
+        ];
+        for (sub, args) in refused {
+            assert_eq!(
+                refused_flag(*sub, &argv(args)).as_deref(),
+                Some("--bogus"),
+                "`{} {}`",
+                verb_name(*sub),
+                args.join(" ")
+            );
+        }
     }
 
     /// The bug, stated as a property over the whole verb set: a hook argument

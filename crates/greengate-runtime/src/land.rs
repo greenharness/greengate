@@ -351,6 +351,21 @@ impl Options {
     }
 }
 
+/// The flags `land` takes alone. greengate's dispatcher allowlist reads this
+/// list, and [`parse_options`] refuses any other before its `match`.
+pub const SWITCHES: &[&str] = &["--force", "--json", "--dry-run", "--detach", "--worker"];
+
+/// The flags `land` takes with a value; only `--tag` and `--wait` also take
+/// it inline, as `--flag=value`.
+pub const VALUED: &[&str] = &["--tag", "--wait", "--receipt", "--lock-fd"];
+
+fn unknown_argument(word: &str) -> String {
+    format!(
+        "unknown argument `{word}`; takes only [--force] [--json] [--dry-run] \
+         [--tag <name>] [--detach], or --wait <receipt> alone"
+    )
+}
+
 fn parse_options(args: &[OsString]) -> Result<Options, String> {
     let mut options = Options::default();
     let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
@@ -361,6 +376,12 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
     };
     let mut others = 0usize;
     while let Some(a) = it.next() {
+        // The lists first: an arm below is unreachable until its flag is on
+        // `SWITCHES` or `VALUED`, which the dispatcher's allowlist reads too.
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        if name.starts_with('-') && !SWITCHES.contains(&name) && !VALUED.contains(&name) {
+            return Err(unknown_argument(&a));
+        }
         match a.as_str() {
             "--force" => {
                 options.force = true;
@@ -415,12 +436,7 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                 "" => return Err("--wait needs a receipt path".to_string()),
                 path => options.wait = Some(path.to_string()),
             },
-            other => {
-                return Err(format!(
-                    "unknown argument `{other}`; takes only [--force] [--json] [--dry-run] \
-                     [--tag <name>] [--detach], or --wait <receipt> alone"
-                ))
-            }
+            other => return Err(unknown_argument(other)),
         }
     }
     if options.wait.is_some() && others > 0 {
@@ -1766,6 +1782,38 @@ fn push(url: &str, src: &str, dst: &str, lease: Option<&str>, land_env: &str) ->
 
 #[cfg(test)]
 mod tests {
+
+    fn parsed(args: &[&str]) -> Result<super::Options, String> {
+        let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        super::parse_options(&args)
+    }
+
+    /// The dispatcher's allowlist reads `SWITCHES` and `VALUED`: each must
+    /// be a flag `parse_options` takes, and only `--tag` and `--wait` take
+    /// their value inline.
+    #[test]
+    fn each_listed_flag_is_parsed_by_land() {
+        for flag in super::SWITCHES {
+            let args: &[&str] = match *flag {
+                "--worker" => &["--worker", "--receipt", "r", "--lock-fd", "3"],
+                flag => &[flag],
+            };
+            assert!(parsed(args).is_ok(), "land refused its own {flag}");
+        }
+        for flag in super::VALUED {
+            let value = if *flag == "--lock-fd" { "3" } else { "v" };
+            assert!(
+                parsed(&[flag, value]).is_ok(),
+                "land refused its own {flag}"
+            );
+        }
+        assert!(parsed(&["--tag=v1"]).is_ok());
+        assert!(parsed(&["--wait=w"]).is_ok());
+        for word in ["--receipt=x", "--lock-fd=3", "--force=1", "--bogus", "-f"] {
+            let why = parsed(&[word]).err().unwrap_or_default();
+            assert!(why.starts_with("unknown argument"), "{word}: {why}");
+        }
+    }
 
     /// An ask-back ends on where to answer and the same land to run again,
     /// whole: `tail -n1` reads the command, a tag included.
