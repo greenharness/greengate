@@ -1076,17 +1076,75 @@ pub enum Ended<B> {
 /// on every end. A caller that heartbeats a lease or charges its own
 /// budgets while it waits uses this.
 pub fn wait_in_line_paced<B>(
-    mut waiter: Waiter,
+    waiter: Waiter,
     bounds: WaitBounds,
     on_wait: impl FnMut(&Queue),
     pause: impl FnMut(Pause<'_>) -> ControlFlow<B>,
 ) -> Result<Lease, Ended<B>> {
-    let joined = Instant::now();
+    wait_in_line_clocked(waiter, bounds, &SystemClock::new(), on_wait, pause)
+}
+
+/// The clocks a wait in line reads (ADR-0022), for a caller that owns its
+/// time: [`wait_in_line_clocked`] asks it, and composes the stall rule's
+/// inputs itself, the admission stamp included.
+///
+/// A clock is read up to twice per poll (the stall check, then the ceiling).
+/// A read has no side effect: a test clock moves only when its caller's pause
+/// moves it, never because it was read.
+pub trait LineClock {
+    /// Time since an origin of the clock's own. It never goes back: the
+    /// waiter's own marks rest on it, so a laptop's sleep or a step of the
+    /// wall clock cannot make a moving line look stalled.
+    fn monotonic(&self) -> Duration;
+    /// Milliseconds since the epoch, compared with the `admitted-at` stamp
+    /// other processes write on their wall clocks.
+    fn wall_ms(&self) -> u128;
+}
+
+/// The real clocks: an [`Instant`] origin and [`now_ms`].
+struct SystemClock(Instant);
+
+impl SystemClock {
+    fn new() -> SystemClock {
+        SystemClock(Instant::now())
+    }
+}
+
+impl LineClock for SystemClock {
+    fn monotonic(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn wall_ms(&self) -> u128 {
+        now_ms()
+    }
+}
+
+/// [`wait_in_line_paced`] on the caller's `clock`: the same loop, the same
+/// stall rule, failure count and ceiling (ADR-0022). The wait's time is
+/// `clock`'s [`LineClock::monotonic`] since this call, and the last admission
+/// is read from the slot directory's stamp on every read, as
+/// [`wait_in_line_paced`] does on the real clocks. A caller whose pause only
+/// pretends to wait (a test moving its own clock) uses this.
+pub fn wait_in_line_clocked<B>(
+    mut waiter: Waiter,
+    bounds: WaitBounds,
+    clock: &(impl LineClock + ?Sized),
+    on_wait: impl FnMut(&Queue),
+    pause: impl FnMut(Pause<'_>) -> ControlFlow<B>,
+) -> Result<Lease, Ended<B>> {
+    let joined = clock.monotonic();
     let dir = waiter.dir.clone();
     wait_in_line_with(
         bounds,
         || waiter.poll(),
-        || (joined.elapsed(), now_ms(), admitted_at(&dir)),
+        || {
+            (
+                clock.monotonic().saturating_sub(joined),
+                clock.wall_ms(),
+                admitted_at(&dir),
+            )
+        },
         pause,
         on_wait,
     )
@@ -3196,6 +3254,168 @@ mod tests {
             run_line(bounds, polls, None),
             Err(LineEnd::Ceiling { .. })
         ));
+    }
+
+    /// A [`LineClock`] a test moves by hand, counting its reads: reading it
+    /// moves nothing.
+    struct HandClock {
+        monotonic: std::cell::Cell<Duration>,
+        wall_ms: std::cell::Cell<u128>,
+        reads: std::cell::Cell<u32>,
+    }
+
+    impl HandClock {
+        fn at(wall_ms: u128) -> HandClock {
+            HandClock {
+                monotonic: std::cell::Cell::new(Duration::ZERO),
+                wall_ms: std::cell::Cell::new(wall_ms),
+                reads: std::cell::Cell::new(0),
+            }
+        }
+
+        fn advance(&self, monotonic: Duration, wall_ms: u128) {
+            self.monotonic.set(self.monotonic.get() + monotonic);
+            self.wall_ms.set(self.wall_ms.get() + wall_ms);
+        }
+    }
+
+    impl LineClock for HandClock {
+        fn monotonic(&self) -> Duration {
+            self.reads.set(self.reads.get() + 1);
+            self.monotonic.get()
+        }
+
+        fn wall_ms(&self) -> u128 {
+            self.wall_ms.get()
+        }
+    }
+
+    /// A slot directory whose one slot is held, with the last admission
+    /// stamped at `admitted_ms`, and a waiter behind it: the holder is
+    /// returned so the slot stays held.
+    fn a_full_line(tag: &str, admitted_ms: u128) -> (Lease, Waiter) {
+        let d = scratch(tag);
+        let mut holder = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "h")).unwrap();
+        let held = granted(holder.poll_with(idle(WALL0)).unwrap());
+        fs::write(d.join("admitted-at"), admitted_ms.to_string()).unwrap();
+        let waiter = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "w")).unwrap();
+        (held, waiter)
+    }
+
+    /// Waits `waiter` in line on `clock` with a 10 s window: each pause moves
+    /// the clock by `step` (monotonic, wall ms), and the caller ends the wait
+    /// itself after `pauses` pauses. Returns how it ended and the pauses taken.
+    fn wait_on_hand_clock(
+        waiter: Waiter,
+        clock: &HandClock,
+        step: (Duration, u128),
+        pauses: usize,
+    ) -> (Result<Lease, Ended<()>>, usize) {
+        let bounds = WaitBounds {
+            window: Some(Duration::from_secs(10)),
+            ceiling: Duration::from_secs(3600),
+        };
+        let mut taken = 0;
+        let ended = wait_in_line_clocked(
+            waiter,
+            bounds,
+            clock,
+            |_| {},
+            |_| {
+                if taken == pauses {
+                    return ControlFlow::Break(());
+                }
+                taken += 1;
+                clock.advance(step.0, step.1);
+                ControlFlow::Continue(())
+            },
+        );
+        (ended, taken)
+    }
+
+    /// The caller's clock drives the stall rule: a held slot and no admission
+    /// end the wait after 10 s of that clock, with no real wait, and the
+    /// clock is read at most twice a poll.
+    #[test]
+    fn a_wait_on_the_callers_clock_stalls_on_that_clock() {
+        let (_held, waiter) = a_full_line("clocked-stall", WALL0);
+        let clock = HandClock::at(WALL0);
+        let real = Instant::now();
+        let (ended, pauses) =
+            wait_on_hand_clock(waiter, &clock, (Duration::from_secs(1), 1_000), 100);
+        match ended {
+            Err(Ended::Line(LineEnd::Stalled { window, position })) => {
+                assert_eq!((window, position), (Duration::from_secs(10), 0));
+            }
+            other => panic!("expected a stall, got {other:?}"),
+        }
+        assert_eq!(pauses, 10, "the stall comes at the 10 s window");
+        let polls = u32::try_from(pauses).unwrap() + 1;
+        assert!(
+            clock.reads.get() <= 2 * polls + 1,
+            "{} reads for {polls} polls",
+            clock.reads.get()
+        );
+        assert!(real.elapsed() < Duration::from_secs(5), "no real wait");
+    }
+
+    /// A wall clock that jumps an hour a poll while the monotonic clock moves
+    /// a second does not fake a stall: the waiter's own idle time is on the
+    /// monotonic clock, even with the last admission an hour back.
+    #[test]
+    fn a_jumping_wall_clock_does_not_stall_a_clocked_wait() {
+        let (_held, waiter) = a_full_line("clocked-jump", WALL0 - 3_600_000);
+        let clock = HandClock::at(WALL0);
+        let (ended, pauses) =
+            wait_on_hand_clock(waiter, &clock, (Duration::from_secs(1), 3_600_000), 5);
+        assert!(matches!(ended, Err(Ended::Caller(()))), "{ended:?}");
+        assert_eq!(pauses, 5);
+    }
+
+    /// A stamp ahead of the caller's wall clock counts as an admission just
+    /// now: past the window on the monotonic clock, the wait has not stalled.
+    #[test]
+    fn a_stamp_ahead_of_the_callers_clock_does_not_stall_early() {
+        let (_held, waiter) = a_full_line("clocked-ahead", WALL0 + 3_600_000);
+        let clock = HandClock::at(WALL0);
+        let (ended, pauses) = wait_on_hand_clock(waiter, &clock, (Duration::from_secs(1), 0), 20);
+        assert!(matches!(ended, Err(Ended::Caller(()))), "{ended:?}");
+        assert_eq!(pauses, 20);
+    }
+
+    /// The ceiling counts the caller's monotonic time since the wait began,
+    /// not the clock's own origin, and not its wall clock.
+    #[test]
+    fn a_clocked_wait_ends_at_its_ceiling_from_its_own_start() {
+        let (_held, waiter) = a_full_line("clocked-ceiling", WALL0);
+        let clock = HandClock::at(WALL0);
+        clock.advance(Duration::from_secs(86_400), 0); // an origin a day back
+        let bounds = WaitBounds {
+            window: None,
+            ceiling: Duration::from_secs(30),
+        };
+        let mut pauses = 0;
+        let ended = wait_in_line_clocked(
+            waiter,
+            bounds,
+            &clock,
+            |_| {},
+            |_| {
+                pauses += 1;
+                if pauses > 100 {
+                    return ControlFlow::Break(());
+                }
+                clock.advance(Duration::from_secs(1), 3_600_000);
+                ControlFlow::Continue(())
+            },
+        );
+        match ended {
+            Err(Ended::Line(LineEnd::Ceiling { waited })) => {
+                assert_eq!(waited, Duration::from_secs(30));
+            }
+            other => panic!("expected the ceiling, got {other:?}"),
+        }
+        assert_eq!(pauses, 30);
     }
 
     /// What a paced wait saw, in order: `on_wait`'s positions and each pause.
