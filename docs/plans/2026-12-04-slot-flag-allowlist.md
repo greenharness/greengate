@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f12-slot-flag-allowlist
 repos: [greengate]
 adrs: []
@@ -20,7 +20,7 @@ plan-id: p-01M90N5GT1HNF23CENRMZNR79N
 
 ```
 before                                after
-main.rs known_flags(Slot)             slot_cmd::SWITCHES, slot_cmd::VALUED
+main.rs known_flags(Slot)             slot_cmd::SLOT_SWITCHES, SLOT_VALUED
   ["--reason","--to",...]  (a copy)     (RUN_VALUED ++ PROMOTE_VALUED)
 slot_cmd parse_promote                  |                |
   match "--reason" | "--to"         main.rs reads   parse_promote gates
@@ -41,7 +41,7 @@ A flag added to `slot`, `slots`, `land` or `test-selected` cannot be refused by 
 - greengate: backend, lang:rust (unix, tui left out: no output, flag or exit code changes)
 
 ## Behaviour
-- `crates/greengate-runtime/src/slot_cmd.rs` keeps `RUN_SWITCHES` (`--now`), `RUN_VALUED` (`--weight`, `--max-wait`, `--on-timeout`) and `PROMOTE_VALUED` (`--reason`, `--to`) as separate consts, and exports `SWITCHES` (the switches of every `slot` verb) and `VALUED` (`RUN_VALUED` then `PROMOTE_VALUED`, joined by a small `const fn` into an array sized `RUN_VALUED.len() + PROMOTE_VALUED.len()`), so each flag is written once, in its own verb's list. The private `SWITCHES` and `VALUED` that are `slot run`'s today are renamed `RUN_SWITCHES` and `RUN_VALUED`; the exported names mean the union. `slot run`'s `parse` reads `RUN_SWITCHES` and `RUN_VALUED` as today. `parse_promote` refuses a `-` word not in `PROMOTE_VALUED` before its `match`, with today's text, `unknown argument {flag:?}`; a new `match` arm is unreachable until its flag is listed. In every parser the gate runs at the loop's head only, so a value an arm consumes (`--reason -x`) and the words after `--` (split off before the parser) never reach it; a parser test pins `--reason -x`. Promote still splits on `=` only in a word that starts with `--` (slot_cmd.rs:220-222); `run` still splits on any `=`. `slots_command` checks its own arguments against an exported `SLOTS_SWITCHES` (`--json`), where it compares with `--json` today.
+- `crates/greengate-runtime/src/slot_cmd.rs` keeps `RUN_SWITCHES` (`--now`), `RUN_VALUED` (`--weight`, `--max-wait`, `--on-timeout`) and `PROMOTE_VALUED` (`--reason`, `--to`) as separate consts, and exports `SLOT_SWITCHES` (the switches of every `slot` verb) and `SLOT_VALUED` (`RUN_VALUED` then `PROMOTE_VALUED`, joined by a small `const fn` into an array sized `RUN_VALUED.len() + PROMOTE_VALUED.len()`), so each flag is written once, in its own verb's list. The private `SWITCHES` and `VALUED` that are `slot run`'s today are renamed `RUN_SWITCHES` and `RUN_VALUED`; the exported `SLOT_*` names mean the union. `slot run`'s `parse` reads `RUN_SWITCHES` and `RUN_VALUED` as today. `parse_promote` refuses a `-` word not in `PROMOTE_VALUED` before its `match`, with today's text, `unknown argument {flag:?}`; a new `match` arm is unreachable until its flag is listed. In every parser the gate runs at the loop's head only, so a value an arm consumes (`--reason -x`) and the words after `--` (split off before the parser) never reach it; a parser test pins `--reason -x`. Promote still splits on `=` only in a word that starts with `--` (slot_cmd.rs:220-222); `run` still splits on any `=`. `slots_command` checks its own arguments against an exported `SLOTS_SWITCHES` (`--json`), where it compares with `--json` today.
 - `crates/greengate-runtime/src/land.rs` exports `SWITCHES` (`--force`, `--json`, `--dry-run`, `--detach`, `--worker`) and `VALUED` (`--tag`, `--wait`, `--receipt`, `--lock-fd`). `parse_options` refuses a `-` word whose name (before any `=`) is not on either list, before its `match`, with today's refusal text; `--receipt=x` and `--lock-fd=3` still fail in the `match` as today (only `--tag=` and `--wait=` take `=`), pinned by a test. The dispatcher passes `land` the whole argument list (it strips at `--` only for `slot` and `test-selected`), so the gate sees the words the dispatcher saw. Each parser also gets a committed test that every listed flag is accepted.
 - `crates/greengate-runtime/src/test_select.rs` exports `SWITCHES` (`--full`) and gates its loop the same way, with today's `unknown flag {other:?}` text.
 - `known_flags` in `crates/greengate/src/main.rs` returns those consts for `Sub::Slot`, `Sub::Slots`, `Sub::Land` and `Sub::TestSelected`; its other arms are unchanged.
@@ -67,5 +67,11 @@ A flag added to `slot`, `slots`, `land` or `test-selected` cannot be refused by 
 
 ## Outcome
 `slot`, `slots`, `land` and `test-selected` own their flag lists; `known_flags` reads them and `refused_flag` is shared by `run_sub` and the dispatcher test. No flag, message or exit code changed. The Picture still shows only the `slot` path (carried backend finding).
+
+## Implementation review
+- implementation-review (opus): round 1 approve-with-changes (status, pilot shows the built binary, tautological assert, suite row as gate), all fixed; delta approve-with-changes, Behaviour renamed to `SLOT_*` here (103k, 86 s).
+- code-review lang:rust (sonnet): round 1 approve-with-changes (`SLOT_*` rename fixed; literal `VALUED` and the split-name text kept deliberate); delta approve (42k, 29 s).
+- code-review backend (sonnet): approve (53k, 27 s); cross-verb refusal pinned in the parser test; the gate-only test gap kept deliberate (Decision log).
+- Candidates: 8 `names.reveal-intent` hits, all fine (short names in tiny scopes and closures).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=99b5cc37d129 -->
