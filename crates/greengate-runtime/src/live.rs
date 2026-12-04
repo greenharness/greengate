@@ -842,7 +842,10 @@ fn heartbeat(settings: crate::config::Settings, weak: Weak<Stage>) {
                         announce.push(format!("running {}, log {}\n", s.name, c.tmp.display()));
                     }
                 }
-                if elapsed >= s.next_beat {
+                // `next_beat` stays in plain seconds, so the first beat is
+                // still told by its value; only the comparison is scaled,
+                // like the announce above (shortened in a test build only).
+                if ran >= crate::clock::scaled(std::time::Duration::from_secs(s.next_beat)) {
                     let first = s.next_beat == HEARTBEAT_SECS;
                     s.next_beat += HEARTBEAT_SECS;
                     due.push((row_of(s, now, elapsed as f64), first));
@@ -1438,6 +1441,15 @@ mod tests {
                 "{withheld:?}"
             );
         }
+    }
+
+    /// A stage inside a rehearsal snapshot withholds the way out, and any
+    /// other stage offers it: each arm of the one decision `Stage::begin`
+    /// makes, so a swap of the two fails here.
+    #[test]
+    fn the_way_out_is_withheld_in_a_snapshot_and_offered_elsewhere() {
+        assert!(matches!(WayOut::for_snapshot(true), WayOut::Withheld));
+        assert!(matches!(WayOut::for_snapshot(false), WayOut::Offered));
     }
 
     /// Under load the region counts toward the stretched budget and says
