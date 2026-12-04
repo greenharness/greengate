@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f16-rehearsal-stop-flake
 repos: [greengate]
 adrs: []
@@ -29,7 +29,11 @@ No production change. The other gated-suite tests (`a_newer_commit_cancels…`, 
 
 ## Verification
 - `rehearsal::stop_cancels_the_worker_and_removes_its_snapshot`, 10 runs in a row on an idle host. Expected 10 passes. Actual: 10 of 10.
-- Race proof: with a temporary 3 s sleep before `--stop` (past the old 2 s wait), the old fixed-2 s gate fails with "no rehearsal is running in this worktree" and the release-file gate passes. The sleep is removed afterwards. Actual: the old gate failed at the `runs == 0` assertion ("the killed suite never reached its log line", left: 1), the new gate passed.
+- Race proof: with a temporary 3 s sleep before `--stop` (past the old 2 s wait), the old fixed-2 s gate fails and the release-file gate passes. The sleep is removed afterwards. Actual: the old gate failed at the `runs == 0` assertion ("the killed suite never reached its log line", left: 1), the new gate passed.
 - Under load (one `yes >/dev/null` per core) 50 runs. Expected 50 passes. Afterwards `pgrep -f gate.js` finds nothing. Actual: 50 of 50 with 12 busy loops; no `gate.js` process left.
+
+## Implementation review
+- implementation-review (opus): round 1 approve-with-changes, delta approve; fixed the three `let _ =` reasons (blocking) and the "runs was 1" wording.
+- lang:rust (sonnet): round 1 approve-with-changes, delta approve-with-changes; fixed the guard's needless sleep and `///`; `deliberate: the guard comment's rustfmt placement is cosmetic`; `{:?}` path quoting carried (ASCII temp paths).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=96e0610ed633 -->
