@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f27-refusal-hint-names-relais-slots
 repos: [greengate]
 adrs: [ADR-0073]
@@ -74,17 +74,24 @@ one naming a command that does not exist.
 
 ## Phases
 
-- [ ] Phase 1 — `refused_line_with`, `refused_line` delegating to it, tests over every `Refusal` variant with no wildcard arm (in `marker.rs`, where the `#[non_exhaustive]` enum allows it), replacing the first approach's test and rustdoc: `crates/greenharness-slots/src/marker.rs`, `crates/greenharness-slots/src/lib.rs`, `changes/refusal-hint-names-own-command.md`, `docs/programmes/follow-ups/f27-refusal-hint-names-relais-slots.md`
+- [x] Phase 1 — `refused_line_with`, `refused_line` delegating to it, tests over every `Refusal` variant with no wildcard arm (in `marker.rs`, where the `#[non_exhaustive]` enum allows it), replacing the first approach's test and rustdoc: `crates/greenharness-slots/src/marker.rs`, `crates/greenharness-slots/src/lib.rs`, `changes/refusal-hint-names-own-command.md`, `docs/programmes/follow-ups/f27-refusal-hint-names-relais-slots.md`
 
 ## Verification
 
 | Input | Expected | Actual |
 |---|---|---|
-| unit test: `refused_line_with("relais", None, …)` over every `Refusal` variant, an exhaustive match | exact hint per reason (exact two lines for `bare`); no `see:`; `malformed`/`unknown_lease` unchanged; prefix `relais:` | pending |
-| unit test: `refused_line_with("x", Some("x y"), …)`; `Some("")` and `Some("  ")` | the five end `; see: x y`; a blank survey gives the `None` line exactly | pending |
-| existing `refused_line("greengate", …)` tests and `every_hint_fits_80_columns` (extended to the new function) | unchanged expected text, all pass | pending |
-| `cargo test -p greenharness-slots`; `cargo test -p greengate-runtime` and `slot_run` | all pass, no edit to greengate's expected text | pending |
-| `cargo clippy -p greenharness-slots --all-targets -- -D warnings` | exit 0 | pending |
+| unit test: `refused_line_with("relais", None, …)` over every `Refusal` variant, an exhaustive match | exact hint per reason (exact two lines for `bare`); no `see:`; `malformed`/`unknown_lease` unchanged; prefix `relais:` | `a_caller_with_no_survey_names_no_command` passes: exact hint per reason, exact `bare` two lines |
+| unit test: `refused_line_with("x", Some("x y"), …)`; `Some("")` and `Some("  ")` | the five end `; see: x y`; a blank survey gives the `None` line exactly | `a_caller_names_its_own_survey` and `a_blank_survey_is_no_survey` pass |
+| existing `refused_line("greengate", …)` tests and `every_hint_fits_80_columns` (extended to the new function) | unchanged expected text, all pass | pass; no assertion line removed against main (`git diff origin/main` shows none) |
+| `cargo test -p greenharness-slots`; `cargo test -p greengate-runtime` and `slot_run` | all pass, no edit to greengate's expected text | greenharness-slots 134 passed; greengate-runtime `slot` 30 passed; `slot_run` 17 passed |
+| `cargo clippy -p greenharness-slots --all-targets -- -D warnings` | exit 0 | exit 0; `cargo doc -p greenharness-slots --no-deps` exit 0 |
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes on the first approach (`_ =>` arm, fixed); Delta approve-with-changes, 3 low (tick, Actual: done here; delegation test: deliberate, existing greengate tests pin the bytes); interdiff below.
+- unix, tui (sonnet): round 1 found ADR-0073 broken, which reshaped the plan; Delta approve. backend: approve, then approve.
+- lang:rust (sonnet): Delta approve-with-changes: wildcard fixed; `survey` printed as given, documented; 80 columns with `Some` deliberate (covered through `refused_line`).
+- architect (sonnet): approve; mislabelled rustdoc example fixed in 30f58520.
 
 ## Decision log
 
