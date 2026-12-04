@@ -313,9 +313,9 @@ jobs:
   # `pre-push-run-tests-js`: main runs the tests with a JSON reporter, not
   # the push gate's command. Setup, once per repository (see
   # https://greenharness.github.io/greengate/ci.html#signing-mains-evidence):
-  # an ed25519 key whose private half is the
-  # secret ATTEST_SIGNING_KEY in the repository's Actions secrets (Settings, Actions, Secrets), and whose public
-  # half is a `ci@main namespaces="greensummit" ssh-ed25519 …` line in
+  # an ed25519 key whose private half is the secret ATTEST_SIGNING_KEY in
+  # the repository's Actions secrets (Settings, Actions, Secrets), and whose
+  # public half is a `ci@main namespaces="greensummit" ssh-ed25519 …` line in
   # .forgejo/allowed_signers. Without them this job fails and main is red. Two
   # main runs may push the notes ref at once: the action retries a rejected
   # push (attempts, default 5). Trust: a branch of this repository
@@ -352,8 +352,8 @@ jobs:
             *)
               echo "::error::ci-main-js not signed (status: ${STATUS:-none}); releases of this tree refuse"
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
-              echo "  .forgejo/allowed_signers (see https://greenharness.github.io/greengate/ci.html#signing-mains-evidence)," >&2
-              echo "  then re-run this job" >&2
+              echo "  .forgejo/allowed_signers, then re-run this job; see" >&2
+              echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
               exit 1
               ;;
           esac
@@ -504,7 +504,6 @@ jobs:
                   '+refs/notes/greensummit:refs/notes/greensummit' 2>&1) || rc=128
               fi
               if [ "$rc" = 0 ]; then
-                rc=0
                 err=$(git notes --ref greensummit list "$tree" 2>&1 > /dev/null) || rc=$?
                 case $rc in
                   0)
@@ -533,7 +532,8 @@ jobs:
                 echo "main's CI passed tree ${tree:0:7} but signed no ci-main-js note." >&2
                 echo "why: main's sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
                 echo "next: set ATTEST_SIGNING_KEY if unset, re-run main's sign" >&2
-                echo "  job, then this release (see "+U+")" >&2
+                echo "  job, then this release; see" >&2
+                echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
                 return 1
               fi
               echo "waiting for the ci-main-js note on tree ${tree:0:7} ($((now - start))/$2 s)" >&2
@@ -546,8 +546,8 @@ jobs:
           gg_signed_note "$(git rev-parse 'HEAD^{tree}')" 900 30
           echo "sha=$sha" >> "${GITHUB_OUTPUT:-/dev/null}"
       # greensummit verifies the note against the tagged tree's
-      # .forgejo/allowed_signers: signed by ci@main, on linux. In `js` an empty answer
-      # only re-runs a test; here it refuses the release.
+      # .forgejo/allowed_signers: signed by ci@main, on linux. In `js` an
+      # empty answer only re-runs a test; here it refuses the release.
       - id: signed
         uses: https://github.com/greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
         with:

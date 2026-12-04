@@ -857,12 +857,13 @@ fn an_rnd_release_waits_for_main_s_ci_main_js_note() {
         "signed no ci-main-js note.",
         "why: main's sign job failed, or ATTEST_SIGNING_KEY is unset.",
         "next: set ATTEST_SIGNING_KEY if unset, re-run main's sign",
-        "job, then this release",
+        "  job, then this release; see",
+        "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence",
     ] {
         assert!(run.stderr.contains(want), "{want}: {}", run.stderr);
     }
     // The snippet's own lines (ASCII) fit 80 columns; git's are not ours.
-    let ours = ["waiting ", "main's ", "why: ", "next: ", "  main's"];
+    let ours = ["waiting ", "main's ", "why: ", "next: ", "  job", "  https"];
     assert!(
         run.stderr
             .lines()
@@ -871,6 +872,7 @@ fn an_rnd_release_waits_for_main_s_ci_main_js_note() {
         "a line wider than 80 columns: {}",
         run.stderr
     );
+    assert!(!run.stderr.contains("+U+"), "{}", run.stderr);
 
     // A note on the tree that names other gates, or a longer name: refused
     // on the first look (wait 0), saying the note names no ci-main-js.
