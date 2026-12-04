@@ -1202,8 +1202,8 @@ fn prestage(
     // second; a rehearsal already running, which it follows, started
     // earlier, and its records count too (f34). The window is a wall-clock
     // second: another run of the same tree ending in this second counts as
-    // this one, and a clock stepped back hides a record, which reads as
-    // `unknown`, never as passed.
+    // this one (a stamp in this second reads as passed, f37), and a clock
+    // stepped back hides a record, which reads as `unknown`.
     let since = match before {
         Some((_, started, true)) => started.min(crate::gate_evidence::now()),
         _ => crate::gate_evidence::now(),
