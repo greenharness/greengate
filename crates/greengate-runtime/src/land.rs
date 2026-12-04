@@ -153,10 +153,10 @@ pub struct Report {
 fn unpassed_field(unpassed: &[crate::land_outcomes::Unpassed]) -> String {
     let items: Vec<String> = unpassed
         .iter()
-        .map(|u| {
+        .map(|entry| {
             json::object(&[
-                json::string_field("gate", &u.gate),
-                json::string_field("outcome", u.outcome.as_str()),
+                json::string_field("gate", &entry.gate),
+                json::string_field("outcome", entry.outcome.as_str()),
             ])
         })
         .collect();
@@ -586,12 +586,12 @@ pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec
     use crate::land_outcomes::UnpassedOutcome;
     let all_unknown = unpassed
         .iter()
-        .all(|u| u.outcome == UnpassedOutcome::Unknown);
+        .all(|entry| entry.outcome == UnpassedOutcome::Unknown);
     if unpassed.len() > 1 && all_unknown {
         let names: Vec<String> = unpassed
             .iter()
             .take(SUMMARY_NAMES)
-            .map(|u| crate::ui::printable(&u.gate))
+            .map(|entry| crate::ui::printable(&entry.gate))
             .collect();
         let more = match unpassed.len().saturating_sub(SUMMARY_NAMES) {
             0 => String::new(),
@@ -604,11 +604,11 @@ pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec
     }
     unpassed
         .iter()
-        .map(|u| {
+        .map(|entry| {
             format!(
                 "gate {} did not pass ({})",
-                crate::ui::printable(&u.gate),
-                u.outcome.as_str()
+                crate::ui::printable(&entry.gate),
+                entry.outcome.as_str()
             )
         })
         .collect()
