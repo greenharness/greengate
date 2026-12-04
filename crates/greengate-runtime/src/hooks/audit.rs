@@ -1553,7 +1553,7 @@ fn requirements_answer(
             Some(pins) => {
                 let held = provenance(&pins, &[]);
                 if held.sent.is_empty() {
-                    say_nothing_public(&prefix, &held.private, true);
+                    say_nothing_public(&prefix, &held.private, Some(NOTHING_PUBLIC_NEXT));
                     return held_back("no PyPI package to audit");
                 }
                 let sent: std::collections::BTreeSet<&str> =
@@ -1616,7 +1616,8 @@ fn requirements_answer(
                     }
                     if held.sent.is_empty() {
                         // An unproven warning above already gave a Next line.
-                        say_nothing_public(&prefix, &held.private, held.unproven.is_empty());
+                        let next = held.unproven.is_empty().then_some(NOTHING_PUBLIC_NEXT);
+                        say_nothing_public(&prefix, &held.private, next);
                         return held_back("no PyPI package to audit");
                     }
                     let sent: std::collections::BTreeSet<&str> =
@@ -1679,10 +1680,18 @@ fn requirements_answer(
     }
 }
 
+/// The Next line of a directory none of whose pins can be sent.
+const NOTHING_PUBLIC_NEXT: &str =
+    "Next: none if every package is private; else check its `# from` lines";
+
 /// What a directory says when none of its pins can be sent: the private
-/// names held, then that the audit did not run, with a Next line when
-/// `next` (no earlier warning gave one).
-fn say_nothing_public(prefix: &str, private: &std::collections::BTreeSet<String>, next: bool) {
+/// names held, then that the audit did not run, with `next` under it when
+/// no earlier warning gave one.
+fn say_nothing_public(
+    prefix: &str,
+    private: &std::collections::BTreeSet<String>,
+    next: Option<&str>,
+) {
     if !private.is_empty() {
         let names: Vec<String> = private.iter().map(|n| printable(n)).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1690,12 +1699,9 @@ fn say_nothing_public(prefix: &str, private: &std::collections::BTreeSet<String>
     }
     let did_not_run =
         format!("audit-python: {prefix}no PyPI package to audit — the audit did NOT run");
-    if next {
-        common::warn(&format!(
-            "{did_not_run}\n  Next: none if every package is private; else check its `# from` lines"
-        ));
-    } else {
-        common::warn(&did_not_run);
+    match next {
+        Some(next) => common::warn(&format!("{did_not_run}\n  {next}")),
+        None => common::warn(&did_not_run),
     }
 }
 
