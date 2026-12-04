@@ -457,6 +457,69 @@ fn land_runs_the_gate_before_the_push_and_the_push_does_not_repeat_it() {
     assert!(!ran.stderr.contains("did not pass"), "{}", ran.stderr);
 }
 
+/// f36: the gate's evidence is lost between the pre-stage's rehearsal and
+/// land's read (the `GREENGATE_TEST_LOSE_EVIDENCE` seam). The owed gate reads
+/// `unknown`, never `passed`; the push hook then refuses and nothing moves.
+#[test]
+fn a_lost_note_names_the_owed_gate_unknown() {
+    if missing("node") {
+        return;
+    }
+    let (fx, log) = land_fixture(0);
+    let ran = crate::land::land_env(
+        &fx,
+        &["--json"],
+        None,
+        &[("GREENGATE_TEST_LOSE_EVIDENCE", "1")],
+    );
+    assert_eq!(ran.code, 1, "refused: {}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("test seam GREENGATE_TEST_LOSE_EVIDENCE set"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("evidence-missing"), "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .contains("\"unpassed\":[{\"gate\":\"pre-push-suite\",\"outcome\":\"unknown\"}]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        !ran.stdout.contains("\"outcome\":\"passed\""),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(
+        runs(&log),
+        1,
+        "the pre-stage ran it once, the hook never: {}",
+        ran.stderr
+    );
+    let pushed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&fx.bare)
+        .args(["rev-parse", "--verify", "-q", "refs/heads/feat/gated"])
+        .output()
+        .expect("git");
+    assert!(!pushed.status.success(), "nothing was pushed");
+}
+
+/// f36 control: the same land without the seam reports no unpassed gate, so
+/// the `unknown` above comes from the lost evidence and not the fixture.
+#[test]
+fn without_the_seam_the_same_land_reports_nothing_unpassed() {
+    if missing("node") {
+        return;
+    }
+    let (fx, log) = land_fixture(0);
+    let ran = crate::land::land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("\"unpassed\":[]"), "{}", ran.stdout);
+    assert_eq!(runs(&log), 1, "{}", ran.stderr);
+}
+
 /// f34: a `warn` gate that fails in the pre-stage does not stop the land,
 /// and the land says so: a line before the verdict, and `gates.unpassed`.
 #[test]

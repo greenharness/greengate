@@ -89,6 +89,16 @@ pub(crate) fn head(fx: &Fx) -> String {
 }
 
 pub(crate) fn land_with(fx: &Fx, args: &[&str], path_prefix: Option<&std::path::Path>) -> Ran {
+    land_env(fx, args, path_prefix, &[])
+}
+
+/// [`land_with`] with extra environment variables for the land process.
+pub(crate) fn land_env(
+    fx: &Fx,
+    args: &[&str],
+    path_prefix: Option<&std::path::Path>,
+    env: &[(&str, &str)],
+) -> Ran {
     let mut cmd = crate::common::amont_cmd();
     cmd.arg("land")
         .args(args)
@@ -103,6 +113,7 @@ pub(crate) fn land_with(fx: &Fx, args: &[&str], path_prefix: Option<&std::path::
         .expect("PATH");
         cmd.env("PATH", joined);
     }
+    cmd.envs(env.iter().copied());
     let out = cmd.output().expect("run amont land");
     Ran {
         code: out.status.code().unwrap_or(-1),

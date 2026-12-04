@@ -1215,6 +1215,21 @@ fn prestage(
     if let Some(sig) = signal_of(&status) {
         return Staged::ended(owed, PrestageState::Interrupted, Prestage::Interrupted(sig));
     }
+    // Test seam (f36): lose the evidence between the rehearsal and gather's
+    // read. Presence-only; compiled out without `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("GREENGATE_TEST_LOSE_EVIDENCE").is_some() {
+        eprintln!(
+            "greengate: test seam GREENGATE_TEST_LOSE_EVIDENCE set; removing gate evidence notes"
+        );
+        if let Err(why) = crate::land_outcomes::lose_evidence(sha) {
+            return Staged::refused(
+                owed,
+                PrestageState::Refused,
+                format!("test seam GREENGATE_TEST_LOSE_EVIDENCE failed: {why}; nothing was pushed"),
+            );
+        }
+    }
     // An exit 1 is an ask-back when a blocking selector wrote a request for
     // this tree during the pre-stage; any other exit keeps its meaning.
     let asked = status.code() == Some(1)
