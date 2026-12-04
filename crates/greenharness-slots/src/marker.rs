@@ -342,14 +342,16 @@ pub fn refused_line(bin: &str, marker: &Marker) -> Option<String> {
 /// ends the `bare`, `dead_pid`, `slot_free`, `io` and `bad_record` hints as
 /// `; see: <survey>`, and with `None` (or a blank command) those hints are
 /// the reason alone. A tool's messages name only its own commands (decisions
-/// ADR-0073), so a caller with no survey of the slot holders passes `None`.
-/// The `bare` reason still names greengate and relais releases; that is a
-/// version fact, not a command:
+/// ADR-0073), so a caller with no survey of the slot holders passes `None`:
 ///
 /// ```text
 /// relais: GREENHARNESS_HOST_SLOT=held:9-0 names no live lease (dead_pid); queueing
 ///   its holder has ended
 /// ```
+///
+/// The `bare` hint still names greengate and relais releases; that is a
+/// version fact, not a command. `survey` is the caller's own text, normally a
+/// fixed command, and is printed as given.
 ///
 /// The control and invisible format characters of the value are escaped
 /// first, then it is cut to 64 characters, so a hand-set value can neither
