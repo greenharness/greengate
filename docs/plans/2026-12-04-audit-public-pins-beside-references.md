@@ -150,7 +150,10 @@ Observed before the push (input → expected → actual):
   with `1 direct reference not sent (requirements.txt line 1) — their own
   dependencies NOT checked`, NOT fully checked, 12 findings named; `v1.0.0`
   tag exit 1, refused on the same 12 (on main the file read "did NOT run").
-  The line was split in two after the review (80 columns, its/their).
+  The line was split in two after the review (80 columns, its/their); the
+  pilot re-run on the final binary prints `1 direct reference not sent
+  (requirements.txt line 1)` then `its own dependencies NOT checked`,
+  branch exit 0, tag exit 1 on the same 12.
 - After review: a clean tag beside a reference → gap, exit 0 → exit 0;
   each kept input is exactly `six==1.16.0`; a reference beside only
   another index's pins → "no PyPI package to audit", nothing sent → as
@@ -162,6 +165,7 @@ Observed before the push (input → expected → actual):
 - backend (sonnet): approve-with-changes, 33k, 30 s. Fixed: the tag test names the finding, a clean tag, exact kept input, references beside only private pins. deliberate: no PrivateDir-failure test (shared helper, tested).
 - lang:rust (sonnet): approve-with-changes, 28k, 22 s. Fixed: `say_nothing_public` shared, over-refusal comment. deliberate: `lines_phrase` names `requirements.txt` as every source label does; the prefix names the directory.
 - tui (sonnet): approve-with-changes, 27k, 13 s. Fixed: the line split in two, its/their, the Next line kept on the split path. deliberate: no Next on the held line; no action removes the gap but dropping the reference.
+- Delta: implementation-review approve-with-changes (32k, 106 s), the fixture `r` renamed `checkout` in the new test; backend, lang:rust, tui approve (18k each, 7–9 s); `say_nothing_public` takes the Next line, not a flag (candidate).
 - unix (sonnet): approve, 47k, 18 s; nothing to fix (Ctrl-C leaves the PrivateDir as the hashed route already does).
 
 ## Decision log
