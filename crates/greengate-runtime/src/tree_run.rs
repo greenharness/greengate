@@ -473,11 +473,44 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        // Polled, not checked once: the killed grandchild was adopted by
+        // init/launchd, and its pid answers `kill -0` until that new parent
+        // reaps it, which a loaded machine can put off past 100 ms.
         // SAFETY: probing a pid with signal 0.
-        let alive = unsafe { libc_kill(pid, 0) == 0 };
-        assert!(!alive, "grandchild {pid} survived the deadline");
+        let alive = || unsafe { libc_kill(pid, 0) == 0 };
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let survived = alive().then(|| {
+            let ps = survivor_state(pid);
+            // SAFETY: as above; a real survivor must not outlive the test.
+            unsafe { libc_kill(pid, SIGKILL) };
+            ps
+        });
         let _ = std::fs::remove_dir_all(&dir);
+        if let Some(ps) = survived {
+            panic!(
+                "grandchild {pid} still alive 5 s after the deadline kill; \
+                 ps stat,ppid,pgid = [{ps}]"
+            );
+        }
+    }
+
+    /// `ps -o stat=,ppid=,pgid=` for `pid`, for a failure message only: a
+    /// state `Z` is a zombie its parent has not reaped, anything else a
+    /// process that really lives.
+    fn survivor_state(pid: i32) -> String {
+        match Command::new("ps")
+            .args(["-o", "stat=,ppid=,pgid=", "-p", &pid.to_string()])
+            .output()
+        {
+            Err(_) => "ps unavailable".into(),
+            Ok(o) => match String::from_utf8_lossy(&o.stdout).trim() {
+                "" => "gone".into(),
+                line => line.split_whitespace().collect::<Vec<_>>().join(" "),
+            },
+        }
     }
 
     /// A probe whose tool EXITS but leaves a child holding the pipe: the
