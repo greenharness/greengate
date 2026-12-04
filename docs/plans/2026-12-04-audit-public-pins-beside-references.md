@@ -72,11 +72,11 @@ the route is exactly today's.
 **What is sent.**
 
 - Hashed file (every remaining requirement an exact `==` pin with
-  `--hash`): `hashed_pins_in` gains a variant that skips direct-reference
-  lines (`-e`/`--editable`, and a line `is_direct_reference` judges, checked
-  before `exact_pin`) and counts them. A skipped line resets the "last pin"
-  a following `# from` annotation attaches to, so an annotation after a
-  reference never lands on the pin before it. The kept pins go through
+  `--hash`): `split_references` drops the direct-reference lines
+  (`-e`/`--editable`, and a line `is_direct_reference` judges) and counts
+  them, with the `# from` annotation lines that follow one (comments
+  between included), so an annotation after a reference never lands on the
+  pin before it; `hashed_pins_in` then reads the kept text. The kept pins go through
   `provenance` with no sources, then through `audit_hashed_pins` (the 0700
   private directory, `--no-deps --disable-pip`), with the held count adding
   the references; never through `audit_closed_file`, which sends the
@@ -97,12 +97,12 @@ The held references reach no argv and no file pip-audit reads.
 **What is said.** One line per directory, through `common::warn` (stderr)
 as today's "not sent" line:
 `audit-python: <prefix>N direct reference(s) not sent (requirements.txt
-line 1, …)`: at most 3 lines named, then `+N more`; "1 direct reference",
+line 1, …)`, then on its own line `its` (or `their`) `own dependencies NOT
+checked`: at most 3 lines named, then `+N more`; "1 direct reference",
 "2 direct references". A line number is the first physical line of its
 logical line.
 
-On both routes the line ends `— their own dependencies NOT checked`, and
-the directory's gap is `direct references not sent`: findings still count
+On both routes the directory's gap is `direct references not sent`: findings still count
 and refuse; a clean answer reads NOT fully checked, as an unproven name
 does today (a gap blocks no push). Hashes on the kept pins do not show that
 a reference's current dependencies are among them (a reference can be added
@@ -150,6 +150,19 @@ Observed before the push (input → expected → actual):
   with `1 direct reference not sent (requirements.txt line 1) — their own
   dependencies NOT checked`, NOT fully checked, 12 findings named; `v1.0.0`
   tag exit 1, refused on the same 12 (on main the file read "did NOT run").
+  The line was split in two after the review (80 columns, its/their).
+- After review: a clean tag beside a reference → gap, exit 0 → exit 0;
+  each kept input is exactly `six==1.16.0`; a reference beside only
+  another index's pins → "no PyPI package to audit", nothing sent → as
+  expected; suites 46 and 51 passed again, clippy clean.
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes, 79k, 108 s. Fixed: `_` arm on `OptionLine` (blocking), the gap asserted by its words, a `# via` before a reference's `# from`; Behaviour wording.
+- backend (sonnet): approve-with-changes, 33k, 30 s. Fixed: the tag test names the finding, a clean tag, exact kept input, references beside only private pins. deliberate: no PrivateDir-failure test (shared helper, tested).
+- lang:rust (sonnet): approve-with-changes, 28k, 22 s. Fixed: `say_nothing_public` shared, over-refusal comment. deliberate: `lines_phrase` names `requirements.txt` as every source label does; the prefix names the directory.
+- tui (sonnet): approve-with-changes, 27k, 13 s. Fixed: the line split in two, its/their, the Next line kept on the split path. deliberate: no Next on the held line; no action removes the gap but dropping the reference.
+- unix (sonnet): approve, 47k, 18 s; nothing to fix (Ctrl-C leaves the PrivateDir as the hashed route already does).
 
 ## Decision log
 
