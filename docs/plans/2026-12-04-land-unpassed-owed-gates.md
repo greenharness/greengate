@@ -125,6 +125,14 @@ Reuse: `check::Outcome` names; `gate_stamp::Completion` for the done-note cases;
   - a land-level busy-host deferral test: the hook-level test asserts the `deferred` run record, and `each_run_outcome_maps` maps it; a land on a held host would add a 30 s slot fixture for no new path;
   - a detached-land check: the background run goes through the same `prestage` and `receipt_body`, and `unpassed_gates_are_in_the_json_and_the_receipt` covers the receipt key.
 
+- 2026-12-04, review of the pushed tree (implementation-review approve; rust approve; backend, unix and tui approve-with-changes, low and medium only). Carried as follow-ups, not edited, since any code change re-stales every review:
+  - backend: an end-to-end test that a lost or unreadable note reads `unknown`, which needs a seam to inject the note;
+  - backend: pin or narrow the same-second `since` collision, now documented at `since`;
+  - backend: the rollback metric must exclude refused lands, whose unreached gates read `unknown`;
+  - unix: escape U+2028/2029, U+061C, U+00AD, U+2060-2064, U+206A-206F and the tag block, and quote names in the summary;
+  - rust: an `Unpassed` struct in place of the tuple alias, `printable` without a per-char `String`, and `write!` in `Note::render`.
+- 2026-12-04, rejected (tui): `unknown: records unreadable`. `unknown` also covers conflicting records and tree-gate outcomes, and round 1 asked for one wording.
+
 ## Verification record (input → expected → actual)
 
 - `cargo test -p greengate-runtime` → all pass → 978 passed, 0 failed (includes `land_outcomes` 8 tests, `gate_stamp` covered round trip and `done_answer` kinds, land JSON, receipt and `unpassed_lines`).
