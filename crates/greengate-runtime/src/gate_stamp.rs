@@ -434,18 +434,16 @@ impl Note {
     /// The bytes to hand `git notes add -m`. Line one is exactly what it has
     /// always been, so every reader that stops there sees no change at all.
     pub fn render(&self) -> String {
+        use std::fmt::Write as _;
         let mut body = format!("{FORMAT} {}", self.tokens.join(" "));
         for gate in &self.deferred {
-            body.push('\n');
-            body.push_str(&format!("{DEFERRED} {gate}"));
+            let _ = write!(body, "\n{DEFERRED} {gate}"); // writing to a String cannot fail
         }
         for run in &self.runs {
-            body.push('\n');
-            body.push_str(&run.render());
+            let _ = write!(body, "\n{}", run.render()); // writing to a String cannot fail
         }
         for c in &self.covered {
-            body.push('\n');
-            body.push_str(&format!("{COVERED} {} {}", c.at, c.gate));
+            let _ = write!(body, "\n{COVERED} {} {}", c.at, c.gate); // writing to a String cannot fail
         }
         for line in &self.provenance {
             body.push('\n');

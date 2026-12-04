@@ -153,10 +153,10 @@ pub struct Report {
 fn unpassed_field(unpassed: &[crate::land_outcomes::Unpassed]) -> String {
     let items: Vec<String> = unpassed
         .iter()
-        .map(|(gate, why)| {
+        .map(|entry| {
             json::object(&[
-                json::string_field("gate", gate),
-                json::string_field("outcome", why.as_str()),
+                json::string_field("gate", &entry.gate),
+                json::string_field("outcome", entry.outcome.as_str()),
             ])
         })
         .collect();
@@ -586,12 +586,12 @@ pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec
     use crate::land_outcomes::UnpassedOutcome;
     let all_unknown = unpassed
         .iter()
-        .all(|(_, why)| *why == UnpassedOutcome::Unknown);
+        .all(|entry| entry.outcome == UnpassedOutcome::Unknown);
     if unpassed.len() > 1 && all_unknown {
         let names: Vec<String> = unpassed
             .iter()
             .take(SUMMARY_NAMES)
-            .map(|(gate, _)| crate::ui::printable(gate))
+            .map(|entry| crate::ui::printable(&entry.gate))
             .collect();
         let more = match unpassed.len().saturating_sub(SUMMARY_NAMES) {
             0 => String::new(),
@@ -604,11 +604,11 @@ pub(crate) fn unpassed_lines(unpassed: &[crate::land_outcomes::Unpassed]) -> Vec
     }
     unpassed
         .iter()
-        .map(|(gate, why)| {
+        .map(|entry| {
             format!(
                 "gate {} did not pass ({})",
-                crate::ui::printable(gate),
-                why.as_str()
+                crate::ui::printable(&entry.gate),
+                entry.outcome.as_str()
             )
         })
         .collect()
@@ -1896,8 +1896,8 @@ mod tests {
         let mut r = Report::new(Status::Landed);
         r.gates_owed = vec!["pre-push-a".into(), "pre-push-\"b".into()];
         r.gates_unpassed = vec![
-            ("pre-push-a".into(), UnpassedOutcome::Deferred),
-            ("pre-push-\"b".into(), UnpassedOutcome::Failed),
+            crate::land_outcomes::Unpassed::new("pre-push-a", UnpassedOutcome::Deferred),
+            crate::land_outcomes::Unpassed::new("pre-push-\"b", UnpassedOutcome::Failed),
         ];
         let want = "\"unpassed\":[{\"gate\":\"pre-push-a\",\"outcome\":\"deferred\"},\
                     {\"gate\":\"pre-push-\\\"b\",\"outcome\":\"failed\"}]";
@@ -1914,10 +1914,11 @@ mod tests {
     /// fold into one summary line, capped at five names.
     #[test]
     fn unpassed_lines_name_each_gate_or_summarise_unknowns() {
+        use crate::land_outcomes::Unpassed;
         use crate::land_outcomes::UnpassedOutcome::{Deferred, Failed, Unknown};
         assert!(unpassed_lines(&[]).is_empty());
         assert_eq!(
-            unpassed_lines(&[("a".into(), Deferred), ("b".into(), Failed)]),
+            unpassed_lines(&[Unpassed::new("a", Deferred), Unpassed::new("b", Failed)]),
             vec![
                 "gate a did not pass (deferred)".to_string(),
                 "gate b did not pass (failed)".to_string()
@@ -1925,16 +1926,16 @@ mod tests {
         );
         // One unknown among others is named on its own line.
         assert_eq!(
-            unpassed_lines(&[("a".into(), Unknown), ("b".into(), Failed)]).len(),
+            unpassed_lines(&[Unpassed::new("a", Unknown), Unpassed::new("b", Failed)]).len(),
             2
         );
         assert_eq!(
-            unpassed_lines(&[("a".into(), Unknown)]),
+            unpassed_lines(&[Unpassed::new("a", Unknown)]),
             vec!["gate a did not pass (unknown)".to_string()]
         );
         let many: Vec<_> = ["a", "b", "c", "d", "e", "f", "g"]
             .iter()
-            .map(|g| (g.to_string(), Unknown))
+            .map(|g| Unpassed::new(*g, Unknown))
             .collect();
         assert_eq!(
             unpassed_lines(&many),
@@ -1945,15 +1946,15 @@ mod tests {
             vec!["gates a, b did not pass (unknown)".to_string()]
         );
         // A control character in a name cannot start a line of its own.
-        let line = &unpassed_lines(&[("x\ny".into(), Failed)])[0];
+        let line = &unpassed_lines(&[Unpassed::new("x\ny", Failed)])[0];
         assert!(!line.contains('\n'), "{line}");
         assert!(line.contains("x\\ny"), "{line}");
         // Nor can a bidi override reorder what the line shows.
-        let line = &unpassed_lines(&[("x\u{202E}y".into(), Failed)])[0];
+        let line = &unpassed_lines(&[Unpassed::new("x\u{202E}y", Failed)])[0];
         assert!(!line.contains('\u{202E}'), "{line}");
         assert!(line.contains("x\\u{202e}y"), "{line}");
         // And the line and paragraph separators and the tag block.
-        let line = &unpassed_lines(&[("x\u{2028}y\u{E0041}".into(), Failed)])[0];
+        let line = &unpassed_lines(&[Unpassed::new("x\u{2028}y\u{E0041}", Failed)])[0];
         assert!(
             !line.contains('\u{2028}') && !line.contains('\u{E0041}'),
             "{line}"
