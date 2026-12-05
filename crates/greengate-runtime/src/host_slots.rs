@@ -1100,6 +1100,7 @@ mod tests {
     /// value is ignored for the file's.
     #[test]
     fn the_busy_policy_is_env_then_file_then_wait() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let none = settings_from("");
         let defer = settings_from("set onBusy defer\nset slotWait 5\n");
         assert_eq!(resolve_busy(None, &none), BusyPolicy::Wait);
@@ -1378,6 +1379,7 @@ mod tests {
 
     #[test]
     fn a_heavy_check_with_slots_off_settles_without_a_slot() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let settings = crate::config::Settings::default();
         let _g = enter_check("pre-commit-clippy", weight_of("pre-commit-clippy"));
         assert_eq!(current_check().as_deref(), Some("clippy"));

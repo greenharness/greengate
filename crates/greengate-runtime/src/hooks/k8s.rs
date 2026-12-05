@@ -391,6 +391,7 @@ mod tests {
     /// same soft-tool rule the check itself follows.
     #[test]
     fn a_root_that_reaches_above_itself_still_validates() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         if which("kustomize").is_none() || which("kubeconform").is_none() {
             return;
         }

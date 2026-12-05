@@ -208,6 +208,7 @@ mod tests {
 
     #[test]
     fn allows_any_other_branch() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             run(&test_settings(), &[r("a", "refs/heads/feat/x")]),
             Outcome::Passed
@@ -225,6 +226,7 @@ mod tests {
     /// Tags and other non-branch refs are not branches.
     #[test]
     fn allows_tags_even_named_main() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             run(&test_settings(), &[r("a", "refs/tags/main")]),
             Outcome::Passed
@@ -256,6 +258,7 @@ mod tests {
 
     #[test]
     fn no_refs_is_a_pass() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(run(&test_settings(), &[]), Outcome::Passed);
     }
 
@@ -281,6 +284,7 @@ mod tests {
     /// the blanket bypass has taught the bypass.
     #[test]
     fn creating_main_on_the_remote_is_allowed() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             run(&test_settings(), &[creating("refs/heads/main")]),
             Outcome::Passed
@@ -319,6 +323,7 @@ mod tests {
     /// either way must not be "blocked".
     #[test]
     fn a_delete_of_a_nonexistent_remote_branch_is_not_blocked() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let mut p = creating("refs/heads/main");
         p.local_oid = ZEROS.into();
         assert_eq!(run(&test_settings(), &[p]), Outcome::Passed);

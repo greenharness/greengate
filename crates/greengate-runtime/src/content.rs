@@ -81,11 +81,13 @@ mod tests {
 
     #[test]
     fn a_clean_file_has_nothing_to_say() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert!(scan(&test_settings(), "app.js", b"const x = 1;\n").is_empty());
     }
 
     #[test]
     fn a_banned_term_is_placed() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let f = scan(&test_settings(), "app.js", b"const x = 1;\n\n  debugger;\n");
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].check, "ban-terms");
@@ -96,6 +98,7 @@ mod tests {
     /// The extension gate still applies: `debugger;` in a `.txt` is prose.
     #[test]
     fn scope_is_respected_outside_the_index_too() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert!(scan(&test_settings(), "notes.txt", b"debugger;\n").is_empty());
     }
 
@@ -103,6 +106,7 @@ mod tests {
     /// text would produce nonsense positions in nonexistent lines.
     #[test]
     fn a_binary_file_is_sized_but_not_read() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let mut bytes = vec![0u8; 200];
         bytes.extend_from_slice(b"debugger;");
         let f = scan(&test_settings(), "blob.js", &bytes);

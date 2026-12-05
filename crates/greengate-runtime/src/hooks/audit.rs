@@ -4601,6 +4601,7 @@ torch Dependency not found on PyPI and could not be audited: torch (2.14.0+cpu)
 
     #[test]
     fn production_names_are_never_asked_off_a_release_or_out_of_time() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let settings = crate::config::Settings::default();
         let spent = Budget {
             started: std::time::Instant::now(),

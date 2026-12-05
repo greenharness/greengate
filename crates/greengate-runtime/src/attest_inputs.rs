@@ -105,6 +105,7 @@ mod tests {
     /// failing listing is not an absent opt-out: fail narrow.
     #[test]
     fn a_tree_git_cannot_list_opens_no_route() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let bogus = "0123456789012345678901234567890123456789";
         assert_eq!(spec_at(bogus), None);
         assert_eq!(canonical_route(bogus), None);
