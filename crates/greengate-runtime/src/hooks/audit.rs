@@ -1353,6 +1353,138 @@ fn go_run(ctx: &crate::registry::Ctx) -> Ran {
     })
 }
 
+/// A version's dot-separated parts, numbers compared as numbers: a heuristic
+/// order, not PEP 440, which only picks between two copies of one name.
+fn version_key(version: &str) -> Vec<(u64, String)> {
+    version
+        .split(['.', '-', '_'])
+        .map(|part| match part.parse::<u64>() {
+            Ok(n) => (n, String::new()),
+            Err(_) => (0, part.to_string()),
+        })
+        .collect()
+}
+
+/// The installed distributions of `site_packages`: `(name, version)` pins,
+/// and the names installed from a URL, a VCS or a local path (a
+/// `direct_url.json` that is not editable), which are not PyPI's. Editable
+/// installs (workspace members) are in neither.
+fn installed_dists(
+    site_packages: &str,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeSet<String>,
+) {
+    let (mut pins, mut direct) = (
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeSet::new(),
+    );
+    let Ok(entries) = std::fs::read_dir(site_packages) else {
+        return (pins, direct);
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let Some((name, version)) = file
+            .strip_suffix(".dist-info")
+            .and_then(|stem| stem.rsplit_once('-'))
+        else {
+            continue;
+        };
+        let name = normalise(name);
+        if name.is_empty() || version.is_empty() {
+            continue;
+        }
+        if let Ok(url) = std::fs::read_to_string(entry.path().join("direct_url.json")) {
+            let squeezed: String = url.chars().filter(|c| !c.is_whitespace()).collect();
+            if !squeezed.contains("\"editable\":true") {
+                direct.insert(name);
+            }
+            continue;
+        }
+        // A local version (`2.1.0+cpu`) is not on PyPI: its public part is.
+        let version = version.split('+').next().unwrap_or(version);
+        // Two directories for one name (an interrupted upgrade): the higher
+        // version, as the importer would not tell; never the read order.
+        match pins.get(&name) {
+            Some(held) if version_key(held) >= version_key(version) => {}
+            _ => {
+                pins.insert(name, version.to_string());
+            }
+        }
+    }
+    // A name with any direct-reference directory is never sent.
+    pins.retain(|name, _| !direct.contains(name));
+    (pins, direct)
+}
+
+/// The pip-audit argv for a virtualenv: the installed tree's exact pins in a
+/// private file, without the names a `uv.lock` gives another source and
+/// without the ones installed from a direct reference (ADR-0055: a private
+/// name is never sent; `--path` would look every installed name up). The
+/// skipped names are said as the lock route says its own. None when nothing
+/// can be sent, said.
+fn venv_audit_argv(root: &str, site_packages: &str) -> Option<(PrivateDir, Vec<String>)> {
+    let (mut pins, mut skipped) = installed_dists(site_packages);
+    for dir in lockfile_dirs("uv.lock") {
+        let lock = std::path::Path::new(root).join(&dir).join("uv.lock");
+        if let Ok(text) = std::fs::read_to_string(lock) {
+            for name in scan_uv_lock(&text).other {
+                // Only a name installed here is skipped here.
+                if pins.remove(&name).is_some() {
+                    skipped.insert(name);
+                }
+            }
+        }
+    }
+    let skipped: Vec<String> = skipped.into_iter().collect();
+    if !skipped.is_empty() {
+        let names: Vec<&str> = skipped.iter().map(String::as_str).collect();
+        common::warn(&skipped_line("", &names));
+    }
+    if pins.is_empty() {
+        if skipped.is_empty() {
+            common::warn(
+                "audit-python: the virtualenv has no installed package — the audit did NOT run\n  \
+                 Next: `uv sync`, then push again",
+            );
+        } else {
+            common::warn(
+                "audit-python: every installed package is private/non-PyPI — nothing to \
+                 send, the audit did NOT run\n  \
+                 Next: nothing to fix here; audit them with their own index's tooling",
+            );
+        }
+        return None;
+    }
+    let private = match PrivateDir::create() {
+        Ok(private) => private,
+        Err(why) => {
+            common::warn(&format!(
+                "audit-python: no private directory ({}) — did NOT run\n  {TMPDIR_NEXT}",
+                why.kind()
+            ));
+            return None;
+        }
+    };
+    let file = private.path().join("installed.txt");
+    let body: String = pins.iter().map(|(n, v)| format!("{n}=={v}\n")).collect();
+    if let Err(why) = std::fs::write(&file, body) {
+        common::warn(&format!(
+            "audit-python: could not write the installed pins ({}) — did NOT run\n  {TMPDIR_NEXT}",
+            why.kind()
+        ));
+        return None;
+    }
+    let argv = vec![
+        common::program("pip-audit"),
+        "-r".into(),
+        file.to_string_lossy().into_owned(),
+        "--no-deps".into(),
+        "--disable-pip".into(),
+    ];
+    Some((private, argv))
+}
+
 fn python_run(ctx: &crate::registry::Ctx) -> Ran {
     let (settings, refs) = (ctx.settings, ctx.push.get());
     if !has_lockfile("requirements.txt") && !has_lockfile("pyproject.toml") {
@@ -1404,6 +1536,9 @@ fn python_run(ctx: &crate::registry::Ctx) -> Ran {
             complete: merged.complete,
         });
     }
+    // Holds the requirements file the installed names were written to, until
+    // pip-audit has read it.
+    let mut _private: Option<PrivateDir> = None;
     let argv = if let Some(site_packages) = venv_site_packages(&root, ctx.source_worktree) {
         // A uv/PEP-621 project has no requirements.txt, and EXPORTING one
         // does not work either: `uv export` emits the workspace's own
@@ -1411,15 +1546,15 @@ fn python_run(ctx: &crate::registry::Ctx) -> Ran {
         // a requirements file in a throwaway venv that can reach neither —
         // it dies on "No matching distribution found". Auditing the
         // INSTALLED tree resolves nothing, and is the truer question
-        // anyway: these are the versions actually imported.
-        vec![
-            common::program("pip-audit"),
-            "--path".into(),
-            site_packages,
-            // Workspace members are installed editable and are not on
-            // PyPI; without this each one is a line of noise.
-            "--skip-editable".into(),
-        ]
+        // anyway: these are the versions actually imported. The installed
+        // names are read here and written as exact pins, minus the ones that
+        // are not PyPI's: `--path` would look every one of them up by name
+        // (ADR-0055, f02).
+        let Some((private, argv)) = venv_audit_argv(&root, &site_packages) else {
+            return Ran::Unavailable;
+        };
+        _private = Some(private);
+        argv
     } else if has_lockfile("uv.lock") && common::which("uv").is_some() {
         // No virtualenv: the lock says what would be installed.
         return python_lock_run(ctx);
@@ -1977,6 +2112,8 @@ struct LockSources {
     pypi: std::collections::BTreeSet<String>,
     /// Blocks with no name: counted, never classified.
     nameless: usize,
+    /// Names with a block from another source: private, never sent.
+    other: std::collections::BTreeSet<String>,
 }
 
 /// An index URL that is PyPI's, trailing slash or not: the one test of
@@ -2039,6 +2176,7 @@ fn scan_uv_lock(text: &str) -> LockSources {
         }
     }
     sources.pypi.retain(|name| !rejected.contains(name));
+    sources.other = rejected;
     sources
 }
 

@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 due = "2026-12-05"
@@ -20,3 +20,7 @@ ADR-0055 says private-registry packages are never sent. The uv.lock route (PR #4
 ## Answer looks like
 
 On a repository with a private package installed in its `.venv`, the venv route never sends that name, which a shim recording pip-audit's input proves. It is counted in the same "private/non-PyPI package skipped" line.
+
+## Resolution
+
+gist: the venv route reads installed `*.dist-info` and sends exact pins of public names only (lock-private and direct-reference names skipped and counted in the usual line); `--path` is gone. A private-index package in a venv with no `uv.lock` still carries no mark and is sent. Plan: docs/plans/2026-12-05-venv-route-private-names.md.
