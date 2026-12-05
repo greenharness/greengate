@@ -1005,6 +1005,18 @@ struct Parent {
 }
 
 fn start_parent(slots: &Path, prefix: &str, pid_file: &Path, release: &Path) -> Parent {
+    start_parent_with(slots, prefix, "", pid_file, release)
+}
+
+/// [`start_parent`] whose command runs `command_prefix` first (`trap '' TERM`
+/// for a command that ignores the stop signal).
+fn start_parent_with(
+    slots: &Path,
+    prefix: &str,
+    command_prefix: &str,
+    pid_file: &Path,
+    release: &Path,
+) -> Parent {
     let script =
         format!("{prefix} \"$0\" slot run -- sh -c \"$1\" sh \"$2\" \"$3\" & echo $!; wait");
     let mut parent = Command::new("sh");
@@ -1014,7 +1026,9 @@ fn start_parent(slots: &Path, prefix: &str, pid_file: &Path, release: &Path) -> 
         .arg("-c")
         .arg(script)
         .arg(env!("CARGO_BIN_EXE_greengate"))
-        .arg("echo $$ > \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.1; done")
+        .arg(format!(
+            "{command_prefix} echo $$ > \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.1; done"
+        ))
         .arg(pid_file)
         .arg(release)
         .stdout(Stdio::piped())
@@ -1068,9 +1082,18 @@ impl Drop for ReleaseOnDrop {
 
 /// The held-side setup: a parent, its run holding the slot, the command's pid.
 fn held_under_parent(slots: &Path, prefix: &str, reaper: &Reaper) -> (Parent, String, PathBuf) {
+    held_under_parent_with(slots, prefix, "", reaper)
+}
+
+fn held_under_parent_with(
+    slots: &Path,
+    prefix: &str,
+    command_prefix: &str,
+    reaper: &Reaper,
+) -> (Parent, String, PathBuf) {
     let pid_file = slots.join("command-pid");
     let release = slots.join("release-command");
-    let parent = start_parent(slots, prefix, &pid_file, &release);
+    let parent = start_parent_with(slots, prefix, command_prefix, &pid_file, &release);
     reaper.add(&parent.run_pid);
     within_10s("the slot is held", || {
         slots_json(slots).contains("\"held\":1")
@@ -1132,7 +1155,9 @@ fn a_waiting_run_leaves_the_line_with_its_parent() {
 
 /// The same with a stderr nobody reads. Rust's std ignores SIGPIPE, so a
 /// write to the closed pipe fails with EPIPE instead of killing the run; the
-/// unit test in `slot_cmd.rs` proves the helper does not panic on it.
+/// unit test in `slot_cmd.rs` proves the helper does not panic on it. This
+/// test proves only that the slot and the journal come out right: a panic
+/// would unwind and drop the lease too, so it cannot tell the two apart.
 #[test]
 fn a_run_with_a_dead_stderr_still_frees_its_slot() {
     let slots = slot_dir("orphan-stderr");
@@ -1171,6 +1196,24 @@ fn a_signalled_run_stops_its_command_and_frees_its_place() {
     std::fs::write(&release_holder, "").expect("release the holder");
     let holder = holder.wait_with_output().expect("holder");
     assert_eq!(holder.status.code(), Some(0), "{}", text(&holder));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A command that ignores SIGTERM is killed once the grace runs out, and the
+/// slot is freed.
+#[test]
+fn a_command_ignoring_the_stop_is_killed_after_the_grace() {
+    let slots = slot_dir("signal-ignored");
+    let reaper = Reaper::new();
+    let (parent, command_pid, _release) =
+        held_under_parent_with(&slots, "", "trap '' TERM;", &reaper);
+    signal("-TERM", &parent.run_pid);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        alive(&command_pid),
+        "the command died before the grace ran out"
+    );
+    held_run_is_gone(&slots, &parent.run_pid, &command_pid);
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 

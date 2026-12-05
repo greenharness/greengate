@@ -125,6 +125,8 @@ impl Watch {
 
     #[cfg(unix)]
     fn start(parent_at_start: i32) -> Watch {
+        // A signal left from an earlier run in this process is not this one's.
+        STOPPED_BY.store(0, Ordering::SeqCst);
         let hangup_ignored = hangup_ignored();
         // SAFETY: the handler only stores into an atomic.
         unsafe {
