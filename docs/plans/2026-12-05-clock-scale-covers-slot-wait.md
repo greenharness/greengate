@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f48-clock-scale-covers-slot-wait
 repos: [greengate]
 adrs: []
@@ -53,5 +53,10 @@ The wait and the test's sleep now shrink together, so the ratio holds.
 
 ## Decision log
 - 2026-12-05: implementation review found `slotWait 3` scaled to 0.75 s, below the 1 s that flaked under load; the sibling test now uses `slotWait 6` and `secs(10.0)`, a 1.5 s allowance, trading half the saving for the margin. The body edited after the panel (Behaviour, Verification) records this.
+
+## Implementation review
+- implementation-review: round 1 rework (wall times, 0.75 s allowance); delta approve-with-changes; ticket text and the scale-1.0 assertion fixed.
+- backend: round 1 and delta approve-with-changes; the 1.5 s allowance fixed; one literal `slotWait 6` kept as deliberate.
+- lang:rust: round 1 approve-with-changes, delta approve; float cast kept as deliberate.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=57bb44220995 -->
