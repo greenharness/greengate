@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -26,3 +26,7 @@ Fix both: rewrite each include path to an absolute path so the file can be split
 ## Answer looks like
 
 A merged PR with tests for a file that holds a direct reference plus an `-r` include, and for a direct reference inside an included file. Both are audited without holding the whole directory.
+
+## Resolution
+
+gist: the audit's split follows `-r` (inlined, references held by file and line) and `-c` (absolute path; a reference inside it keeps the hold); unreadable, URL or too-deep includes keep the whole-directory hold. Plan: docs/plans/2026-12-05-audit-split-follows-includes.md.

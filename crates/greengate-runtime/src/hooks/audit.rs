@@ -1555,20 +1555,21 @@ fn requirements_answer(
             .iter()
             .all(|source| source.kind == SourceKind::DirectReference)
     {
-        text.as_deref().and_then(split_references)
+        text.as_deref()
+            .and_then(|text| split_references_in(text, dir, &read_include))
     } else {
         None
     };
     let sent = if let Some(split) = split {
-        let whose = if split.held.len() == 1 {
+        let whose = if split.held_count() == 1 {
             "its"
         } else {
             "their"
         };
         say(&format!(
             "{} not sent ({})\n  {whose} own dependencies NOT checked",
-            plural(split.held.len(), "direct reference"),
-            lines_phrase(&split.held)
+            plural(split.held_count(), "direct reference"),
+            split_phrase(&split)
         ));
         match hashed_pins_in(&split.kept) {
             Some(pins) => {
@@ -1580,7 +1581,7 @@ fn requirements_answer(
                 let sent: std::collections::BTreeSet<&str> =
                     held.sent.iter().map(|(name, _)| name.as_str()).collect();
                 let sent_names = sent.len();
-                let held_count = held.private.len() + split.held.len();
+                let held_count = held.private.len() + split.held_count();
                 SentAnswer {
                     answer: audit_hashed_pins(settings, dir, rel, held.sent, held_count, budget),
                     sent_names: Some(sent_names),
@@ -1728,8 +1729,8 @@ fn say_nothing_public(
 
 /// A split file's kept lines resolved by pip-audit (f29), from a private
 /// directory: the file itself, with its held references, is never read.
-/// The kept lines name no relative path (a reference or an include would
-/// have refused the split), so they resolve the same from there.
+/// The kept lines name no relative path (an include is inlined or written
+/// absolute), so they resolve the same from there.
 fn audit_kept_file(
     settings: &crate::config::Settings,
     dir: &std::path::Path,
@@ -2692,28 +2693,80 @@ fn file_sources(
     sources
 }
 
-/// A requirements file with its direct references taken out (f29).
+/// A requirements file with its direct references taken out (f29), and
+/// those of the files it includes (f50).
 #[derive(Debug, PartialEq, Eq)]
 struct ReferenceSplit {
     /// The file's logical lines without its direct references, nor the
     /// `# from` annotation lines right after one: an annotation left behind
-    /// would attach to the pin before the reference.
+    /// would attach to the pin before the reference. An `-r` include is
+    /// replaced by the included file's kept lines, and a `-c` include names
+    /// its file by an absolute path, so the text resolves from any directory.
     kept: String,
-    /// The first physical line of each held reference, 1-based.
+    /// The first physical line of each held reference in the file itself,
+    /// 1-based.
     held: Vec<usize>,
+    /// The same for each included file: its name as written, and the line.
+    held_in: Vec<(String, usize)>,
+}
+
+impl ReferenceSplit {
+    fn held_count(&self) -> usize {
+        self.held.len() + self.held_in.len()
+    }
+}
+
+/// What a split gathers while it walks the file and its includes.
+#[derive(Default)]
+struct SplitAcc {
+    kept: String,
+    held: Vec<usize>,
+    held_in: Vec<(String, usize)>,
+    requirements: usize,
+    seen: std::collections::BTreeSet<std::path::PathBuf>,
+}
+
+/// [`split_references_in`] for a file that may not include another.
+#[cfg(test)]
+fn split_references(text: &str) -> Option<ReferenceSplit> {
+    split_references_in(text, std::path::Path::new("."), &|_| None)
 }
 
 /// `text` without its direct references, when they are what keeps it from
-/// being sent. None when it has none, when no requirement would remain, or
-/// when a line could hide a reference, an include or an index from this
-/// reader: an include (`-r`/`-c`, whose relative path would not resolve
-/// from the private directory), a `${` (pip expands environment variables
-/// into a line), or an option line with a second option on it (pip reads
-/// `--pre -e ./x` as two options; [`option_line`] reads the first).
-fn split_references(text: &str) -> Option<ReferenceSplit> {
-    let mut kept = String::new();
-    let mut held = Vec::new();
-    let mut requirements = 0usize;
+/// being sent, following its `-r`/`-c` includes (relative to the including
+/// file, as `dir` says for `text`; `read` reads one). None when it has none,
+/// when no requirement would remain, or when a line could hide a reference,
+/// an include or an index from this reader: an include that is a URL, is not
+/// read, lies past [`INCLUDE_DEPTH`] or has a path that cannot be written on
+/// a line, a `-c` file that holds a reference, a `${` (pip expands
+/// environment variables into a line), or an option line with a second option
+/// on it (pip reads `--pre -e ./x` as two options; [`option_line`] reads the
+/// first).
+fn split_references_in(
+    text: &str,
+    dir: &std::path::Path,
+    read: &dyn Fn(&std::path::Path) -> Option<String>,
+) -> Option<ReferenceSplit> {
+    let mut acc = SplitAcc::default();
+    split_file(text, None, dir, read, 0, &mut acc)?;
+    (!(acc.held.is_empty() && acc.held_in.is_empty()) && acc.requirements > 0).then_some(
+        ReferenceSplit {
+            kept: acc.kept,
+            held: acc.held,
+            held_in: acc.held_in,
+        },
+    )
+}
+
+/// One file of [`split_references_in`]: `label` is None for the file itself.
+fn split_file(
+    text: &str,
+    label: Option<&str>,
+    dir: &std::path::Path,
+    read: &dyn Fn(&std::path::Path) -> Option<String>,
+    depth: usize,
+    acc: &mut SplitAcc,
+) -> Option<()> {
     let mut after_held = false;
     for (number, raw) in logical_lines(text) {
         if raw.contains("${") {
@@ -2742,7 +2795,11 @@ fn split_references(text: &str) -> Option<ReferenceSplit> {
                 return None;
             }
             match option_line(line) {
-                OptionLine::Include(_) => return None,
+                OptionLine::Include(target) => {
+                    let constraint = is_constraint_line(line);
+                    include_into(target, constraint, dir, read, depth, acc)?;
+                    continue;
+                }
                 OptionLine::Editable => true,
                 OptionLine::Index(_)
                 | OptionLine::FindLinks(_)
@@ -2753,21 +2810,75 @@ fn split_references(text: &str) -> Option<ReferenceSplit> {
         } else if is_direct_reference(line) {
             true
         } else {
-            requirements += 1;
+            acc.requirements += 1;
             false
         };
         if reference {
-            held.push(number);
+            match label {
+                None => acc.held.push(number),
+                Some(label) => acc.held_in.push((label.to_string(), number)),
+            }
             after_held = true;
             continue;
         }
-        kept.push_str(&raw);
-        kept.push('\n');
+        acc.kept.push_str(&raw);
+        acc.kept.push('\n');
     }
-    (!held.is_empty() && requirements > 0).then_some(ReferenceSplit { kept, held })
+    Some(())
 }
 
-/// "requirements.txt line 1", "requirements.txt lines 1, 3, 7 +2 more".
+/// Whether an include line is `-c`/`--constraint`, not `-r`/`--requirement`.
+fn is_constraint_line(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    if first.starts_with("--") {
+        long_option(first.split_once('=').map_or(first, |(name, _)| name)) == "--constraint"
+    } else {
+        first.starts_with("-c")
+    }
+}
+
+/// One `-r`/`-c` line of a split: an `-r` file's kept lines go in its place;
+/// a `-c` file is named by absolute path, and must hold no reference.
+fn include_into(
+    target: &str,
+    constraint: bool,
+    dir: &std::path::Path,
+    read: &dyn Fn(&std::path::Path) -> Option<String>,
+    depth: usize,
+    acc: &mut SplitAcc,
+) -> Option<()> {
+    if target.is_empty() || target.contains("://") || depth + 1 > INCLUDE_DEPTH {
+        return None;
+    }
+    let path = dir.join(target);
+    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let included = read(&path)?;
+    if constraint {
+        let shown = key.to_string_lossy();
+        // A path that cannot ride on one requirements line is not written.
+        if !key.is_absolute() || shown.contains(|c: char| c.is_whitespace() || c == '#') {
+            return None;
+        }
+        let parent = path.parent().unwrap_or(dir);
+        if file_sources(&included, target, parent, read)
+            .iter()
+            .any(|source| source.kind == SourceKind::DirectReference)
+        {
+            return None;
+        }
+        acc.kept.push_str(&format!("-c {shown}\n"));
+        return Some(());
+    }
+    // An include already taken in adds nothing the second time.
+    if !acc.seen.insert(key) {
+        return Some(());
+    }
+    let parent = path.parent().unwrap_or(dir).to_path_buf();
+    split_file(&included, Some(target), &parent, read, depth + 1, acc)
+}
+
+/// "requirements.txt line 1", "requirements.txt lines 1, 3, 7 +2 more"; a
+/// reference in an included file is named by that file (f50).
 fn lines_phrase(lines: &[usize]) -> String {
     let shown: Vec<String> = lines
         .iter()
@@ -2780,6 +2891,27 @@ fn lines_phrase(lines: &[usize]) -> String {
     };
     let noun = if lines.len() == 1 { "line" } else { "lines" };
     format!("requirements.txt {noun} {}{more}", shown.join(", "))
+}
+
+/// [`lines_phrase`] for a whole split: its own lines, then each included
+/// file's (at most [`NAMES_SHOWN`] of those).
+fn split_phrase(split: &ReferenceSplit) -> String {
+    let mut parts = Vec::new();
+    if !split.held.is_empty() {
+        parts.push(lines_phrase(&split.held));
+    }
+    parts.extend(
+        split
+            .held_in
+            .iter()
+            .take(NAMES_SHOWN)
+            .map(|(file, number)| format!("{} line {number}", printable(file))),
+    );
+    let mut phrase = parts.join(", ");
+    if split.held_in.len() > NAMES_SHOWN {
+        phrase.push_str(&format!(" +{} more", split.held_in.len() - NAMES_SHOWN));
+    }
+    phrase
 }
 
 /// pip's reading of a boolean option: `1`, `true`, `yes`, `on`, any case.
@@ -4812,6 +4944,49 @@ six==1.16.0
             lines_phrase(&[1, 2, 3, 4, 5]),
             "requirements.txt lines 1, 2, 3 +2 more"
         );
+    }
+
+    /// f50: an include is followed, its references held and its kept lines
+    /// inlined; a constraint file is named by absolute path.
+    #[test]
+    fn a_split_follows_includes() {
+        let dir = std::env::temp_dir().join(format!("gg-f50-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).expect("mkdir");
+        std::fs::write(dir.join("c.txt"), "idna<4\n").expect("write");
+        std::fs::write(
+            dir.join("sub/base.txt"),
+            "lib @ https://x.example/lib.whl\nidna==3.7\n-r more.txt\n",
+        )
+        .expect("write");
+        std::fs::write(dir.join("sub/more.txt"), "-e .\nsix==1.16.0\n").expect("write");
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
+        let text = "-e .\n-r sub/base.txt\n-c c.txt\n";
+        let split = split_references_in(text, &dir, &read).expect("a split");
+        let c = std::fs::canonicalize(dir.join("c.txt")).expect("canon");
+        assert_eq!(
+            split.kept,
+            format!("idna==3.7\nsix==1.16.0\n-c {}\n", c.display())
+        );
+        assert_eq!(split.held, [1]);
+        assert_eq!(
+            split.held_in,
+            [("sub/base.txt".to_string(), 1), ("more.txt".to_string(), 1)]
+        );
+        assert_eq!(
+            split_phrase(&split),
+            "requirements.txt line 1, sub/base.txt line 1, more.txt line 1"
+        );
+        // A reference only in an include is split too.
+        let only = split_references_in("-r sub/base.txt\n", &dir, &read).expect("a split");
+        assert!(only.held.is_empty() && only.held_in.len() == 2, "{only:?}");
+        // A constraint file holding a reference, or an unread include: held whole.
+        std::fs::write(dir.join("c.txt"), "lib @ https://x.example/lib.whl\n").expect("write");
+        assert_eq!(split_references_in(text, &dir, &read), None);
+        assert_eq!(
+            split_references_in("-e .\nsix==1\n-r missing.txt\n", &dir, &read),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
