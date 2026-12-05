@@ -601,14 +601,15 @@ fn a_uv_project_audits_its_venv_not_a_missing_requirements_file() {
     let r = bare_repo();
     r.stage("pyproject.toml", "[project]\nname = \"x\"\n");
     r.commit("chore: uv project");
-    std::fs::create_dir_all(r.path(".venv/lib/python3.13/site-packages")).expect("mkdir");
+    std::fs::create_dir_all(r.path(".venv/lib/python3.13/site-packages/requests-2.0.0.dist-info"))
+        .expect("mkdir");
     // The shim proves the tool was actually invoked: it only speaks when
-    // asked about a --path, so reaching this output means the venv route
-    // was taken rather than the requirements one.
+    // asked about the installed pins (-r), so reaching this output means the
+    // venv route was taken rather than the requirements one.
     shim(
         &r,
         "pip-audit",
-        "case \"$*\" in *--path*) echo 'Found 3 known vulnerabilities in 2 packages'; exit 1;; \
+        "case \"$*\" in *-r*) echo 'Found 3 known vulnerabilities in 2 packages'; exit 1;; \
          *) echo 'wrong invocation: '\"$*\"; exit 2;; esac",
     );
     let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
@@ -1108,7 +1109,10 @@ fn a_python_release_is_audited_on_what_uv_ships() {
     r.stage("pyproject.toml", "[project]\nname = 'app'\n");
     r.stage("uv.lock", "version = 1\n");
     r.commit("chore: a uv project");
-    std::fs::create_dir_all(r.path(".venv/lib/python3.12/site-packages")).unwrap();
+    std::fs::create_dir_all(
+        r.path(".venv/lib/python3.12/site-packages/pytest_cov-4.0.0.dist-info"),
+    )
+    .unwrap();
     let table = "echo 'Name    Version ID                  Fix Versions'\n\
                  echo '------- ------- ------------------- ------------'\n\
                  echo 'pytest_cov 4.0.0 GHSA-aaaa-bbbb-cccc 4.1.0'\n\
@@ -2204,4 +2208,107 @@ fn a_directory_named_requirements_txt_is_named_by_its_path() {
         ),
         "{out}"
     );
+}
+
+/// ADR-0055 on the venv route (f02): a package the lock gives another
+/// registry, or installed from a direct reference, is never named to
+/// pip-audit, and the skip is counted in the usual line.
+#[test]
+fn the_venv_route_never_sends_a_private_name() {
+    let repo = bare_repo();
+    repo.stage("pyproject.toml", "[project]\nname = \"x\"\n");
+    repo.stage(
+        "uv.lock",
+        "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.0.0\"\n\
+         source = { registry = \"https://pypi.org/simple\" }\n\n\
+         [[package]]\nname = \"platform-kernel\"\nversion = \"1.0.0\"\n\
+         source = { registry = \"https://private.example/simple\" }\n",
+    );
+    repo.commit("chore: uv project");
+    let sp = repo.path(".venv/lib/python3.13/site-packages");
+    for dist in [
+        "requests-2.0.0",
+        "platform_kernel-1.0.0",
+        "vcs_thing-0.1.0",
+        "workspace_member-0.0.1",
+        "torch-2.1.0+cpu",
+        "Old_Dup-1.9.0",
+        "mixed-1.0.0",
+        "mixed-2.0.0",
+        "old_dup-1.10.0",
+    ] {
+        std::fs::create_dir_all(sp.join(format!("{dist}.dist-info"))).unwrap();
+    }
+    std::fs::write(
+        sp.join("vcs_thing-0.1.0.dist-info/direct_url.json"),
+        "{\"url\": \"git+https://example/x\", \"vcs_info\": {}}",
+    )
+    .unwrap();
+    std::fs::write(
+        sp.join("mixed-1.0.0.dist-info/direct_url.json"),
+        "{\"url\": \"git+https://example/m\"}",
+    )
+    .unwrap();
+    std::fs::write(
+        sp.join("workspace_member-0.0.1.dist-info/direct_url.json"),
+        "{\"url\": \"file:///w\", \"dir_info\": {\"editable\": true}}",
+    )
+    .unwrap();
+    let record = repo.path("sent.txt");
+    shim(
+        &repo,
+        "pip-audit",
+        &format!(
+            "echo \"$*\" >> {0}\nfor a in \"$@\"; do [ -f \"$a\" ] && cat \"$a\" >> {0}; done\n\
+             echo 'No known vulnerabilities found'\nexit 0",
+            record.display()
+        ),
+    );
+    let (code, out) = push_check(&repo, "pre-push-audit-python", "refs/tags/v1.0.0");
+    assert_eq!(code, 0, "{out}");
+    let sent = std::fs::read_to_string(&record).unwrap();
+    assert!(sent.contains("requests==2.0.0"), "{sent}");
+    assert!(!sent.contains("--path"), "{sent}");
+    assert!(
+        sent.contains("torch==2.1.0\n"),
+        "local version stripped: {sent}"
+    );
+    assert!(
+        sent.contains("old-dup==1.10.0"),
+        "highest duplicate: {sent}"
+    );
+    assert!(!sent.contains("old-dup==1.9.0"), "{sent}");
+    for private in ["platform", "kernel", "vcs", "workspace", "mixed"] {
+        assert!(!sent.contains(private), "{private} was sent: {sent}");
+    }
+    assert!(
+        out.contains("3 private/non-PyPI packages skipped (mixed +2 more)"),
+        "{out}"
+    );
+}
+
+/// A venv whose every package is private or editable sends nothing: said,
+/// never a clean pass, and pip-audit is not run.
+#[test]
+fn a_venv_of_only_private_names_runs_no_audit() {
+    let repo = bare_repo();
+    repo.stage("pyproject.toml", "[project]\nname = \"x\"\n");
+    repo.commit("chore: uv project");
+    let dist = repo.path(".venv/lib/python3.13/site-packages/secret_pkg-1.0.0.dist-info");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(
+        dist.join("direct_url.json"),
+        "{\n  \"url\": \"file:///p\",\n  \"dir_info\": {}\n}",
+    )
+    .unwrap();
+    shim(&repo, "pip-audit", "echo 'pip-audit must not run'\nexit 1");
+    let (code, out) = push_check(&repo, "pre-push-audit-python", "refs/tags/v1.0.0");
+    assert_eq!(code, 0, "unavailable never blocks: {out}");
+    assert!(
+        out.contains("1 private/non-PyPI package skipped (secret-pkg)"),
+        "{out}"
+    );
+    assert!(out.contains("did NOT run"), "{out}");
+    assert!(!out.contains("must not run"), "{out}");
+    assert!(out.contains("Next: nothing to fix here"), "{out}");
 }
