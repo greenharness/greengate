@@ -74,6 +74,80 @@ fn slots_json_names_the_cores_and_their_source() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
 }
 
+/// A survey taken while the admission lock is busy says it is incomplete,
+/// in the human output and in `--json` (f51); a free lock says complete.
+#[test]
+fn a_survey_with_the_admission_lock_busy_says_it_is_incomplete() {
+    use std::io::{BufRead, BufReader};
+    let slots = slot_dir("busy-incomplete");
+    let free = amont(&slots, &["slots", "--json"]).output().expect("slots");
+    assert!(
+        String::from_utf8_lossy(&free.stdout).contains("\"complete\":true"),
+        "{}",
+        text(&free)
+    );
+    // Hold the admission lock from another process (flock, as the slots do).
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill(); // best-effort: the child may already have exited
+            let _ = self.0.wait(); // best-effort: reaps the child; a drop reports nothing
+        }
+    }
+    let mut holder = Command::new("perl")
+        .args([
+            "-e",
+            "use Fcntl qw(:flock); open(F, '>>', $ARGV[0]) or die; flock(F, LOCK_EX|LOCK_NB) or die; $|=1; print \"held\\n\"; sleep 60;",
+        ])
+        .arg(slots.join("admission"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .map(Kill)
+        .expect("spawn perl");
+    let mut line = String::new();
+    BufReader::new(holder.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "held");
+    let json = amont(&slots, &["slots", "--json"]).output().expect("slots");
+    let human = amont(&slots, &["slots"]).output().expect("slots");
+    drop(holder);
+    assert!(
+        String::from_utf8_lossy(&json.stdout).contains("\"complete\":false"),
+        "{}",
+        text(&json)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&human.stdout).lines().nth(1),
+        Some("incomplete: admission lock busy; unrecorded holds not counted; retry shortly"),
+        "{}",
+        text(&human)
+    );
+    let again = amont(&slots, &["slots", "--json"]).output().expect("slots");
+    assert!(
+        String::from_utf8_lossy(&again.stdout).contains("\"complete\":true"),
+        "{}",
+        text(&again)
+    );
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
+}
+
+/// With host slots off there is nothing to probe: the survey is complete.
+#[test]
+fn a_survey_with_host_slots_off_says_complete() {
+    let slots = slot_dir("off-complete");
+    let out = amont(&slots, &["slots", "--json"])
+        .env("GREENGATE_HOST_SLOTS", "0")
+        .output()
+        .expect("slots");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("\"complete\":true"),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
+}
+
 /// Wait until `amont slots --json` shows `waiters` waiters, so the next one queues
 /// behind them in ticket order, never by a guessed sleep.
 fn until_waiting(slots: &Path, waiters: usize) {

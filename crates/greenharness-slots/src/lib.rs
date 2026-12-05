@@ -1383,12 +1383,18 @@ fn held_jobs(dir: &Path, held: &[u32], missing: u32) -> u32 {
 pub struct Status {
     pub cap: u32,
     pub holders: Vec<Holder>,
-    /// How many held slots have no live record: `unrecorded.len()`.
+    /// How many held slots have no live record: `unrecorded.len()`;
+    /// meaningful only when `complete`.
     pub unknown: usize,
     pub waiting: usize,
     /// Each held slot with no live record, and why. Empty when the
-    /// admission lock was busy and the slots could not be probed.
+    /// admission lock was busy and the slots could not be probed, but also
+    /// when every held slot has a record: read `complete`, not this.
     pub unrecorded: Vec<Unrecorded>,
+    /// False when the admission lock was busy: the slots were not probed,
+    /// so a slot held with no record is not counted, and `unknown` means
+    /// nothing. A defaulted status is incomplete, the safe direction.
+    pub complete: bool,
 }
 
 /// A held slot whose holder record does not name a live holder.
@@ -1463,6 +1469,7 @@ pub fn status_in_on(dir: &Path, sizing: Sizing, machine: Machine) -> io::Result<
             unknown: 0,
             waiting,
             unrecorded: Vec::new(),
+            complete: false,
         });
     };
     let Probed { free, held } = probe_slots(dir, cap)?;
@@ -1474,6 +1481,7 @@ pub fn status_in_on(dir: &Path, sizing: Sizing, machine: Machine) -> io::Result<
         unknown: unrecorded.len(),
         waiting,
         unrecorded,
+        complete: true,
     })
 }
 
@@ -2505,6 +2513,18 @@ mod tests {
         assert_eq!(s.unrecorded[0].file, d.join("slot-0"));
         assert_eq!(s.unrecorded[0].cause.to_string(), "no record");
         assert_eq!(s.unrecorded[1].cause.token(), "old_client");
+    }
+
+    /// With the admission lock busy the slots are not probed: the status
+    /// says it is incomplete (f51); with it free it is complete.
+    #[test]
+    fn a_busy_admission_lock_makes_the_status_incomplete() {
+        let d = scratch("busy-incomplete");
+        let _w = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "x")).unwrap();
+        assert!(status_in(&d, Sizing::Fixed(1)).unwrap().complete);
+        let _held = platform::try_lock(&d.join("admission")).unwrap().unwrap();
+        let s = status_in(&d, Sizing::Fixed(1)).unwrap();
+        assert!(!s.complete, "{s:?}");
     }
 
     /// A grant made after `holders/` went away makes it again and writes the
