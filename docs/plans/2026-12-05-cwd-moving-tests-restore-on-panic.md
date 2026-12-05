@@ -70,10 +70,12 @@ Every cwd move in a unit test is a `CwdMove` guard, restored on drop, a panic's 
 ## Decision log
 - 2026-12-05 — Codex's two medium findings were carried into the code: the `Drop` writes with `writeln!` and discards the result (`eprintln!` panics when stderr fails), where the Behaviour says `eprintln!`; the test records the cwd seen inside the move.
 - 2026-12-05 — implementation review: `CwdMove::into` became `CwdMove::enter` (it shadowed `Into::into` and hid the lock); the Picture and Behaviour keep the reviewed name.
+- 2026-12-05 — CI (#654, windows) failed the new test: Windows reports the cwd with 8.3 short names and canonicalizes to a verbatim `\\?\` path, so the cwd seen inside the move is canonicalized too.
 
 ## Implementation review
 - implementation-review (opus): round 1 approve-with-changes, two errors.never-swallowed reasons fixed; delta approve-with-changes, plan ticks and results here; candidates fine (59k+64k, 50 s+15 s).
 - code-review lang:rust (sonnet): round 1 approve-with-changes, `into`→`enter` and doc wording fixed; comment on measured tests `deliberate: each was measured to spawn git`; delta approve (29k+33k).
 - code-review backend (sonnet): approve; loud restore failure and scratch cleanup `deliberate: low, pid-named`; detector deferral now names its ceiling (41k, 30 s).
+- CI fix (Windows path form): implementation-review, lang:rust and backend re-ran as a delta on the new tree.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix,codex body-sha=7d3ac792a01b -->
