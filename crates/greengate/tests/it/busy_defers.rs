@@ -7,7 +7,7 @@
 //! which a `perl` child holds when the host is to look busy.
 
 use crate::common;
-use common::{missing, Repo};
+use common::{clock_scale, missing, secs, Repo};
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -575,7 +575,7 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
         "a refused spawn is not a finding: {out}"
     );
     // Count the waits in the journal, not the seconds: one row per gate,
-    // and exactly one of them waited the slot wait (3 s, from `slotWait`).
+    // and exactly one of them waited the slot wait (the scaled `slotWait`).
     // The other two defer at once.
     let rows = waits(&slots);
     let outcomes: Vec<&str> = rows
@@ -586,7 +586,8 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
         .iter()
         .map(|row| row["waited_ms"].as_u64().expect("waited_ms is an integer"))
         .collect();
-    let slot_wait_ms = SLOT_WAIT_S * 1_000;
+    // `slotWait` follows the test clock scale; leave 10% for timer rounding.
+    let slot_wait_ms = (SLOT_WAIT_S as f64 * 1_000.0 * clock_scale() * 0.9) as u64;
     let queued = waited.iter().filter(|ms| **ms >= slot_wait_ms).count();
     let journal_path = slots.join("waits.jsonl");
     assert_eq!(
@@ -613,24 +614,28 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
 /// the second waits behind the first instead of deferring behind its own
 /// commit's work.
 ///
-/// Both numbers are real seconds (`GREENGATE_TEST_CLOCK_SCALE` scales
-/// neither), and `sleep` stays 2 s above `slotWait`, so the second check's
-/// `slotWait` runs out while the first still holds the slot: that is the
-/// sibling extension under test. `slotWait` is 3 s, not 1: the test failed
-/// once under load at 1 s, and the likely cause (unconfirmed) is a first
-/// check not yet granted when the second's `slotWait` ran out, so nothing
-/// was held and the second deferred. 3 s widens that allowance; it is a
-/// mitigation.
-/// holds-until: the first check is granted within 3 s of the hook's start
-/// under host load; ends when the 2026-12-04 inbox follow-up on this
-/// deferral explains it.
+/// `slotWait` and `sleep` both ride `GREENGATE_TEST_CLOCK_SCALE` (the
+/// binary scales `slotWait`, `secs` scales `sleep`), and `sleep` stays above
+/// `slotWait` in the same 5:3 ratio, so the second check's `slotWait` runs
+/// out while the first still holds the slot: that is the sibling extension
+/// under test. `slotWait` is 6 s, 1.5 s at the pinned scale of 0.25, not 1 s:
+/// the test failed once under load at an effective 1 s, and the likely cause
+/// (unconfirmed) is a first check not yet granted when the second's
+/// `slotWait` ran out, so nothing was held and the second deferred. 1.5 s
+/// widens that allowance; it is a mitigation.
+/// holds-until: the first check is granted within `slotWait` (1.5 s at scale
+/// 0.25) of the hook's start under host load; ends when the 2026-12-04 inbox
+/// follow-up on this deferral explains it.
 #[test]
 fn a_commit_never_defers_behind_its_own_checks() {
     let repo = Repo::new();
-    repo.stage("slow.sh", "sleep 5; printf x >> \"$1\"\n");
+    repo.stage(
+        "slow.sh",
+        &format!("sleep {}; printf x >> \"$1\"\n", secs(10.0)),
+    );
     repo.stage(
         "amont.conf",
-        "set onBusy defer\nset slotWait 3\n\
+        "set onBusy defer\nset slotWait 6\n\
          pre-commit  one  *.txt  block  heavy sh slow.sh one.log\n\
          pre-commit  two  *.txt  block  heavy sh slow.sh two.log\n",
     );
