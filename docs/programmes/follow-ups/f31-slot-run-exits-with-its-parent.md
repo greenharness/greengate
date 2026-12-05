@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 +++
@@ -47,3 +47,26 @@ holder that loops forever?
 - Or the decision that the caller owns the lifetime, recorded with why,
   and the test fixture made to die with its parent (`kill -0 $PPID` in the
   loop, or the holder in a process group the test kills).
+
+## Resolution
+
+gist: a `slot run` whose parent exits, or that gets SIGTERM or SIGHUP, stops its command and frees its slot (`released`), or leaves the line (`orphaned`) while it waits; `nohup` keeps the old lifetime.
+
+The run owns its lifetime, not the caller: a caller killed with SIGKILL runs
+no cleanup, so the rule lives in the run. Plan
+`docs/plans/2026-12-04-slot-run-exits-with-parent.md`, reviewed by the panel
+(backend, lang:rust, tui, unix).
+
+- "Parent gone" is `getppid()` changed since the top of `slot_command` (a
+  subreaper adopts under its own pid). Running, the run sends the command
+  SIGTERM (or the signal it got), SIGKILL after 2 s, drops the lease and
+  exits with the command's status. Waiting, it leaves the line, journals
+  `orphaned` and exits 129 (128 + signal when signalled), running nothing.
+- Off when the run starts with SIGHUP ignored (`nohup`) or ppid 1. Not
+  detected: a parent that dies before the first read (start-up only).
+- Every stderr line after the wait starts ignores EPIPE, so a dead parent's
+  pipe cannot panic the run before its lease drops.
+- The promote fixture's `Release` guard is no longer the only cleanup: its
+  holder now ends when the test process is killed.
+- Follow-up left as a non-goal: the command's own children are not
+  signalled (a process group of its own would take Ctrl-C away from it).
