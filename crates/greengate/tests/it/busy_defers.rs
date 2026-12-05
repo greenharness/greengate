@@ -7,7 +7,7 @@
 //! which a `perl` child holds when the host is to look busy.
 
 use crate::common;
-use common::{missing, Repo};
+use common::{clock_scale, missing, secs, Repo};
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -586,7 +586,8 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
         .iter()
         .map(|row| row["waited_ms"].as_u64().expect("waited_ms is an integer"))
         .collect();
-    let slot_wait_ms = SLOT_WAIT_S * 1_000;
+    // `slotWait` follows the test clock scale; leave 10% for timer rounding.
+    let slot_wait_ms = (SLOT_WAIT_S as f64 * 1_000.0 * clock_scale() * 0.9) as u64;
     let queued = waited.iter().filter(|ms| **ms >= slot_wait_ms).count();
     let journal_path = slots.join("waits.jsonl");
     assert_eq!(
@@ -613,8 +614,9 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
 /// the second waits behind the first instead of deferring behind its own
 /// commit's work.
 ///
-/// Both numbers are real seconds (`GREENGATE_TEST_CLOCK_SCALE` scales
-/// neither), and `sleep` stays 2 s above `slotWait`, so the second check's
+/// Both numbers ride `GREENGATE_TEST_CLOCK_SCALE` (`slotWait` scaled by the
+/// binary, `sleep` by `secs`), and `sleep` stays above `slotWait` in the
+/// same ratio, so the second check's
 /// `slotWait` runs out while the first still holds the slot: that is the
 /// sibling extension under test. `slotWait` is 3 s, not 1: the test failed
 /// once under load at 1 s, and the likely cause (unconfirmed) is a first
@@ -627,7 +629,10 @@ fn a_busy_push_waits_one_slot_wait_not_one_per_gate() {
 #[test]
 fn a_commit_never_defers_behind_its_own_checks() {
     let repo = Repo::new();
-    repo.stage("slow.sh", "sleep 5; printf x >> \"$1\"\n");
+    repo.stage(
+        "slow.sh",
+        &format!("sleep {}; printf x >> \"$1\"\n", secs(5.0)),
+    );
     repo.stage(
         "amont.conf",
         "set onBusy defer\nset slotWait 3\n\

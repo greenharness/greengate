@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -22,3 +22,9 @@ Should the test clock scale also scale `slotWait`, so the test's sleep and wait 
 ## Answer looks like
 
 A merged PR in which `slotWait` follows the test clock scale and the busy_defers tests take less wall time, with an unchanged pass rate. Or a closed ticket that names the test that needs real seconds.
+
+## Resolution
+
+gist: `slotWait` follows `GREENGATE_TEST_CLOCK_SCALE` in a `test-hooks` build; no test needs it in real seconds.
+
+`host_slots.rs` parses `greengate.slotWait` through `clock::scaled`, so a shipped binary is unchanged. `a_commit_never_defers_behind_its_own_checks` now sleeps `secs(5.0)` against the scaled `slotWait 3` (same 5:3 ratio, 1.25 s against 0.75 s at scale 0.25 instead of 5 s against 3 s). The one-wait test compares `waited_ms` with the scaled wait, and the host_slots unit test expects the scaled value. All of `busy_defers` passes. Plan: docs/plans/2026-12-05-clock-scale-covers-slot-wait.md.

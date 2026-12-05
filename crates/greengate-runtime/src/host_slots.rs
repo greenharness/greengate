@@ -234,7 +234,8 @@ fn resolve_busy(from_env: Option<&str>, settings: &crate::config::Settings) -> B
     if mode == "defer" {
         let secs = crate::config::integer_or(settings, "greengate.slotWait", 60, 1..=3600) as u64;
         BusyPolicy::Defer {
-            slot_wait: Duration::from_secs(secs),
+            // The test clock scale shortens it like any other fixed wait.
+            slot_wait: crate::clock::scaled(Duration::from_secs(secs)),
         }
     } else {
         BusyPolicy::Wait
@@ -1107,20 +1108,20 @@ mod tests {
         assert_eq!(
             resolve_busy(None, &defer),
             BusyPolicy::Defer {
-                slot_wait: Duration::from_secs(5)
+                slot_wait: crate::clock::scaled(Duration::from_secs(5))
             }
         );
         assert_eq!(resolve_busy(Some("wait"), &defer), BusyPolicy::Wait);
         assert_eq!(
             resolve_busy(Some("DEFER"), &none),
             BusyPolicy::Defer {
-                slot_wait: Duration::from_secs(60)
+                slot_wait: crate::clock::scaled(Duration::from_secs(60))
             }
         );
         assert_eq!(
             resolve_busy(Some("later"), &defer),
             BusyPolicy::Defer {
-                slot_wait: Duration::from_secs(5)
+                slot_wait: crate::clock::scaled(Duration::from_secs(5))
             }
         );
         assert_eq!(resolve_busy(Some(""), &none), BusyPolicy::Wait);
