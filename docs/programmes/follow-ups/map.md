@@ -48,6 +48,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-04: f34 closed (greengate#611, released in 6.11.0 by #612; the plan is done). Filed its review's carried findings: f35 (count `unknown` outcomes a week after the release, refused lands left out, due 2026-12-11), f36 (an end-to-end lost-note test), f37 (the same-second `since` collision), f38 (more invisible characters in gate names) and f39 (outcome type tidy-ups). Next, in order: f26 (overdue), f02 (due 2026-12-05), f35 (due 2026-12-11), f33 (due 2026-12-16), f13, f07, then f36, f37, f38, f39 and the flakes as listed above.
 
+2026-12-05, drive stop: the drive that began 2026-12-04 closed 42 tickets: f02, f07, f08, f09, f11–f17, f19–f32, f36–f45, f47–f51, f53 and f54 (PRs #614–#666), with f22 closed as f15's duplicate. It filed f40–f54 from the sessions' follow-ups. Everything merged after v6.12.0 is unreleased, including f27's `refused_line_with`; the next greengate release ships it. Held: f10 (linter tests time out under load) and f18 (`tree_gates` load flakes), both not reproduced at load 40–600 and with no failing names on record; each needs the output of a real failing land before a session can act. Waiting on a release: f46 and f52 (relais work that needs a greengate release carrying f27 and f32). Due: f35 on 2026-12-11, f33 on 2026-12-16. Next: cut a greengate release, then drive f46 and f52 with f35 when it falls due.
+
 ## Not yet specified
 
 ## Out of scope
