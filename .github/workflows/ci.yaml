@@ -36,9 +36,15 @@ on:
 # Trust: whoever can push a branch here can edit this file and the signers,
 # exactly as with write access; a fork PR verifies but cannot sign.
 
+# A release waits for the attestations main's run signs for the commit it tags
+# (`ci-release-gates.sh --wait`); a cancelled run signs none, so a push to main never cancels or replaces another's run: main's
+# group carries the sha, so each commit has its own group (a group keeps one
+# running and one PENDING run and drops older pending ones even without
+# cancel-in-progress, so the sha is needed as well as the flag). A PR ref still
+# cancels its superseded run.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # GitHub's DEFAULT shell is `bash -e {0}` — no pipefail. Only naming bash
 # explicitly gets `bash -eo pipefail {0}`. Without this, `make test | tee`
