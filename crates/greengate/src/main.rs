@@ -767,47 +767,49 @@ fn unknown_flag(args: &[OsString], flags: &[&str], valued: &[&str]) -> Option<St
 }
 
 /// This verb's usage for a refusal, on one line of at most 80 columns: the
-/// first line of its block in [`USAGE`] that lists flags (`[--json] …`), else
-/// the block's description. A verb the text does not list gets a generic line.
+/// first line of its block in [`USAGE`] that lists flags (`[--json] …`), cut
+/// at a whole word with a trailing `…` when too long. A verb with no flags
+/// line, or one the text does not list, gets `usage: greengate <verb>
+/// [options]`, never its description.
+///
+/// Reads USAGE's layout: a verb starts at exactly two spaces of indent, its
+/// continuation lines at more, and a block ends at a blank line.
 fn verb_usage_line(sub: Sub) -> String {
+    const WIDTH: usize = 80;
     let verb = verb_name(sub);
-    let mut block = Vec::new();
+    let generic = format!("usage: {BIN} {verb} [options]");
     let mut in_block = false;
+    let mut flags_line = None;
     for line in USAGE.lines() {
-        let at_verb = line.starts_with("  ") && !line.starts_with("   ");
-        if in_block && (line.trim().is_empty() || at_verb) {
+        let starts_verb = line.starts_with("  ") && !line.starts_with("   ");
+        if in_block && (line.trim().is_empty() || starts_verb) {
             break;
         }
-        if !in_block && at_verb {
-            let t = line.trim();
-            in_block = t.strip_prefix(verb).is_some_and(|r| r.starts_with(' '));
+        if !in_block && starts_verb {
+            let after_verb = line.trim().strip_prefix(verb);
+            in_block = after_verb.is_some_and(|rest| rest.starts_with(' '));
         }
-        if in_block {
-            block.push(line.trim());
+        if in_block && flags_line.is_none() && line.trim_start().starts_with('[') {
+            flags_line = Some(line.split_whitespace().collect::<Vec<_>>());
         }
     }
-    let Some(first) = block.first() else {
-        return format!("usage: {BIN} {verb} [options]");
+    let Some(words) = flags_line else {
+        return generic;
     };
-    // The description line starts with the verb; a flags line does not.
-    let picked = block
-        .iter()
-        .skip(1)
-        .find(|l| l.starts_with('['))
-        .unwrap_or(first);
-    let body = picked.split_whitespace().collect::<Vec<_>>().join(" ");
-    let body = if picked == first {
-        body
-    } else {
-        format!("{verb} {body}")
-    };
-    let line = format!("usage: {BIN} {body}");
-    if line.chars().count() > 80 {
-        let cut: String = line.chars().take(79).collect();
-        format!("{cut}…")
-    } else {
-        line
+    let mut out = format!("usage: {BIN} {verb}");
+    for word in words {
+        // Leave room for ` …` after the last word kept.
+        if out.chars().count() + 1 + word.chars().count() > WIDTH {
+            if out.chars().count() + 2 > WIDTH {
+                return generic;
+            }
+            out.push_str(" …");
+            return out;
+        }
+        out.push(' ');
+        out.push_str(word);
     }
+    out
 }
 
 /// This verb's spelling in [`SUBCOMMANDS`] — for error messages.
@@ -2015,6 +2017,22 @@ mod tests {
         // A hook name with no --hooks-dir is a usage error that says so,
         // rather than a hook run against a directory nobody named.
         assert!(matches!(parse(argv(&["pre-push"])), Invocation::Usage(_)));
+    }
+
+    #[test]
+    fn a_refusal_shows_one_usage_line_per_verb() {
+        for (_, sub) in SUBCOMMANDS.iter() {
+            let line = verb_usage_line(*sub);
+            let verb = verb_name(*sub);
+            assert!(line.starts_with(&format!("usage: {BIN} {verb} ")), "{line}");
+            assert!(line.chars().count() <= 80, "{line}");
+            assert!(!line.contains('\n'), "{line}");
+        }
+        // A verb with no flags line gets the generic line, not its description.
+        assert_eq!(
+            verb_usage_line(Sub::Restore),
+            format!("usage: {BIN} restore [options]")
+        );
     }
 
     #[test]

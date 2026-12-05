@@ -186,7 +186,8 @@ fn unknown_flag_refusal_is_three_lines() {
         let run = repo.run(args);
         assert_eq!(run.code, 2, "{}", run.output());
         let out = run.output();
-        let lines: Vec<&str> = out.lines().collect();
+        assert!(run.stdout.is_empty(), "stdout is data: {out}");
+        let lines: Vec<&str> = run.stderr.lines().collect();
         assert_eq!(lines.len(), 3, "{verb}: {out}");
         assert!(lines[0].contains("unknown flag \"--not-a-flag\""), "{out}");
         assert!(
