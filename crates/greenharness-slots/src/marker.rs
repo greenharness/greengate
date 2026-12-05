@@ -142,18 +142,10 @@ pub fn held_marker_in(dir: &Path, given: Option<&OsStr>) -> Marker {
     }
 }
 
-/// Characters a terminal must not receive raw: controls, and the zero-width
-/// and bidirectional marks that reorder a line.
+/// Characters a terminal must not receive raw: controls, and the invisible
+/// format characters of the shared table ([`crate::is_invisible_format`]).
 fn needs_escape(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
+    c.is_control() || crate::is_invisible_format(c)
 }
 
 /// `<pid>-<seq>`: two runs of ASCII digits joined by one dash.
@@ -670,6 +662,39 @@ mod tests {
             assert!(!first.contains(raw), "{first:?}");
         }
         assert!(first.contains("\\u{202e}"), "{first}");
+        let _ = fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    /// f41: the marker escapes every range of the shared table.
+    #[test]
+    fn separators_and_tag_characters_are_escaped() {
+        let dir = scratch("tags");
+        let marker = read(&dir, "a\u{2028}b\u{202E}c\u{FEFF}d\u{E0041}");
+        let line = refused_line("greengate", &marker).unwrap();
+        let first = line.lines().next().unwrap();
+        for raw in ['\u{2028}', '\u{202E}', '\u{FEFF}', '\u{E0041}'] {
+            assert!(!line.contains(raw), "{line:?}");
+        }
+        for shown in ["\\u{2028}", "\\u{202e}", "\\u{feff}", "\\u{e0041}"] {
+            assert!(first.contains(shown), "{first}");
+        }
+        let _ = fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    /// A long run of tag characters is cut at 64 shown characters, on a
+    /// whole escape.
+    #[test]
+    fn a_run_of_tag_characters_is_cut_on_a_whole_escape() {
+        let dir = scratch("tag-run");
+        let marker = read(&dir, &"\u{E0041}".repeat(100));
+        let line = refused_line("greengate", &marker).unwrap();
+        let shown = line
+            .split("GREENHARNESS_HOST_SLOT=")
+            .nth(1)
+            .and_then(|rest| rest.split(" names no live lease").next())
+            .expect("the hint names the value, then `names no live lease`");
+        // `\u{e0041}` is 9 characters: seven whole escapes fit in 64.
+        assert_eq!(shown, "\\u{e0041}".repeat(7), "{shown}");
         let _ = fs::remove_dir_all(&dir); // best-effort: scratch
     }
 
