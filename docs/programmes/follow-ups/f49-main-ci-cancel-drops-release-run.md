@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -28,3 +28,9 @@ PRs should keep cancelling superseded runs.
 ## Answer looks like
 
 A merged PR in which a merge to main during a release no longer cancels the run that release waits on, while a newer push to a PR still cancels that PR's older run. Prove it from a pair of runs, or from the workflow's documented semantics.
+
+## Resolution
+
+gist: main's CI group carries the commit sha and does not cancel; PR refs still cancel their superseded run.
+
+`ci.yaml`: `group: ci-${{ github.ref }}` plus `-<sha>` on `refs/heads/main`, and `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. Not-cancelling alone is not enough: a group holds one running and one pending run and drops older pending ones, so the sha in the group is what keeps every main run. The release keeps waiting on main's run for its commit (`ci-release-gates.sh --wait`) and no longer needs a rerun. Semantics: a main push gives group `ci-refs/heads/main-<sha>`, unique, never cancelled; a PR push gives `ci-refs/pull/N/merge` with cancel true.
