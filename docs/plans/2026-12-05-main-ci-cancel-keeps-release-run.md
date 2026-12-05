@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f49-main-ci-cancel-drops-release-run
 repos: [greengate]
 adrs: []
@@ -27,3 +27,9 @@ Declared code review for greengate: none — a one-expression workflow change.
 ## Outcome
 
 Actual: the ruby parse exited 0 and printed `group` = `ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}` and `cancel-in-progress` = `${{ github.ref != 'refs/heads/main' }}`.
+The semantics entry rests on GitHub's documented concurrency behaviour; it cannot be observed before the merge. The run groups of the first main run after the merge and of a superseded PR run are the observation to take then.
+
+## Implementation review
+
+- implementation-review, round 1: approve-with-changes; verification input/expected/actual recorded, comment reworded to the attestations; opus.
+- implementation-review, delta: approve-with-changes; finding 1 deliberate: the semantics observation needs a post-merge run, noted in Outcome; finding 3 (comment line width) deliberate: wording-only nit.
