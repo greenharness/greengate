@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f51-busy-survey-says-incomplete
 repos: [greengate]
 adrs: [ADR-0014, ADR-0022]
@@ -60,6 +60,8 @@ With the admission lock busy, `greengate slots` reads only the slot records, so 
 - The slots-off object carries `"complete":true`.
 - Integration test above (the `perl` child is killed in a drop guard so a failed assert leaves no lock held; perl is assumed present): `--json` has `"complete":false` and the human output says `incomplete` while the lock is held; `"complete":true` when free, including a second run after the perl child is killed and the lock is released.
 
+Observed (the closing commit): `cargo test -p greenharness-slots` 141 passed, including `a_busy_admission_lock_makes_the_status_incomplete`; `cargo test -p greengate --test it slot_run::` 24 passed, including `a_survey_with_the_admission_lock_busy_says_it_is_incomplete` (busy: `"complete":false`, stdout line 2 is the incomplete line; after the child is killed: `"complete":true`) and `a_survey_with_host_slots_off_says_complete`. By hand, slots off: `{"cap":0,…,"unrecorded":[],"complete":true}`.
+
 ## After release
 
 - Measure the share of `slots --json` runs that report `complete:false`; if it exceeds about 5% in normal use, revisit the lock contention instead of keeping the flag.
@@ -67,5 +69,10 @@ With the admission lock busy, `greengate slots` reads only the slot records, so 
 ## Your steps
 
 none
+
+## Implementation review
+
+- implementation-review: round 1 approve-with-changes, delta approve-with-changes; blocking `let _` reason fixed, test tightened (`LOCK_NB`, exact line); the open Verification finding is closed by this commit.
+- backend, architect, unix: approve. lang:rust, tui: approve-with-changes, lows only; `unknown` doc fixed; tui's rewording deliberate: the line stays under 80 columns with the test's wording.
 
 <!-- panel: repos=greengate adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=ba988e279d08 -->
