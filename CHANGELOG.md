@@ -8,6 +8,135 @@ missing here.
 
 ## Unreleased
 
+## v6.13.0
+
+- **`greenharness-slots` adds `refused_line_with`, so a caller names its own
+  survey command, or none (f27).** `refused_line(bin, marker)` ends the
+  `bare`, `dead_pid`, `slot_free`, `io` and `bad_record` hints with
+  `see: <bin> slots`, which is right only for greengate: relais has no
+  `slots` command. `refused_line_with(bin, survey, marker)` takes the survey
+  command separately; with `None` (or a blank one) those hints are the reason
+  alone, so a tool's line names only its own commands (ADR-0073).
+  `refused_line` keeps its signature and its output, and greengate's lines
+  read as before. relais switches to `refused_line_with("relais", None, …)`
+  once it requires this release.
+
+- **`audit-python` audits a requirements file beside its direct references
+  (f29).** Since f142, one `-e .`, `name @ url`, path or archive line
+  held its whole directory: nothing was sent and it read "did NOT run".
+  When direct references on the file's own lines are its only non-PyPI
+  sources, they alone are held, named by line (`1 direct reference not sent
+  (requirements.txt line 1)`, then `its own dependencies NOT checked`), and the
+  rest is audited: a hashed file's pins in batches, an unhashed file's kept
+  lines resolved from a private copy. Findings refuse a tag as any finding
+  does; the directory reads NOT fully checked, which blocks no branch push.
+  An include, a `${VAR}`, two options on one line, or any other non-PyPI
+  source keep today's whole-directory hold.
+
+- **`pre-push-audit-python` no longer blocks on a `requirements.txt` that is
+  not a regular file (f30).** A FIFO under the tracked name made the hook
+  wait for a writer, and the push with it. A FIFO, a device or a directory
+  there is now never opened: the hook says `<path> is a FIFO (named pipe),
+  not a regular file — the audit did NOT run`, with `Next: remove it, then
+  git checkout -- <path>`, and does not start pip-audit. The directory is
+  named NOT checked; neither a branch nor a release push is blocked.
+
+- **`greengate slots` names who has a recordless slot open, and why it has
+  no record (f32).** A held slot whose holder record is missing, stale or
+  unparsable used to print `unknown (old client)`, even for a current
+  greengate whose record was lost. It now prints one line per slot, `slot N:
+  no record; open by pid P (amont, running 1h17m)`, from one `lsof` and one
+  `ps` within 3 s (`open by: unknown (lsof missing|failed|timed out)` when
+  `lsof` gives no answer; the command still exits 0). `--json` keeps
+  `unknown` and adds `unrecorded` (`slot`, `cause`, `record_pid`, `open_by`,
+  `open_by_error`). The queued line says `N with no record`. A grant whose
+  `holders/` directory is gone makes it again before writing its record,
+  and a record that still cannot be written is printed once on stderr.
+  `greenharness-slots` adds `Status.unrecorded`, `Unrecorded`, `RecordCause`
+  and `Lease::record_error()`.
+
+- **Every display guard escapes the same invisible characters (f41).**
+  `sanitize` (the trust prompt, the fleet listing, paths found on disk) and
+  the refused `GREENHARNESS_HOST_SLOT` hint now escape every character
+  `printable` does: besides the controls and bidi marks they already
+  escaped, the soft hyphen U+00AD, U+061C, the zero-width characters
+  U+200B–200D (ZWJ and ZWNJ included, so a joined emoji or a Persian word
+  shows `\u{200d}` / `\u{200c}`), the separators U+2028/2029, U+2060–2064,
+  U+206A–206F, the BOM U+FEFF and the tag block U+E0000–E007F. A name that
+  held one now shows `\u{…}` in its place, `--json` string values that pass
+  through `sanitize` (the `gates` rows) included. Characters escaped before
+  print as before. `greenharness-slots` adds
+  `greenharness_slots::is_invisible_format`, the one table these guards
+  share.
+
+- **A version split during a land is named, not a bare `evidence-missing`
+  (f40).** Land asks the pre-push hook's greengate its version again once
+  the pre-stage passed, and always asks, even when the hook's binary is
+  land's own path (a Homebrew upgrade replaces it in place). A binary
+  upgraded during the pre-stage refuses with `the pre-push hook's greengate
+  changed during the pre-stage, from <L> to <H>; the stamps just made would
+  not count there; nothing was pushed`, and
+  names `<hook binary> land` first. When the hook still refuses
+  `evidence-missing` and an owed built-in gate passed under another
+  version, it says which (`GREENGATE_LAND_VERSION`, set by land on its
+  push; `not recorded` from an older land), this hook's version, and the
+  `land` to run under the hook's binary. Exit codes unchanged.
+
+- **`changelog` exports its own flag list (f43).** The top-level flag
+  allowlist reads `changelog`'s list from its module, as it does for `slot`,
+  `land` and `test-selected`, so a flag listed there is never hidden by it
+  (the parser still matches its flags as literals). No flag, message or exit code changed.
+
+- **`slot run` ends with its parent (f31).** A `greengate slot run` whose
+  parent exits (a killed hook, a test that died, a closed terminal) no longer
+  outlives it holding a slot. Running, it stops its command (SIGTERM, then
+  SIGKILL after 2 s), frees the slot (journalled `released`) and exits.
+  Waiting in line, it leaves the line, journals the wait as `orphaned` and
+  runs nothing. A SIGTERM or SIGHUP sent to the run itself takes the same
+  path, forwarded to the command. `nohup greengate slot run -- …` (SIGHUP
+  ignored) and a run started by init (ppid 1) keep running. Exit codes: the
+  command's status; 75 when `--max-wait` runs out; 129 when the parent exited
+  while the run waited; 128 plus the signal when the command was stopped or
+  the run itself was signalled. A stderr nobody reads no longer panics the
+  run.
+
+- **An unknown-flag refusal stays on screen (f44).** It is now three lines
+  on stderr: the bad flag, the verb's own line from the usage text and
+  ``see `greengate <verb> --help` ``, instead of the whole usage text that
+  scrolled the flag off an 80x24 terminal. The exit code (2) is unchanged.
+
+- **The slots journal escapes the invisible characters (f53).** `waits.jsonl`
+  and the holder and lease records now write U+2028 and the other characters
+  the display guards escape (the tag block, bidirectional marks, zero-width
+  characters, C1 controls) as `\uXXXX`, a surrogate pair beyond the BMP, so
+  a name read back from the journal cannot hide them. Older lines with the
+  raw characters still read back.
+
+- **`audit-python` splits a requirements file that has `-r`/`-c` includes
+  (f50).** A direct reference beside an include, or inside an included
+  file, no longer holds the whole directory: the references are held,
+  named by file and line, and the rest is audited. An `-r` file is read in
+  place, a `-c` file is named by absolute path; a `-c` file that holds a
+  reference, or an include that is a URL or cannot be read, keeps the
+  whole-directory hold.
+
+- **`greengate slots` says when the admission lock was busy (f51).** A survey
+  taken then reads only the slot records, so a slot held with no record is
+  not counted. The human output now prints `incomplete: admission lock busy;
+  unrecorded holds not counted; retry shortly` under its header, and
+  `--json` carries `"complete":false` (`true` otherwise). The exit code is
+  unchanged.
+
+- **`pre-push-audit-python` no longer sends private package names from a
+  virtualenv to PyPI (f02, ADR-0055).** The venv route ran `pip-audit --path`,
+  which looks up every installed name. It now reads the installed
+  `*.dist-info` and sends exact pins of the public ones only: names a
+  `uv.lock` gives another registry, and names installed from a URL, VCS or
+  path, are skipped and counted in the usual `private/non-PyPI package(s)
+  skipped` line. A virtualenv with only private packages says so and does
+  not block. A private-index package in a venv with no `uv.lock` carries no
+  mark and is still sent.
+
 ## v6.12.0
 
 - **The queued heartbeat names each check's own wait bound (f20).** An
