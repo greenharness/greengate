@@ -1,0 +1,17 @@
+greengate-provenance-v1
+commit 0089fd38f13c18404fb8ff7633d3db0e43f93a27
+tree 79afcd8f56fb83a0a6c129a33dcb6c210ce95400
+canon 70e6ee3c133b476e858f139e32d3d46a41ad1e9f
+patch 600dbc37dc8ab6e7347e989fcd9d53b300cbe9fd
+plan docs/plans/2026-12-05-unknown-flag-refusal-stays-visible.md cb0340a620b4508c375e86d2334656529a43577e8555b55e5b03253dc8c9e0f5
+review reviewed 73ad85d03e4e71068b72db16191caaa79bf31218c84d7814ec5bd478005d0cff
+code-review lang:rust carried 5fdf819ec7ea1e17742b29aa1020984c16d230ee6a7f39302812399fc6620cff
+preview not-required
+producer greenbelay 6.23.2
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAnMRPCRDTd81SG8OGJYr9XUHqWSwlhouCEjtf7kkhQR
+asXKZ3oZeJCXFLpuvYSTaOA5z74CFRcPZPclk9OpaQDw==
+-----END SSH SIGNATURE-----
