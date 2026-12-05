@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f53-journal-escape-printable-ranges
 repos: [greengate]
 adrs: []
@@ -39,6 +39,11 @@ Other journals; changing `is_invisible_format`.
 
 ## Code review
 - greengate: lang:rust
+
+## Implementation review
+
+- implementation-review round 1: approve; scratch dir of the new helper not removed, `deliberate: best-effort scratch in /tmp, as the sibling tests`; 8 candidates fine.
+- lang:rust round 1: approve; `match` refactor and non-hex drop `deliberate: predates the change, carried`.
 
 ## Full reviews (reference)
 
