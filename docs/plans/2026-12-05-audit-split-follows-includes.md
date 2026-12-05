@@ -28,6 +28,7 @@ Declared code review for greengate: none — a bounded change to one function an
 ## Outcome
 
 - Unit `a_split_follows_includes` and the other split tests: input a root with `-e .`, `-r sub/base.txt` (a reference, a pin, a nested `-r`) and `-c c.txt`; expected the kept text with pins inlined and `-c <absolute>`, held lines named by file; actual `greengate-runtime split`: 9 passed.
+- Self-include and `${` cases, in the same unit test: input a `-r` chain whose last file includes `../requirements.txt`, and a `-c` file holding `${EXTRA}`; expected the first to leave `held_in` at `sub/base.txt` line 1 and `kept` at `idna==3.7`, `six==1`, `-c <abs>`, the second to return None; actual both assertions hold, `cargo test -p greengate-runtime split`: 9 passed on the final tree.
 - Integration `a_split_follows_includes` and the whole `audit` module (`cargo test -p greengate --test it audit`): expected the sent file to hold `idna==3.7`, the `-c` absolute line and `six==1.16.0`, and the warning to name `requirements.txt line 1, base.txt line 1`; actual 64 passed. The older f29 test's include case now expects the split instead of the hold.
 - Real input: `pip-audit -r r.txt --no-deps --disable-pip` on `idna==3.7` plus `-c /abs/c.txt`: expected pip-audit to read the absolute constraint line; actual it audited idna 3.7 and reported its known vulnerability, no parse error.
 - `cargo clippy -p greengate-runtime -p greengate --all-targets -- -D warnings`: clean (and the pre-commit gates passed).
@@ -35,4 +36,5 @@ Declared code review for greengate: none — a bounded change to one function an
 ## Implementation review
 
 - implementation-review, round 1: approve-with-changes; findings 1-5 and 7 fixed (SplitAcc methods, no flag argument, vetted `-c` file, root in `seen`, reason comment, name); finding 6 is this Outcome.
-- implementation-review, delta: approve-with-changes; the self-include test now asserts held_in and kept; Verification and Outcome list the new cases; the candidate on `|c: char|` is fine.
+- implementation-review, delta: approve-with-changes; the self-include test now asserts held_in and kept (fixed).
+- implementation-review, delta 2 (tests and plan only): approve-with-changes; its one finding, the Outcome lacking the self-include and `${` cases, is fixed above; the candidate on `|c: char|` is fine.
