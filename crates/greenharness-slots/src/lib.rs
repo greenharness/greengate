@@ -1977,7 +1977,15 @@ fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_control() || is_invisible_format(c) => {
+                // The same characters the display guards escape (f53). One
+                // beyond the BMP (the tag block) is a surrogate pair, as JSON
+                // spells it.
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{u:04x}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -1998,8 +2006,28 @@ fn unescape(s: &str) -> String {
             Some('t') => out.push('\t'),
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
-                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                let unit = u32::from_str_radix(&hex, 16).ok();
+                if let Some(hi) = unit.filter(|u| (0xD800..0xDC00).contains(u)) {
+                    // A surrogate pair: `escape` writes one for a character
+                    // beyond the BMP. A half with no partner is U+FFFD.
+                    let mut ahead = chars.clone();
+                    let low = (ahead.next() == Some('\\') && ahead.next() == Some('u'))
+                        .then(|| ahead.by_ref().take(4).collect::<String>())
+                        .and_then(|h| u32::from_str_radix(&h, 16).ok())
+                        .filter(|l| (0xDC00..0xE000).contains(l));
+                    if let Some(lo) = low {
+                        chars = ahead;
+                        out.push(
+                            char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+                                .unwrap_or('\u{FFFD}'),
+                        );
+                    } else {
+                        out.push('\u{FFFD}');
+                    }
+                } else if let Some(ch) = unit.and_then(char::from_u32) {
                     out.push(ch);
+                } else if unit.is_some() {
+                    out.push('\u{FFFD}'); // a lone low half
                 }
             }
             Some(other) => out.push(other),
@@ -3843,6 +3871,66 @@ mod tests {
             "row\n"
         );
         let _ = fs::remove_dir_all(&base); // best-effort: scratch
+    }
+
+    /// A name carrying `ch` goes through the journal and comes back escaped,
+    /// never raw, and reads back as the same name (f53).
+    fn journal_row_hides_nothing(ch: char, written: &str) {
+        let dir = scratch("invisible");
+        safe_dir(&dir).unwrap();
+        let name = format!("a{ch}b");
+        record_wait_named(
+            &dir,
+            "t",
+            WaitContext {
+                name: Some(&name),
+                ..WaitContext::default()
+            },
+            1,
+            None,
+            0,
+            "admitted",
+        );
+        let line = last_wait(&dir);
+        assert!(!line.contains(ch), "raw {ch:?} in {line}");
+        assert!(line.contains(written), "{written} missing from {line}");
+        assert_eq!(raw(&line, "name").map(|n| unescape(&n)), Some(name));
+    }
+
+    #[test]
+    fn the_journal_escapes_c1_and_other_controls() {
+        journal_row_hides_nothing('\u{0085}', "a\\u0085b");
+        journal_row_hides_nothing('\u{0001}', "a\\u0001b");
+    }
+
+    #[test]
+    fn escape_round_trips_the_table_edges_and_leaves_other_astral_raw() {
+        for c in ['\u{00AD}', '\u{E0000}', '\u{E007F}', '\u{7F}'] {
+            let e = escape(&c.to_string());
+            assert!(e.is_ascii() && e.starts_with("\\u"), "{c:?} -> {e}");
+            assert_eq!(unescape(&e), c.to_string());
+        }
+        assert_eq!(escape("\u{1F600}"), "\u{1F600}");
+    }
+
+    #[test]
+    fn unescape_turns_a_lone_surrogate_into_the_replacement_character() {
+        assert_eq!(unescape("a\\ud800b"), "a\u{FFFD}b");
+        assert_eq!(unescape("a\\udc00b"), "a\u{FFFD}b");
+        // A high half before a non-low escape keeps the second escape.
+        assert_eq!(unescape("\\ud800\\u0041"), "\u{FFFD}A");
+        // A line written before this change, with the raw character, reads back.
+        assert_eq!(unescape("a\u{2028}b"), "a\u{2028}b");
+    }
+
+    #[test]
+    fn the_journal_escapes_the_line_separator() {
+        journal_row_hides_nothing('\u{2028}', "a\\u2028b");
+    }
+
+    #[test]
+    fn the_journal_escapes_a_tag_character_as_a_surrogate_pair() {
+        journal_row_hides_nothing('\u{E0041}', "a\\udb40\\udc41b");
     }
 
     #[test]

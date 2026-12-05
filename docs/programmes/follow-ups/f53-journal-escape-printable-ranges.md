@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -21,3 +21,9 @@ Make the journal escape the same ranges, so that a name read back from the journ
 ## Answer looks like
 
 A merged PR in which U+2028 and a tag character written through the journal come back escaped in `waits.jsonl`, with a test for each.
+
+## Resolution
+
+gist: the slots journal's `escape()` writes every control and `is_invisible_format` character as `\uXXXX` (a surrogate pair beyond the BMP), and `unescape()` joins pairs back; U+2028 and a tag character each have a test.
+
+Plan: docs/plans/2026-12-05-journal-escape-printable-ranges.md. Carried: `\u+041` still parses via `from_str_radix`; an older binary drops the astral characters of new lines.
