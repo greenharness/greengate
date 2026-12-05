@@ -31,7 +31,7 @@ ADR-0055: private-registry packages are never sent to PyPI. The lock route and t
 
 ## Verification
 
-- `cargo test -p greengate --test it audit::` passes, including the shim that records what pip-audit receives: `requests==2.0.0` only, no `--path`, the lock-private, VCS-installed and editable names absent, the skip line naming the first two.
+- `cargo test -p greengate --test it audit::` passes, including the shim that records what pip-audit receives: `requests==2.0.0`, `torch==2.1.0` (local part cut) and the higher `old-dup` pin; no `--path`; the lock-private, VCS-installed, mixed-duplicate and editable names absent; the skip line `3 private/non-PyPI packages skipped (mixed +2 more)`.
 
 ## Non-goals
 
@@ -40,5 +40,4 @@ Detecting a private-index package in a venv with no lock; changing the lock or r
 ## Code review
 - greengate: lang:rust
 
-
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=3a87e7d59c64 -->
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=b20e2f2def1e -->

@@ -1355,12 +1355,14 @@ fn go_run(ctx: &crate::registry::Ctx) -> Ran {
 
 /// A version's dot-separated parts, numbers compared as numbers: a heuristic
 /// order, not PEP 440, which only picks between two copies of one name.
-fn version_key(version: &str) -> Vec<(u64, String)> {
+// holds-until: two dist-info directories of one name differ in a pre, post or dev
+// release part, where PEP 440 ordering would pick another
+fn version_key(version: &str) -> Vec<(u8, u64, String)> {
     version
         .split(['.', '-', '_'])
         .map(|part| match part.parse::<u64>() {
-            Ok(n) => (n, String::new()),
-            Err(_) => (0, part.to_string()),
+            Ok(n) => (1, n, String::new()),
+            Err(_) => (0, 0, part.to_string()),
         })
         .collect()
 }
@@ -1371,18 +1373,19 @@ fn version_key(version: &str) -> Vec<(u64, String)> {
 /// installs (workspace members) are in neither.
 fn installed_dists(
     site_packages: &str,
-) -> (
-    std::collections::BTreeMap<String, String>,
-    std::collections::BTreeSet<String>,
-) {
-    let (mut pins, mut direct) = (
-        std::collections::BTreeMap::new(),
-        std::collections::BTreeSet::new(),
-    );
-    let Ok(entries) = std::fs::read_dir(site_packages) else {
-        return (pins, direct);
-    };
-    for entry in entries.flatten() {
+) -> Result<
+    (
+        std::collections::BTreeMap<String, String>,
+        std::collections::BTreeSet<String>,
+    ),
+    std::io::ErrorKind,
+> {
+    let mut pins: std::collections::BTreeMap<String, String> = Default::default();
+    let mut direct: std::collections::BTreeSet<String> = Default::default();
+    let entries = std::fs::read_dir(site_packages).map_err(|why| why.kind())?;
+    for entry in entries {
+        // An entry that cannot be read could be a private package: refuse.
+        let entry = entry.map_err(|why| why.kind())?;
         let file = entry.file_name().to_string_lossy().into_owned();
         let Some((name, version)) = file
             .strip_suffix(".dist-info")
@@ -1394,12 +1397,22 @@ fn installed_dists(
         if name.is_empty() || version.is_empty() {
             continue;
         }
-        if let Ok(url) = std::fs::read_to_string(entry.path().join("direct_url.json")) {
-            let squeezed: String = url.chars().filter(|c| !c.is_whitespace()).collect();
-            if !squeezed.contains("\"editable\":true") {
-                direct.insert(name);
+        // No JSON crate (`scripts/check-no-deps.sh`): the text is sniffed. A
+        // file that cannot be read is a reference: only its absence says the
+        // package came from an index.
+        match std::fs::read_to_string(entry.path().join("direct_url.json")) {
+            Ok(url) => {
+                let squeezed: String = url.chars().filter(|c| !c.is_whitespace()).collect();
+                if !squeezed.contains("\"editable\":true") {
+                    direct.insert(name);
+                }
+                continue;
             }
-            continue;
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                direct.insert(name);
+                continue;
+            }
         }
         // A local version (`2.1.0+cpu`) is not on PyPI: its public part is.
         let version = version.split('+').next().unwrap_or(version);
@@ -1414,7 +1427,7 @@ fn installed_dists(
     }
     // A name with any direct-reference directory is never sent.
     pins.retain(|name, _| !direct.contains(name));
-    (pins, direct)
+    Ok((pins, direct))
 }
 
 /// The pip-audit argv for a virtualenv: the installed tree's exact pins in a
@@ -1424,15 +1437,36 @@ fn installed_dists(
 /// skipped names are said as the lock route says its own. None when nothing
 /// can be sent, said.
 fn venv_audit_argv(root: &str, site_packages: &str) -> Option<(PrivateDir, Vec<String>)> {
-    let (mut pins, mut skipped) = installed_dists(site_packages);
+    let (mut pins, mut skipped) = match installed_dists(site_packages) {
+        Ok(found) => found,
+        Err(kind) => {
+            common::warn(&format!(
+                "audit-python: could not read the virtualenv ({kind}) — the audit did NOT run\n  \
+                 Next: check that the virtualenv is readable, then push again"
+            ));
+            return None;
+        }
+    };
     for dir in lockfile_dirs("uv.lock") {
         let lock = std::path::Path::new(root).join(&dir).join("uv.lock");
-        if let Ok(text) = std::fs::read_to_string(lock) {
-            for name in scan_uv_lock(&text).other {
-                // Only a name installed here is skipped here.
-                if pins.remove(&name).is_some() {
-                    skipped.insert(name);
+        match std::fs::read_to_string(&lock) {
+            Ok(text) => {
+                for name in scan_uv_lock(&text).other {
+                    // Only a name installed here is skipped here.
+                    if pins.remove(&name).is_some() {
+                        skipped.insert(name);
+                    }
                 }
+            }
+            Err(why) => {
+                common::warn(&format!(
+                    "audit-python: could not read {} ({}) — its private names cannot be \
+                     withheld, the audit did NOT run\n  \
+                     Next: check that the file is readable, then push again",
+                    lock.display(),
+                    why.kind()
+                ));
+                return None;
             }
         }
     }

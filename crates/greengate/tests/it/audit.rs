@@ -2215,17 +2215,17 @@ fn a_directory_named_requirements_txt_is_named_by_its_path() {
 /// pip-audit, and the skip is counted in the usual line.
 #[test]
 fn the_venv_route_never_sends_a_private_name() {
-    let r = bare_repo();
-    r.stage("pyproject.toml", "[project]\nname = \"x\"\n");
-    r.stage(
+    let repo = bare_repo();
+    repo.stage("pyproject.toml", "[project]\nname = \"x\"\n");
+    repo.stage(
         "uv.lock",
         "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.0.0\"\n\
          source = { registry = \"https://pypi.org/simple\" }\n\n\
          [[package]]\nname = \"platform-kernel\"\nversion = \"1.0.0\"\n\
          source = { registry = \"https://private.example/simple\" }\n",
     );
-    r.commit("chore: uv project");
-    let sp = r.path(".venv/lib/python3.13/site-packages");
+    repo.commit("chore: uv project");
+    let sp = repo.path(".venv/lib/python3.13/site-packages");
     for dist in [
         "requests-2.0.0",
         "platform_kernel-1.0.0",
@@ -2254,9 +2254,9 @@ fn the_venv_route_never_sends_a_private_name() {
         "{\"url\": \"file:///w\", \"dir_info\": {\"editable\": true}}",
     )
     .unwrap();
-    let record = r.path("sent.txt");
+    let record = repo.path("sent.txt");
     shim(
-        &r,
+        &repo,
         "pip-audit",
         &format!(
             "echo \"$*\" >> {0}\nfor a in \"$@\"; do [ -f \"$a\" ] && cat \"$a\" >> {0}; done\n\
@@ -2264,7 +2264,7 @@ fn the_venv_route_never_sends_a_private_name() {
             record.display()
         ),
     );
-    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
+    let (code, out) = push_check(&repo, "pre-push-audit-python", "refs/tags/v1.0.0");
     assert_eq!(code, 0, "{out}");
     let sent = std::fs::read_to_string(&record).unwrap();
     assert!(sent.contains("requests==2.0.0"), "{sent}");
@@ -2291,18 +2291,18 @@ fn the_venv_route_never_sends_a_private_name() {
 /// never a clean pass, and pip-audit is not run.
 #[test]
 fn a_venv_of_only_private_names_runs_no_audit() {
-    let r = bare_repo();
-    r.stage("pyproject.toml", "[project]\nname = \"x\"\n");
-    r.commit("chore: uv project");
-    let dist = r.path(".venv/lib/python3.13/site-packages/secret_pkg-1.0.0.dist-info");
+    let repo = bare_repo();
+    repo.stage("pyproject.toml", "[project]\nname = \"x\"\n");
+    repo.commit("chore: uv project");
+    let dist = repo.path(".venv/lib/python3.13/site-packages/secret_pkg-1.0.0.dist-info");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(
         dist.join("direct_url.json"),
         "{\n  \"url\": \"file:///p\",\n  \"dir_info\": {}\n}",
     )
     .unwrap();
-    shim(&r, "pip-audit", "echo 'pip-audit must not run'\nexit 1");
-    let (code, out) = push_check(&r, "pre-push-audit-python", "refs/tags/v1.0.0");
+    shim(&repo, "pip-audit", "echo 'pip-audit must not run'\nexit 1");
+    let (code, out) = push_check(&repo, "pre-push-audit-python", "refs/tags/v1.0.0");
     assert_eq!(code, 0, "unavailable never blocks: {out}");
     assert!(
         out.contains("1 private/non-PyPI package skipped (secret-pkg)"),
