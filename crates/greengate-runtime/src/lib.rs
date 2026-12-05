@@ -113,7 +113,12 @@ mod cwd_move {
             panic!("inside the move");
         });
         assert!(moved.is_err(), "the closure panics");
-        let inside = inside.into_inner().unwrap();
+        // Both sides canonical: Windows reports the cwd with short names and
+        // canonicalizes to a verbatim `\\?\` path, macOS adds `/private`.
+        let inside = inside
+            .into_inner()
+            .unwrap()
+            .map(|p| p.canonicalize().unwrap());
         assert_eq!(
             inside,
             Some(scratch.canonicalize().unwrap()),
