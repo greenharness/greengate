@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f45-rustdoc-whole-workspace
 repos: [greengate]
 adrs: []
@@ -63,5 +63,17 @@ Each check runs unpiped and its exit status is read directly. The gate sets `RUS
 
 
 Your steps: none.
+
+## Verification record (2026-12-05, before the push)
+
+- clean: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` → exit 0, no collision warning.
+- gate bites: `[`nope`]` added at `cluster.rs:19` → `cargo doc` exit 101; `make lint` exit 2, `rustdoc -D warnings: workspace` header shown, rustdoc error printed; reverted.
+- comment-only: `git diff -U0 -- crates`, minus `//!` and `///` lines → no output.
+- lint, full green: its other steps (fmt, clippy) passed in the commit gate; CI's `rust` job is the remaining check, read from the PR.
+
+## Implementation review
+
+- implementation-review: approve-with-changes; 2 findings fixed (`finish` link kept, Resolution states `make lint` exit); delta approve (both fixed).
+- backend, lang:rust, platform, unix, tui: approve; findings low, none needed (Windows cfg is a Non-goal).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,platform,tui,unix body-sha=6da1192f7b22 -->
