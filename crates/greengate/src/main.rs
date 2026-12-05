@@ -343,13 +343,13 @@ enum Invocation {
     Usage(String),
 }
 
-/// Decide what `argv` (already skipping argv[0]) asks for.
+/// Decide what `argv` (already skipping `argv[0]`) asks for.
 ///
 /// The rules, in order, and the order is the whole design:
 ///
 /// 1. nothing at all ⇒ usage error;
 /// 2. `--help`/`-h` first ⇒ help;
-/// 3. **argv[0] names a subcommand ⇒ that subcommand, with argv[1..] passed
+/// 3. **`argv[0]` names a subcommand ⇒ that subcommand, with `argv[1..]` passed
 ///    through VERBATIM.** Nothing after position 0 is tested against the table
 ///    again, ever. That single restriction is what makes a remote named
 ///    `install` an ordinary string;

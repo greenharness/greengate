@@ -16,7 +16,7 @@
 //! directory.
 //!
 //! A pass is recorded under its own identity
-//! ([`crate::gate_identity::cluster_token`]) in its own ref
+//! (`crate::gate_identity::cluster_token`) in its own ref
 //! ([`crate::gate_stamp::CLUSTER_REF`]) and never as a local token: the
 //! hooks consult [`proved`] so a cluster-derived pass never reaches the
 //! commit marker, a push stamp or the laptop's attestation.
@@ -43,7 +43,7 @@ pub(crate) use detached::{
     collect, lists_live, settled_lines, status_lines, stop_pending, PENDING_FILE,
 };
 
-/// [`collect`] for the hooks and `amont stamps`, which run in every repository:
+/// `collect` for the hooks and `amont stamps`, which run in every repository:
 /// only where the manifest declares a `platform=any` gate, the only kind a
 /// Workflow can hold a pass for, so a repository without one pays nothing.
 pub fn collect_if_declared(manifest: &crate::manifest::Manifest) {

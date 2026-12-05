@@ -284,19 +284,17 @@ jobs:
       #
       # `make lint` runs EXACTLY the steps from here to `test_publish_crates.sh`,
       # in the same order, so a contributor can reproduce a red `rust` job
-      # without pushing. If you change a flag or the rustdoc crate list here,
+      # without pushing. If you change a flag or the rustdoc scope here,
       # change it there — and read the warning in that target about the THIRD,
       # stricter clippy the repo's own pre-commit hook runs.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      # The two shared crates other tools link (greenlift links the slots one)
-      # document clean: a public doc that links a private item fails here.
-      # greengate-runtime, greengate and greengate-fleet are not clean yet (a
-      # follow-up); they join this list once they are.
-      - name: rustdoc (shared crates)
+      # Every crate documents clean: a public doc that links a private item,
+      # an unresolved link or an unclosed HTML tag fails here.
+      - name: rustdoc (workspace)
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p greenharness-slots -p greenharness-quiet
+        run: cargo doc --no-deps --workspace
       - run: python3 scripts/test_bump_tap.py
       - run: python3 -I scripts/test_release_manifest.py
       - run: python3 -I scripts/test_release_order.py

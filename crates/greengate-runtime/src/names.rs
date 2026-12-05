@@ -16,7 +16,7 @@
 //! the binary aliases above.
 //!
 //! In a format string, name the constant inline: `eprintln!("{BIN}: …")`.
-//! For a `&'static str` built at compile time, use the [`bin!`] macro with
+//! For a `&'static str` built at compile time, use the [`bin!`](crate::bin!) macro with
 //! `concat!`.
 
 /// The hook binary's name as a literal, for `concat!` in a `&'static str`.

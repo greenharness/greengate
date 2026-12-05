@@ -36,7 +36,7 @@
 //! path lives under `files/`. Both because the store used to encode its
 //! metadata in the payload FILENAMES, which a repository is allowed to collide
 //! with — and did, deleting a tracked file and planting a symlink outside the
-//! worktree. See [`Held`].
+//! worktree. See `Held`.
 
 use crate::names::BIN;
 use std::path::Path;

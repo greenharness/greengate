@@ -736,7 +736,7 @@ fn same_dir(a: &str, b: &str) -> bool {
 ///
 /// ## What it bakes, and why not the PATH hit
 ///
-/// `current_exe()`, always — never [`install_binary`]'s "is it already on
+/// `current_exe()`, always — never `install_binary`'s "is it already on
 /// `PATH`?" branch. Under npm the answer to that question is
 /// `node_modules/.bin/amont`, which is the **JS wrapper**: baking it would put a
 /// node process in front of every single commit, on a tool whose start-up cost

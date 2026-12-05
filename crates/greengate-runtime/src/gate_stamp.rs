@@ -71,7 +71,7 @@
 //! the suite with the remote's connection held open. It can only ever move a
 //! gate to CI — it is never a token, never stamps, never attests — so a
 //! forged line makes CI run more, never less. Kept apart from the `run`
-//! history, whose [`MAX_RUNS`] trim must not forget it.
+//! history, whose `MAX_RUNS` trim must not forget it.
 //!
 //! The note's key is the tree, which makes the record a per-FINGERPRINT one
 //! for free: two runs of one gate against one tree are two lines in one note,
@@ -138,7 +138,7 @@ pub const FORMAT: &str = WRITE.format;
 pub const NOTES_REF: &str = WRITE.notes_ref;
 
 /// The same ref, fully qualified — what `git update-ref -d` needs. A literal,
-/// not derived from [`WRITE`]; a test holds it equal to `refs/notes/{NOTES_REF}`.
+/// not derived from `WRITE`; a test holds it equal to `refs/notes/{NOTES_REF}`.
 pub const NOTES_FULL_REF: &str = "refs/notes/greengate-gate";
 
 /// The second ref: stamps keyed by a gate's declared-input fingerprint
@@ -355,7 +355,7 @@ pub struct Note {
     /// Gates the push skipped as already passed (a stamp, a commit-time
     /// pair, a cluster proof): `covered <epoch> <gate>`. Kept apart from
     /// `runs`, which counts only gates that ran; read by land's report of
-    /// owed gates that did not pass (f34). Trimmed to [`MAX_RUNS`].
+    /// owed gates that did not pass (f34). Trimmed to `MAX_RUNS`.
     pub covered: Vec<Covered>,
     /// [`PROVENANCE`] lines, verbatim, kept through every rewrite.
     pub provenance: Vec<String>,
@@ -844,7 +844,7 @@ pub fn record(scripts: &[&str]) {
 /// the manifest, which is part of the tree: a changed declaration is a
 /// changed tree, and nothing is reused by tree. A gate reused by fingerprint
 /// gets the same guarantee only if it declares the manifest as an input
-/// ([`manifest_is_an_input`]); otherwise it is not offered the route at all.
+/// (`manifest_is_an_input`); otherwise it is not offered the route at all.
 pub fn vouched_for_staged_tree() -> HashSet<String> {
     let mut out = HashSet::new();
     let Some(tree) = crate::git::stdout(&["write-tree"]) else {

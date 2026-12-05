@@ -411,7 +411,7 @@ pub fn config_is_typed(config: &crate::json_read::Value) -> bool {
 ///   (it prints `undefined`) answers nothing.
 ///
 /// Untyped is remembered only when both looks are clean and at least one
-/// sampled file answered. More pairs than [`MAX_TYPED_SAMPLE`], a probe error,
+/// sampled file answered. More pairs than `MAX_TYPED_SAMPLE`, a probe error,
 /// or no answer at all reads typed and remembers nothing, so a transient
 /// failure never disables the cache for good. Known gap: a shared config
 /// PACKAGE that types by file name, whose words never appear in a local

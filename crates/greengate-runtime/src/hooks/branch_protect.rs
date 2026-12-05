@@ -3,7 +3,7 @@
 //! Absorbed from a hand-written `pre-push-branch-protect.sh` that two repos in
 //! the fleet carried. Two things changed in the move:
 //!
-//!   1. It reads the refs from the shared [`PushRefs`] rather than draining
+//!   1. It reads the refs from the shared `PushRefs` rather than draining
 //!      stdin. The original's `while read` loop consumed the whole list, and it
 //!      sorted before `pre-push-run-tests-js`, which therefore saw EOF and ran
 //!      no gate at all. Silently, for as long as both existed.
@@ -95,7 +95,7 @@ fn on_a_remote(branch: &str) -> bool {
 /// voices, as with `branch-pattern`.
 ///
 /// Also quiet when the branch does not exist on any remote yet, for the same
-/// reason [`is_creation`] exists: this warning's whole content is "pushing
+/// reason `is_creation` exists: this warning's whole content is "pushing
 /// it will be refused", and in a repository whose first commit has not been
 /// pushed anywhere that is simply false. Saying it anyway would send someone
 /// to `git switch -c` to escape a refusal that is not coming.

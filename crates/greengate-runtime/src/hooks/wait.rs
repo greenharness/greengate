@@ -109,7 +109,7 @@ pub fn strip_csi(line: &str) -> String {
 /// and `… on package cache` — the status verb is right-aligned, so the
 /// line is trimmed first, and the match is anchored at its start so a test
 /// that prints the words mid-line is not a wait.
-/// uv (stderr): `Waiting to acquire <kind> lock for \`<path>\``.
+/// uv (stderr): ``Waiting to acquire <kind> lock for `<path>` ``.
 pub fn marker(line: &str) -> Option<WaitKind> {
     let line = line.trim();
     if let Some(what) = line.strip_prefix("Blocking waiting for file lock on ") {
