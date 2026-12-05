@@ -50,6 +50,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-05, drive stop: the drive that began 2026-12-04 closed 42 tickets: f02, f07, f08, f09, f11–f17, f19–f32, f36–f45, f47–f51, f53 and f54 (PRs #614–#666), with f22 closed as f15's duplicate. It filed f40–f54 from the sessions' follow-ups. Everything merged after v6.12.0 is unreleased, including f27's `refused_line_with`; the next greengate release ships it. Held: f10 (linter tests time out under load) and f18 (`tree_gates` load flakes), both not reproduced at load 40–600 and with no failing names on record; each needs the output of a real failing land before a session can act. Waiting on a release: f46 and f52 (relais work that needs a greengate release carrying f27 and f32). Due: f35 on 2026-12-11, f33 on 2026-12-16. Next: cut a greengate release, then drive f46 and f52 with f35 when it falls due.
 
+2026-12-05, drive stop (later): released greengate 6.13.0 (#668, tag v6.13.0, crates.io greenharness-slots 6.13.0), which ships f27's `refused_line_with` and f32's "unrecorded" with the other follow-ups merged since 6.12.0. Then f46 (relais#721, relais raises greenharness-slots to 6.13 and its refusal names no `see:` survey) and f52 (relais#720, relais says "N unrecorded") closed; both are unreleased in relais. Still held: f10 and f18, which need the output of a real failing land. Due: f35 on 2026-12-11, f33 on 2026-12-16.
+
 ## Not yet specified
 
 ## Out of scope
