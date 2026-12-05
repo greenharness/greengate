@@ -1111,6 +1111,15 @@ mod tests {
                 slot_wait: crate::clock::scaled(Duration::from_secs(5))
             }
         );
+        // An independent basis: under a pinned test scale the wait is shorter
+        // than the configured 5 s, so dropping the `scaled` call fails here.
+        #[cfg(feature = "test-hooks")]
+        if std::env::var_os("GREENGATE_TEST_CLOCK_SCALE").is_some() {
+            match resolve_busy(None, &defer) {
+                BusyPolicy::Defer { slot_wait } => assert!(slot_wait < Duration::from_secs(5)),
+                other => panic!("{other:?}"),
+            }
+        }
         assert_eq!(resolve_busy(Some("wait"), &defer), BusyPolicy::Wait);
         assert_eq!(
             resolve_busy(Some("DEFER"), &none),
