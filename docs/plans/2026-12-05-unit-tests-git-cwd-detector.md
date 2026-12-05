@@ -22,4 +22,4 @@ A new unit test that spawns git through `git.rs` with neither `-C`/`current_dir`
 - [x] Phase 1 — detector, the one offender it found (`land_hook` f13 test), a negative control and a positive control in `git.rs`.
 
 ## Verification
-- `cargo test --workspace`: green. Before the offender's fix the suite failed with the detector's message on `land_hook_seals_another_version_as_f13_measured`; `a_spawn_in_the_inherited_cwd_without_the_lock_fails` is the standing negative control.
+- `cargo test --workspace`: green. Before the offender's fix the suite failed with `git hash-object --stdin spawned in the inherited cwd without `crate::lock_cwd()`: take ...` on `land_hook_seals_another_version_as_f13_measured`; `a_spawn_in_the_inherited_cwd_without_the_lock_fails` is the standing negative control.

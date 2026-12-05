@@ -47,7 +47,21 @@ fn transient(e: &std::io::Error) -> bool {
 /// `current_dir`) needs nothing.
 #[cfg(test)]
 fn guard_cwd(cmd: &Command) {
-    let names_dir = cmd.get_current_dir().is_some() || cmd.get_args().any(|a| a == "-C");
+    // `-C` counts only among git's leading global options: `log -C` is copy
+    // detection, not a directory.
+    let mut names_dir = cmd.get_current_dir().is_some();
+    let mut args = cmd.get_args();
+    while let Some(a) = args.next() {
+        if a == "-C" {
+            names_dir = true;
+            break;
+        }
+        if a == "-c" {
+            args.next();
+        } else if !a.to_string_lossy().starts_with('-') {
+            break;
+        }
+    }
     if names_dir || crate::CWD_LOCKS_HELD.with(|n| n.get()) > 0 {
         return;
     }
@@ -710,6 +724,16 @@ mod cwd_guard_tests {
         let mut cmd = Command::new("git");
         cmd.arg("--version").current_dir(".");
         guard_cwd(&cmd);
+        let mut cmd = Command::new("git");
+        cmd.args(["-c", "a.b=c", "-C", ".", "--version"]);
+        guard_cwd(&cmd);
+    }
+
+    /// `-C` after the subcommand is copy detection, not a directory.
+    #[test]
+    #[should_panic(expected = "without `crate::lock_cwd()`")]
+    fn a_dash_c_after_the_subcommand_names_no_directory() {
+        let _ = stdout(&["log", "-C", "-1"]);
     }
 }
 
