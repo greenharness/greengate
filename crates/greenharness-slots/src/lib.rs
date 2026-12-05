@@ -1383,7 +1383,8 @@ fn held_jobs(dir: &Path, held: &[u32], missing: u32) -> u32 {
 pub struct Status {
     pub cap: u32,
     pub holders: Vec<Holder>,
-    /// How many held slots have no live record: `unrecorded.len()`.
+    /// How many held slots have no live record: `unrecorded.len()`;
+    /// meaningful only when `complete`.
     pub unknown: usize,
     pub waiting: usize,
     /// Each held slot with no live record, and why. Empty when the

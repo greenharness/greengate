@@ -90,14 +90,14 @@ fn a_survey_with_the_admission_lock_busy_says_it_is_incomplete() {
     struct Kill(std::process::Child);
     impl Drop for Kill {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            let _ = self.0.kill(); // best-effort: the child may already have exited
+            let _ = self.0.wait(); // best-effort: reaps the child; a drop reports nothing
         }
     }
     let mut holder = Command::new("perl")
         .args([
             "-e",
-            "use Fcntl qw(:flock); open(F, '>>', $ARGV[0]) or die; flock(F, LOCK_EX) or die; $|=1; print \"held\\n\"; sleep 60;",
+            "use Fcntl qw(:flock); open(F, '>>', $ARGV[0]) or die; flock(F, LOCK_EX|LOCK_NB) or die; $|=1; print \"held\\n\"; sleep 60;",
         ])
         .arg(slots.join("admission"))
         .stdout(Stdio::piped())
@@ -117,7 +117,12 @@ fn a_survey_with_the_admission_lock_busy_says_it_is_incomplete() {
         "{}",
         text(&json)
     );
-    assert!(text(&human).contains("incomplete"), "{}", text(&human));
+    assert_eq!(
+        String::from_utf8_lossy(&human.stdout).lines().nth(1),
+        Some("incomplete: admission lock busy; unrecorded holds not counted; retry shortly"),
+        "{}",
+        text(&human)
+    );
     let again = amont(&slots, &["slots", "--json"]).output().expect("slots");
     assert!(
         String::from_utf8_lossy(&again.stdout).contains("\"complete\":true"),
