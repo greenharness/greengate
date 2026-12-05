@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 9e3706fff9b3c39ab7ad5793c88abf58d4bf6408
+tree 5f9c6d723a6a3b2b48ea05930c364611f7e748e6
+canon c40a1622f34f7f372252ebc3e440f9f67020a7db
+patch 5bc2ec3ed300bf317f0ce63ca682f36a9b3fdb43
+plan docs/plans/2026-12-05-cwd-moving-tests-restore-on-panic.md 8a3e4dc90b30a9e8e23fa5afa64c220c8a140fe3d2f803da661a8cd54423efa9
+review reviewed 95d50026cf0546044ae23e737eaa86e021641748f533c868fa53cf80f4b2da34
+code-review backend reviewed 95d50026cf0546044ae23e737eaa86e021641748f533c868fa53cf80f4b2da34
+code-review lang:rust reviewed 95d50026cf0546044ae23e737eaa86e021641748f533c868fa53cf80f4b2da34
+preview not-required
+producer greenbelay 6.23.2
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABA5yLQrgGCD5xAW3Th4hXOixKkWPKq/Q1oOFzlQ9JEjL
+KSTaTydblTwthtvXfx1c3iv47hAT/SXm24Qm52D7YFDw==
+-----END SSH SIGNATURE-----
