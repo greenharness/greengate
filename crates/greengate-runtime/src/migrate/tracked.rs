@@ -54,7 +54,7 @@ pub struct Staged {
     /// Whether `.github/attest-inputs` was rewritten.
     pub attest_inputs: bool,
     /// Tracked lines still naming an old name, `path:line:text`, at most
-    /// [`LEFTOVER_LINES`] of them.
+    /// `LEFTOVER_LINES` of them.
     pub leftovers: Vec<String>,
     /// How many leftover lines there were in all.
     pub leftover_count: usize,

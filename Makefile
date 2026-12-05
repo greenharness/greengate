@@ -73,7 +73,7 @@ test-load:
 	@cargo test -p greengate --test timing -- --ignored --show-output
 
 # EXACTLY what CI's `rust` job runs, in the same order, with the same flags
-# (the rustdoc crate list included: it must match the CI step's).
+# (the rustdoc scope included: it must match the CI step's).
 # Keep them identical: the point of this target is that a contributor can
 # reproduce a red CI locally, and any drift here silently removes that.
 #
@@ -94,8 +94,8 @@ test-load:
 lint:
 	@cargo fmt --check
 	@cargo clippy --all-targets -- -D warnings
-	@echo "rustdoc -D warnings: slots, quiet"
-	@RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p greenharness-slots -p greenharness-quiet
+	@echo "rustdoc -D warnings: workspace"
+	@RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 	@python3 scripts/test_bump_tap.py
 	@python3 -I scripts/test_release_manifest.py
 	@python3 -I scripts/test_release_order.py

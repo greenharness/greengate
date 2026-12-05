@@ -2401,7 +2401,7 @@ pub fn declared_mode_in(root: &std::path::Path) -> Option<crate::project_mode::P
 #[derive(Default)]
 pub struct Manifest {
     /// Declared checks — untrusted ones present but `Unusable`, so the
-    /// decision waiting on the reader stays visible. See [`gate`].
+    /// decision waiting on the reader stays visible. See `gate`.
     pub externals: Vec<External>,
     /// Tool version pins — DROPPED entirely when untrusted, because verifying
     /// one executes `<program> --version` for a name the repository chose,
@@ -2453,7 +2453,7 @@ impl Manifest {
 /// trust decision about content that is not the content about to be
 /// executed.
 ///
-/// Each call leaks the `Scope` slices it builds (see [`leak`]) — pennies for
+/// Each call leaks the `Scope` slices it builds (see `leak`) — pennies for
 /// the hook path, which loads once per process, and the reason the fleet
 /// keeps reading [`read_lines`] instead: a scanner must not leak once per
 /// repository per refresh.

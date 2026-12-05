@@ -94,7 +94,7 @@ const MARKER_WINDOW: usize = 10;
 ///   terms of position rather than presence: `# I removed the git-templates
 ///   hook shim on purpose` is a note ABOUT us, and a note about us is not a
 ///   signature;
-/// - within the first [`MARKER_WINDOW`] lines, so it is a header rather than a
+/// - within the first `MARKER_WINDOW` lines, so it is a header rather than a
 ///   remark somewhere in a 200-line script.
 ///
 /// Backward compatibility is a hard requirement here and not a nicety: an

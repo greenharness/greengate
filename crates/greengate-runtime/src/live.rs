@@ -33,7 +33,7 @@
 //! braille spinner, name, elapsed — repainted every 80ms by a ticker
 //! thread, shrinking as checks finish, gone without a trace when the stage
 //! ends. Blocks go to stdout, the region to stderr; both feed one tty, and
-//! every write to either happens under the same [`Stage::out`] lock, so a
+//! every write to either happens under the same `Stage::out` lock, so a
 //! block never tears a repaint in half. Piped, redirected, `TERM=dumb`, or
 //! CI: [`watching`] is false, no ticker starts, and the region costs
 //! nothing — which is also why the test suite (piped stdio throughout)

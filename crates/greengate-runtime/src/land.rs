@@ -352,7 +352,7 @@ impl Options {
 }
 
 /// The flags `land` takes alone. greengate's dispatcher allowlist reads this
-/// list, and [`parse_options`] refuses any other before its `match`.
+/// list, and `parse_options` refuses any other before its `match`.
 pub const SWITCHES: &[&str] = &["--force", "--json", "--dry-run", "--detach", "--worker"];
 
 /// The flags `land` takes with a value; only `--tag` and `--wait` also take

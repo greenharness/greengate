@@ -67,7 +67,7 @@ struct Live {
     dirs: usize,
     repos: usize,
     /// The last path seen, root-relative, raw. Sanitised at paint time by
-    /// [`line`] rather than here, so the escaping cannot be forgotten by a
+    /// [`line()`] rather than here, so the escaping cannot be forgotten by a
     /// future caller that assigns this field directly.
     current: String,
 }
@@ -78,7 +78,7 @@ impl Bar {
     /// The announcement is a real line, left on screen: it names the root and
     /// the depth, which is exactly the pair a reader needs when the answer
     /// turns out to be "no repositories found" — see `looks_like_a_failed_scan`.
-    /// The live line below it is transient and is erased by [`finish`].
+    /// The live line below it is transient and is erased by [`finish`](Self::finish).
     pub fn start(root: &Path, depth: usize) -> Bar {
         if !watching() {
             return Bar { live: None };
@@ -289,7 +289,7 @@ impl Drop for Steps {
 }
 
 /// One counted frame: `⠋ planning 42/185 · 1.2s  Perso/some/repo`. Pure,
-/// like [`line`], and sharing its tail through [`fit`] so the width and
+/// like [`line()`], and sharing its tail through [`fit`] so the width and
 /// sanitisation guarantees are one implementation, not two.
 fn step_line(
     frame: char,

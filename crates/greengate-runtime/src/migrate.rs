@@ -509,7 +509,7 @@ fn lock(path: &Path) -> Result<std::fs::File, MigrateError> {
         })
 }
 
-/// Move every name of [`MOVES`] in `dir`, in `direction`; how many moved.
+/// Move every name of `MOVES` in `dir`, in `direction`; how many moved.
 pub fn move_state(dir: &Path, direction: Direction) -> Result<usize, MigrateError> {
     let mut moved = 0;
     for m in MOVES {

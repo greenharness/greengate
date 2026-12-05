@@ -3,7 +3,7 @@
 //! git feeds pre-push one line per ref on stdin. That list is parsed ONCE by
 //! the dispatcher (see `pushrefs`) and lent here, because stdin can only be
 //! consumed once and more than one check needs it:
-//!     <local ref> <local oid> <remote ref> <remote oid>
+//!     `<local ref> <local oid> <remote ref> <remote oid>`
 //! An all-zero local oid is a deletion; an all-zero remote oid means the branch
 //! is new, so everything it carries is in range.
 

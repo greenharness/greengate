@@ -59,7 +59,7 @@ use crate::ui::valid_sign;
 /// The cost, stated plainly: reverting a manifest to bytes accepted earlier no
 /// longer asks again, where a single-valued record would have. That is the
 /// definition working as written — those bytes WERE reviewed — but it is a
-/// weaker guarantee than before, and [`KEEP`] bounds how far back it reaches.
+/// weaker guarantee than before, and `KEEP` bounds how far back it reaches.
 ///
 /// `--worktree` config was the other candidate. It needs
 /// `extensions.worktreeConfig=true` on the repository, which is amont writing a
