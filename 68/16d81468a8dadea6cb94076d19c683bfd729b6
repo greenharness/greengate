@@ -16,3 +16,19 @@ YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
 LWVkMjU1MTkAAABATf3cllsXqGlSy7Mh9S7UXgsgrTj5rQrIs9ZzUkJh+ogmldniPPQmMq
 dL9gus4j4mhQccQAI2/8CnCAAtgsumCw==
 -----END SSH SIGNATURE-----
+
+greensummit-v2
+tree 6513be0669401ad932f9f9bfc36045fd6e07007d
+gates ci-hooks-macos ci-load-macos
+platform aarch64-macos
+input ci-hooks-macos b0b42569f547366f550d5938e50ac75fb5e42e3a
+input ci-load-macos b0b42569f547366f550d5938e50ac75fb5e42e3a
+canon 2aac9cf73b7d16aa207210b5cecd52bdfd77c072
+greengate attest-sign-macos
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgUpKx1QTdCdwZEjcw/MK/JGWqft
+YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
+LWVkMjU1MTkAAABAbxplTTxwuKRnPfn45VRhqzU/kiPyYMKssjblK8tFrVG6+u+8ai6Qp5
+sWDJPmEuBhcIydNNcEhWpimqBrWM8vAQ==
+-----END SSH SIGNATURE-----
