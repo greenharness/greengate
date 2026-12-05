@@ -152,7 +152,7 @@ const USAGE: &str = concat!(
     "                 --max-wait runs out, 74 when the slot queue fails while\n",
     "                 queued, 129 when its parent exits while it waits, 128+signal\n",
     "                 when its command is stopped; ends with its parent or on\n",
-    "                 SIGTERM/SIGHUP, unless nohup or SIGHUP is ignored\n",
+    "                 SIGTERM/SIGHUP, unless started by init or SIGHUP is ignored\n",
     "                 [--weight N]\n",
     "                 [--max-wait S, default 90 | --now: skip the queue, run\n",
     "                 unqueued at once, journalled] -- <command…>\n",
