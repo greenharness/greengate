@@ -5027,6 +5027,11 @@ six==1.16.0
             .expect("write");
         let again = split_references_in(text, &dir, &read).expect("a split");
         assert_eq!(again.held, [1]);
+        assert_eq!(again.held_in, [("sub/base.txt".to_string(), 1)]);
+        assert_eq!(
+            again.kept,
+            format!("idna==3.7\nsix==1\n-c {}\n", constraint_path.display())
+        );
         let _ = std::fs::remove_dir_all(&dir); // best effort: a temp dir
     }
 
