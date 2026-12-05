@@ -309,6 +309,16 @@ fn help() -> i32 {
     0
 }
 
+/// The flags that stand alone, across `new`, `collect` and `check`. The
+/// dispatcher's allowlist reads this list, so a flag listed here is never hidden
+/// by it; `command` still matches its flags as literals, so a new flag is added
+/// there as well. `--` ends the flags: it is listed only so the allowlist
+/// accepts it.
+pub const SWITCHES: &[&str] = &["--dry-run", "--help", "-h", "--"];
+
+/// The flags that take a value (`check --base <ref>` or `--base=<ref>`).
+pub const VALUED: &[&str] = &["--base"];
+
 /// `amont changelog …`; `args` is what follows the verb.
 pub fn command(args: &[OsString]) -> i32 {
     let words: Vec<String> = args
