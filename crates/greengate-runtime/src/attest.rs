@@ -1042,7 +1042,7 @@ pub(crate) mod tests {
     /// The module talks to the repo at the process cwd; serialised against
     /// every other cwd-moving test via the crate-wide lock.
     fn in_repo<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
-        let _cwd = crate::CwdMove::into(dir);
+        let _cwd = crate::CwdMove::enter(dir);
         f()
     }
 

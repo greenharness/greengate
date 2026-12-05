@@ -54,7 +54,8 @@ pub(crate) fn lock_cwd() -> std::sync::MutexGuard<'static, ()> {
 
 /// The process cwd moved into a directory under [`TEST_CWD`], and moved back
 /// when this is dropped, a panic's unwinding included. The restore runs in
-/// `drop`, before the lock (a field) is released.
+/// `drop`, before the lock (a field) is released, so no other holder of
+/// the lock ever sees the moved cwd.
 #[cfg(test)]
 pub(crate) struct CwdMove {
     prev: std::path::PathBuf,
@@ -63,7 +64,7 @@ pub(crate) struct CwdMove {
 
 #[cfg(test)]
 impl CwdMove {
-    pub(crate) fn into(dir: &std::path::Path) -> Self {
+    pub(crate) fn enter(dir: &std::path::Path) -> Self {
         let lock = lock_cwd();
         let prev = std::env::current_dir().unwrap();
         std::env::set_current_dir(dir).unwrap();
@@ -78,11 +79,11 @@ impl Drop for CwdMove {
         // and `eprintln!` panics when stderr fails, so its write is discarded.
         if let Err(e) = std::env::set_current_dir(&self.prev) {
             use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr(),
+            let line = format!(
                 "CwdMove: could not restore cwd to {}: {e}",
                 self.prev.display()
             );
+            let _ = writeln!(std::io::stderr(), "{line}"); // a panic here aborts the unwinding binary
         }
     }
 }
@@ -107,7 +108,7 @@ mod cwd_move {
         // panicked before moving would leave this empty.
         let inside = std::sync::Mutex::new(None);
         let moved = std::panic::catch_unwind(|| {
-            let _m = CwdMove::into(&scratch);
+            let _m = CwdMove::enter(&scratch);
             *inside.lock().unwrap() = Some(std::env::current_dir().unwrap());
             panic!("inside the move");
         });
@@ -124,7 +125,7 @@ mod cwd_move {
             let _l = lock_cwd();
             std::env::current_dir().unwrap()
         };
-        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = std::fs::remove_dir_all(&scratch); // best-effort: a pid-named scratch dir left behind is harmless
         assert_eq!(after, before, "the cwd is back where it was");
     }
 }

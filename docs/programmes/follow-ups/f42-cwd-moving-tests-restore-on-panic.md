@@ -51,5 +51,5 @@ gist: cwd moves are now a restore-on-drop guard (`crate::CwdMove`) under a poiso
   - gate_identity 5 (`hash-object`), hooks::audit 1 (`ls-files`), pushed_tree 1 (config reads);
   - `attest_inputs::a_tree_git_cannot_list_opens_no_route`, which hands `.` to greensummit, out of the instrumentation's sight.
   The two other `pushed_tree` tests pass `-C` on every spawn and set their own directory. After the locks the instrumented run logged only those two.
-- An earlier static audit (Explore agent) missed `live::Stage::begin`'s config reads, so the list is the measured one. A committed detector that flags a new unlocked spawn is left as a follow-up.
+- An earlier static audit (Explore agent) missed `live::Stage::begin`'s config reads, so the list is the measured one. A committed detector that flags a new unlocked spawn is filed from the repository inbox as a follow-up; until it lands, a new test that spawns git in the cwd is caught only by review, or by the next cwd flake.
 - Plan: docs/plans/2026-12-05-cwd-moving-tests-restore-on-panic.md.
