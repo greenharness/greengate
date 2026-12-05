@@ -34,4 +34,4 @@ gate to the workspace.
 
 gist: the whole workspace documents clean under `-D warnings`, gated in CI's `rust` job and `make lint`.
 
-Comment-only fixes in 20 files: private links lose their brackets, index text (`[0]`, `argv[0]`) is escaped or code-spanned, pseudo-HTML sits in code spans, and `line`/`finish` links are disambiguated. CI's step is now `rustdoc (workspace)` and `make lint` runs the same `cargo doc --no-deps --workspace`. A broken link in `greengate-runtime` exits 101, and the clean tree exits 0. Windows-only cfg docs are not checked (the gate runs on ubuntu). Plan: `docs/plans/2026-12-05-rustdoc-whole-workspace.md`.
+Comment-only fixes in 20 files: private links lose their brackets, index text (`[0]`, `argv[0]`) is escaped or code-spanned, pseudo-HTML sits in code spans, and the `line` link is disambiguated. CI's step is now `rustdoc (workspace)` and `make lint` runs the same `cargo doc --no-deps --workspace`. With a broken link in `greengate-runtime`, `cargo doc` exits 101 and `make lint` exits 2; the clean tree exits 0. Windows-only cfg docs are not checked (the gate runs on ubuntu). Plan: `docs/plans/2026-12-05-rustdoc-whole-workspace.md`.
