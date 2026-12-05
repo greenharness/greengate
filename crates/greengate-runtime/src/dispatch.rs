@@ -2986,6 +2986,7 @@ mod tests {
 
     #[test]
     fn the_environment_word_on_fail_fast_wins_and_a_bad_one_falls_back() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let settings = crate::config::Settings::default();
         assert!(!resolve_fail_fast(Some("false"), &settings));
         assert!(!resolve_fail_fast(Some("0"), &settings));
@@ -3034,6 +3035,7 @@ mod tests {
     /// runner's own test cannot see that choice.
     #[test]
     fn a_panicking_check_blocks_the_commit() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         static DIES: Builtin = Builtin {
             name: "stub-dies",
             stage: Stage::PreCommit,

@@ -442,6 +442,7 @@ mod tests {
 
     #[test]
     fn no_file_produces_just_the_block() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             desired_file_content(&test_settings(), "").unwrap(),
             generate_block(&test_settings())
@@ -458,6 +459,7 @@ mod tests {
     /// unit suite honest without making it shell out to node.
     #[test]
     fn the_generated_markdown_satisfies_prettier() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         for (what, text) in [
             ("block", generate_block(&test_settings())),
             ("pointer", generate_pointer()),
@@ -491,6 +493,7 @@ mod tests {
     /// would be the one part of the pair able to rot in silence.
     #[test]
     fn the_pointer_is_generated_and_therefore_checkable() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let p = generate_pointer();
         assert!(p.starts_with(START) && p.ends_with(&format!("{END}\n")));
         assert!(p.contains("AGENTS.md"), "it has to name where to look");
@@ -519,6 +522,7 @@ mod tests {
 
     #[test]
     fn no_markers_appends_with_one_blank_line() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let got = desired_file_content(&test_settings(), "# My Project\n\nSome docs.\n").unwrap();
         assert!(got.starts_with("# My Project\n\nSome docs.\n\n"));
         assert!(got.ends_with(&generate_block(&test_settings())));
@@ -526,12 +530,14 @@ mod tests {
 
     #[test]
     fn no_markers_and_no_trailing_newline_still_gets_a_blank_line() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let got = desired_file_content(&test_settings(), "# My Project").unwrap();
         assert!(got.starts_with("# My Project\n\n"));
     }
 
     #[test]
     fn existing_markers_are_replaced_and_everything_else_survives() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let before = format!("before\n\n{START}\nstale\n{END}\n\nafter\n");
         let got = desired_file_content(&test_settings(), &before).unwrap();
         assert!(got.starts_with("before\n\n"));
@@ -545,6 +551,7 @@ mod tests {
     /// is untouched, and the result reads as current, not drifted.
     #[test]
     fn an_old_marker_block_is_regenerated_under_its_own_pair() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let before = format!("before\n\n{OLD_START}\nstale\n{OLD_END}\n\nafter\n");
         let got = desired_file_content(&test_settings(), &before).unwrap();
         let block = generate_block(&test_settings());
@@ -570,6 +577,7 @@ mod tests {
     /// One old marker alone is as unpaired as one new marker alone.
     #[test]
     fn an_unpaired_old_marker_is_refused() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             desired_file_content(&test_settings(), &format!("{OLD_START}\nno end\n")),
             Err(MarkerState::Malformed)
@@ -578,6 +586,7 @@ mod tests {
 
     #[test]
     fn applying_twice_is_idempotent() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let once = desired_file_content(&test_settings(), "preamble\n").unwrap();
         let twice = desired_file_content(&test_settings(), &once).unwrap();
         assert_eq!(once, twice);
@@ -585,6 +594,7 @@ mod tests {
 
     #[test]
     fn an_unpaired_marker_is_refused_not_guessed_at() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             desired_file_content(&test_settings(), &format!("{START}\nno end here\n")),
             Err(MarkerState::Malformed)
@@ -601,6 +611,7 @@ mod tests {
     /// reading as "no markers at all" rather than "unpaired."
     #[test]
     fn end_appearing_before_start_is_malformed_not_reordered() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(
             desired_file_content(&test_settings(), &format!("{END}\n...\n{START}\n...\n")),
             Err(MarkerState::Malformed)
@@ -609,6 +620,7 @@ mod tests {
 
     #[test]
     fn check_reports_not_present_for_a_missing_file() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let missing_file = std::env::temp_dir().join("greengate-agents-md-test-nonexistent-xyz");
         let _ = std::fs::remove_file(&missing_file); // best-effort: a scratch path; absent or left behind is harmless
         assert_eq!(
@@ -619,6 +631,7 @@ mod tests {
 
     #[test]
     fn check_reports_matches_generated_after_a_write() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let scratch_file = std::env::temp_dir().join(format!(
             "greengate-agents-md-test-{}-match",
             std::process::id()
@@ -633,6 +646,7 @@ mod tests {
 
     #[test]
     fn check_reports_drifted_for_a_stale_block() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let scratch_file = std::env::temp_dir().join(format!(
             "greengate-agents-md-test-{}-drift",
             std::process::id()
@@ -650,6 +664,7 @@ mod tests {
     /// before the bypass rule, and changes nothing else.
     #[test]
     fn the_mode_paragraph_appears_only_for_a_declared_mode() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         use crate::project_mode::ProjectMode;
         let plain = generate_block(&test_settings());
         assert_eq!(generate_block_for(&test_settings(), None), plain);
@@ -705,6 +720,7 @@ mod tests {
     /// `rnd`, which drops the selector; nothing else in the block moves.
     #[test]
     fn the_selector_paragraph_appears_only_for_a_declared_selector() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         use crate::project_mode::ProjectMode;
         let settings = test_settings();
         let rust = Some(crate::policy::Stack::Rust);
@@ -730,6 +746,7 @@ mod tests {
     /// repository that declares `rnd` is in step only with the paragraph.
     #[test]
     fn check_reads_the_mode_beside_the_file() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let dir = std::env::temp_dir().join(format!("gg-agents-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); // best-effort: a stale scratch dir
         std::fs::create_dir_all(&dir).unwrap();

@@ -36,8 +36,98 @@
 ///
 /// So: if a test moves the cwd, or calls anything that spawns git without
 /// naming a directory, it takes this lock.
+///
+/// Take it with [`lock_cwd`], and move the cwd only through [`CwdMove`]: a
+/// move written as `set_current_dir(dir); f(); set_current_dir(prev)` skips
+/// its restore when `f` panics, and every later test then spawns git in that
+/// fixture, or in a deleted directory (git exits 128).
 #[cfg(test)]
 pub(crate) static TEST_CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`TEST_CWD`], taken. A poisoned lock means only that a holder panicked;
+/// a [`CwdMove`] has already put the cwd back by then, so the lock is taken
+/// as if it were clean.
+#[cfg(test)]
+pub(crate) fn lock_cwd() -> std::sync::MutexGuard<'static, ()> {
+    TEST_CWD.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The process cwd moved into a directory under [`TEST_CWD`], and moved back
+/// when this is dropped, a panic's unwinding included. The restore runs in
+/// `drop`, before the lock (a field) is released.
+#[cfg(test)]
+pub(crate) struct CwdMove {
+    prev: std::path::PathBuf,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl CwdMove {
+    pub(crate) fn into(dir: &std::path::Path) -> Self {
+        let lock = lock_cwd();
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir).unwrap();
+        Self { prev, _lock: lock }
+    }
+}
+
+#[cfg(test)]
+impl Drop for CwdMove {
+    fn drop(&mut self) {
+        // Never panic here: a panic while unwinding aborts the test binary,
+        // and `eprintln!` panics when stderr fails, so its write is discarded.
+        if let Err(e) = std::env::set_current_dir(&self.prev) {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "CwdMove: could not restore cwd to {}: {e}",
+                self.prev.display()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod cwd_move {
+    use super::*;
+
+    /// A panic inside a move leaves the cwd where it was before the move,
+    /// and the lock that panic poisoned is still taken.
+    #[test]
+    fn a_panic_inside_a_cwd_move_restores_the_cwd() {
+        // Outside the lock the cwd is always the original: every mover
+        // restores it before releasing the lock.
+        let before = {
+            let _l = lock_cwd();
+            std::env::current_dir().unwrap()
+        };
+        let scratch = std::env::temp_dir().join(format!("cwd-move-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Where the move landed, seen from inside it: a constructor that
+        // panicked before moving would leave this empty.
+        let inside = std::sync::Mutex::new(None);
+        let moved = std::panic::catch_unwind(|| {
+            let _m = CwdMove::into(&scratch);
+            *inside.lock().unwrap() = Some(std::env::current_dir().unwrap());
+            panic!("inside the move");
+        });
+        assert!(moved.is_err(), "the closure panics");
+        let inside = inside.into_inner().unwrap();
+        assert_eq!(
+            inside,
+            Some(scratch.canonicalize().unwrap()),
+            "the move entered the scratch directory"
+        );
+        // Nothing clears a poison, so this holds whatever ran meanwhile.
+        assert!(TEST_CWD.is_poisoned(), "the panic poisoned the lock");
+        let after = {
+            let _l = lock_cwd();
+            std::env::current_dir().unwrap()
+        };
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(after, before, "the cwd is back where it was");
+    }
+}
 
 pub mod agents_md;
 pub mod attest;

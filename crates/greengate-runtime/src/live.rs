@@ -1286,6 +1286,7 @@ mod tests {
     /// buffers, whatever the scheduler did.
     #[test]
     fn slots_do_not_share_a_buffer() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let stage = Stage::begin(&test_settings(), &["a", "b"]);
         std::thread::scope(|scope| {
             for idx in 0..2 {
@@ -1314,6 +1315,7 @@ mod tests {
     /// A thread with no sink prints; its lines never land in anyone's slot.
     #[test]
     fn no_sink_means_no_capture() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let stage = Stage::begin(&test_settings(), &["a"]);
         say("goes to stdout, not to a slot");
         let slots = stage.slots.lock().unwrap();
@@ -1324,6 +1326,7 @@ mod tests {
     /// reader thread that outlives its check must not corrupt a later block.
     #[test]
     fn a_finished_slot_takes_no_more_writes() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let stage = Stage::begin(&test_settings(), &["a"]);
         stage.append_raw(0, b"before\n");
         stage.finish(&test_settings(), 0, None);
@@ -1336,6 +1339,7 @@ mod tests {
     /// terminal: sanitised at begin, once, for every later paint.
     #[test]
     fn a_slot_name_is_sanitised_at_begin() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let stage = Stage::begin(&test_settings(), &["evil\u{1b}[2Jname\rhere"]);
         let slots = stage.slots.lock().unwrap();
         assert!(!slots[0].name.contains('\u{1b}'), "{:?}", slots[0].name);
@@ -1346,6 +1350,7 @@ mod tests {
     /// characters on every line.
     #[test]
     fn a_slot_name_drops_the_stage_prefix() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let stage = Stage::begin(
             &test_settings(),
             &["pre-commit-clippy", "pre-push-run-tests", "bare"],

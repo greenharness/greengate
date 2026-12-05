@@ -525,7 +525,7 @@ mod tests {
         // cwd-moving tests in `attest` and `gate_stamp` change under it: it ran
         // inside another test's repository, or one already deleted, and git
         // exited non-zero. The crate-wide lock is the rule for exactly this.
-        let _cwd = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = crate::lock_cwd();
         let dir =
             std::env::temp_dir().join(format!("greengate-probe-stdout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -633,7 +633,7 @@ mod probe_tests {
     #[test]
     fn a_long_ls_remote_is_drained_while_the_child_runs() {
         // spawns git in the process cwd: see `crate::TEST_CWD`
-        let _cwd = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = crate::lock_cwd();
         let dir = std::env::temp_dir().join(format!("greengate-probe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); // a leftover of an earlier run, if any
         let path = dir.display().to_string();
@@ -692,7 +692,7 @@ mod probe_tests {
         // and `gate_stamp` move into a fixture directory while they run: git
         // exited 128 on macOS CI (PR #557) instead of holding the pipe.
         // See `crate::TEST_CWD`.
-        let _cwd = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = crate::lock_cwd();
         let started = std::time::Instant::now();
         // the alias shell leaves a `sleep` behind holding git's stdout
         let (probe, out) =

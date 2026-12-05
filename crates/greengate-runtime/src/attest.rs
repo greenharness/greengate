@@ -1042,12 +1042,8 @@ pub(crate) mod tests {
     /// The module talks to the repo at the process cwd; serialised against
     /// every other cwd-moving test via the crate-wide lock.
     fn in_repo<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
-        let _guard = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
-        let prev = std::env::current_dir().unwrap();
-        std::env::set_current_dir(dir).unwrap();
-        let r = f();
-        std::env::set_current_dir(prev).unwrap();
-        r
+        let _cwd = crate::CwdMove::into(dir);
+        f()
     }
 
     /// A bare remote plus a work repo opted in, ready to push.

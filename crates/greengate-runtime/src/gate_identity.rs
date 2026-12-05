@@ -244,6 +244,7 @@ mod tests {
 
     #[test]
     fn a_token_names_its_gate_and_is_stable() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let a = builtin_token("pre-push-cargo-test").expect("git hashes");
         let b = builtin_token("pre-push-cargo-test").expect("git hashes");
         assert_eq!(a, b);
@@ -254,6 +255,7 @@ mod tests {
 
     #[test]
     fn different_gates_do_not_share_an_identity() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let a = builtin_token("pre-push-cargo-test").expect("hash");
         let b = builtin_token("pre-push-run-tests-js").expect("hash");
         assert_ne!(
@@ -287,6 +289,7 @@ mod tests {
     /// (CHANGELOG, greengate 4.4). It fails if the old contract is back.
     #[test]
     fn the_cluster_contract_is_green_and_is_hashed_into_the_token() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         assert_eq!(CLUSTER_CONTRACT, "greengate-cluster-v1");
         let ext = crate::manifest::parse(
             "pre-commit lint * block platform=any definitely-not-a-program-xyz --x\n",
@@ -313,6 +316,7 @@ mod tests {
     /// and never needs the program on this machine.
     #[test]
     fn a_cluster_token_follows_the_image_and_needs_no_local_binary() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let ext = crate::manifest::parse(
             "pre-commit lint * block platform=any definitely-not-a-program-xyz --x\n",
         )
@@ -337,6 +341,7 @@ mod tests {
     /// token. A pre-push gate keeps the token it had.
     #[test]
     fn a_commit_time_token_follows_what_the_gate_could_read() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let one = |line: &str| crate::manifest::parse(line).pop().expect("one check");
         let plain = one("pre-commit lint * block sh -c true\n");
         let marked = one("pre-commit lint * block index sh -c true\n");

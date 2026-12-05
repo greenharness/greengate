@@ -2339,6 +2339,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn capture_stdout_within_keeps_the_streams_apart() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let settings = crate::config::Settings::default();
         let mut cmd = std::process::Command::new(super::program("sh"));
         cmd.args([
@@ -2359,6 +2360,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stderr_only_output_leaves_stdout_empty() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let settings = crate::config::Settings::default();
         let mut cmd = std::process::Command::new(super::program("sh"));
         cmd.args(["-c", "printf 'only a warning\\n' >&2"]);
@@ -2986,7 +2988,7 @@ mod tests {
         // Without the lock it ran inside whatever fixture `gate_stamp` had
         // moved into, and took that repository's index.lock out from under
         // its own commit.
-        let _cwd = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = crate::lock_cwd();
         let outside = std::env::temp_dir()
             .join("greengate-restage-outside-any-repo")
             .to_string_lossy()

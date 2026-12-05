@@ -1771,6 +1771,7 @@ mod tests {
     /// Nothing declared reads as unset.
     #[test]
     fn nothing_declared_is_unset() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let settings = crate::config::Settings::default();
         assert_eq!(root_declaration(&settings), RootDeclaration::Unset);
     }

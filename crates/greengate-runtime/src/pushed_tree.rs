@@ -496,6 +496,7 @@ mod tests {
     /// has open.
     #[test]
     fn the_worktree_holds_the_committed_content() {
+        let _cwd = crate::lock_cwd(); // spawns git in the process cwd
         let d = repo("tree");
         let git = |args: &[&str]| {
             std::process::Command::new("git")

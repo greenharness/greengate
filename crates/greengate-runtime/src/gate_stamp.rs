@@ -1592,12 +1592,8 @@ mod tests {
     /// it. Serialised via the crate-wide lock, because cwd is process-global
     /// and `attest`'s tests move it too.
     fn in_repo<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
-        let _guard = crate::TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
-        let prev = std::env::current_dir().unwrap();
-        std::env::set_current_dir(dir).unwrap();
-        let r = f();
-        std::env::set_current_dir(prev).unwrap();
-        r
+        let _cwd = crate::CwdMove::into(dir);
+        f()
     }
 
     #[test]
