@@ -995,7 +995,7 @@ pub fn slots_command(args: &[OsString]) -> i32 {
     let Some(sizing) = host.slots.value else {
         if json {
             println!(
-                "{{\"cap\":0,{cores_json},\"held\":0,\"holders\":[],\"unknown\":0,\"waiting\":0,\"queue\":[],\"unrecorded\":[]}}"
+                "{{\"cap\":0,{cores_json},\"held\":0,\"holders\":[],\"unknown\":0,\"waiting\":0,\"queue\":[],\"unrecorded\":[],\"complete\":true}}"
             );
         } else {
             let by = match host.slots.source {
@@ -1057,16 +1057,20 @@ pub fn slots_command(args: &[OsString]) -> i32 {
         let queue: Vec<String> = queue.iter().map(|job| queue_json(job, now)).collect();
         let unrecorded = unrecorded_json(&status.unrecorded, &openers);
         println!(
-            "{{\"cap\":{},{cores_json},\"held\":{held},\"holders\":[{}],\"unknown\":{},\"waiting\":{},\"queue\":[{}],\"unrecorded\":[{unrecorded}]}}",
+            "{{\"cap\":{},{cores_json},\"held\":{held},\"holders\":[{}],\"unknown\":{},\"waiting\":{},\"queue\":[{}],\"unrecorded\":[{unrecorded}],\"complete\":{}}}",
             status.cap,
             holders.join(","),
             status.unknown,
             status.waiting,
-            queue.join(",")
+            queue.join(","),
+            status.complete
         );
         return 0;
     }
     println!("host slots: {held} of {} held ({mode})", status.cap);
+    if !status.complete {
+        println!("incomplete: admission lock busy; unrecorded holds not counted; retry shortly");
+    }
     for h in &status.holders {
         let jobs = h.jobs.map_or("-".to_string(), |j| j.to_string());
         println!(

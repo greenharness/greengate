@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -21,3 +21,10 @@ The survey should mark itself incomplete in that case: a line or a field that sa
 ## Answer looks like
 
 A merged PR in which a survey taken while the lock is busy says it is incomplete, in the human output and in `--json`. A test holds the lock.
+
+## Resolution
+
+gist: A `greengate slots` survey taken while the admission lock is busy says it is incomplete: `complete` in `--json` (false, else true) and one `incomplete: …` line under the human header; exit code unchanged.
+
+- `Status.complete` (greenharness-slots) is false only on the busy-lock path; `unknown` means nothing then. Pinned by a crate test and by the integration test `a_survey_with_the_admission_lock_busy_says_it_is_incomplete`, which holds the lock from a `perl` flock process.
+- Plan: `docs/plans/2026-12-05-busy-survey-says-incomplete.md`.
