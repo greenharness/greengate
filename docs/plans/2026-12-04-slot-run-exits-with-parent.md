@@ -127,7 +127,7 @@ Exit codes, listed in the module doc and the changelog fragment: the command's s
   `SIG_ERR` and a `signal` wrapper that returns the previous handler;
   `slot_cmd.rs` gets the parent watch, the SIGTERM/SIGHUP flag handlers, the
   paced wait, the error-ignoring writer with its unit test, its module doc
-  and `slot run`'s entry in `greengate help` (`main.rs`); five integration tests in
+  and `slot run`'s entry in `greengate help` (`main.rs`); six integration tests in
   `crates/greengate/tests/it/slot_run.rs`; a changelog fragment under
   `changes/`; the ticket's Resolution.
 
@@ -164,8 +164,17 @@ Exit codes, listed in the module doc and the changelog fragment: the command's s
   `filter(|_| false)`: 3 failed (held, waiting, dead stderr); with
   `hangup_ignored` forced false: 1 failed (nohup); with `STOPPED_BY` never
   read: 1 failed (signal). Source restored, `cmp` identical.
+- New test, a command that ignores the stop (code review, after the
+  rebase): the command runs `trap '' TERM`, then `kill -TERM` to the run;
+  expected the command still alive at 500 ms, then the run and the command
+  gone, `"held":0` and one `released` row within 10 s. Actual:
+  `a_command_ignoring_the_stop_is_killed_after_the_grace` passes; with
+  `child.kill()` removed from `stop_child` it fails ("not within 10 s: the
+  run and its command are gone"). Source restored. `Watch::start` now also
+  resets `STOPPED_BY`.
 - `cargo test -p greengate --test it slot_run` and `cargo test -p
-  greengate-runtime --lib slot_cmd` pass; clippy clean. Actual: 22 and 11 passed; `cargo clippy --workspace
+  greengate-runtime --lib slot_cmd` pass; clippy clean. Actual: 22 and 11 passed
+  before the rebase, 23 for `slot_run` after it; `cargo clippy --workspace
   --all-targets -D warnings` and `cargo fmt --check` clean; `cargo clippy -p
   greengate-runtime --target x86_64-pc-windows-gnu -D warnings` clean after the
   `cfg(unix)` gates (it failed with 3 errors before them). relais's checks
