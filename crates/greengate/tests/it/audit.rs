@@ -1885,6 +1885,66 @@ fn an_unhashed_file_beside_a_private_index_is_not_sent() {
     );
 }
 
+/// f50: a split follows `-r` and `-c` includes: a reference beside an include,
+/// and a reference inside an included file, are held without holding the
+/// whole directory.
+#[test]
+fn a_split_follows_includes() {
+    let checkout = repo();
+    std::fs::write(checkout.path("constraints.txt"), "six<2\n").expect("write");
+    std::fs::write(
+        checkout.path("base.txt"),
+        "lib @ https://x.example/lib.whl\nidna==3.7\n",
+    )
+    .expect("write");
+    std::fs::write(
+        checkout.path("requirements.txt"),
+        "-e .\n-r base.txt\n-c constraints.txt\nsix==1.16.0\n",
+    )
+    .expect("write");
+    recording_pip_audit(&checkout);
+    let (code, out) = push_check(&checkout, "pre-push-audit-python", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    let sent = recorded(&checkout);
+    assert!(!sent.starts_with("ARGV -r requirements.txt"), "{sent}");
+    let lines: Vec<&str> = sent.lines().skip(1).collect();
+    assert_eq!(lines.len(), 3, "{sent}");
+    assert_eq!(lines[0], "idna==3.7", "{sent}");
+    assert!(
+        lines[1].starts_with("-c /") && lines[1].ends_with("constraints.txt"),
+        "{sent}"
+    );
+    assert_eq!(lines[2], "six==1.16.0", "{sent}");
+    assert!(
+        out.contains(
+            "2 direct references not sent (requirements.txt line 1, base.txt line 1)\n  \
+             their own dependencies NOT checked"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("(direct references not sent)"), "{out}");
+
+    // A reference only inside an include.
+    std::fs::write(
+        checkout.path("requirements.txt"),
+        "-r base.txt\nsix==1.16.0\n",
+    )
+    .expect("write");
+    recording_pip_audit(&checkout);
+    let (code, out) = push_check(&checkout, "pre-push-audit-python", "refs/heads/feat/x");
+    assert_eq!(code, 0, "{out}");
+    let sent = recorded(&checkout);
+    assert_eq!(
+        sent.lines().skip(1).collect::<Vec<_>>(),
+        ["idna==3.7", "six==1.16.0"],
+        "{sent}"
+    );
+    assert!(
+        out.contains("1 direct reference not sent (base.txt line 1)"),
+        "{out}"
+    );
+}
+
 /// f29: a file whose only non-PyPI sources are direct references on its own
 /// lines is audited on the rest; only the references are held, named by
 /// line, and the directory reads NOT fully checked (their own dependencies
@@ -2024,11 +2084,10 @@ fn a_direct_reference_is_held_and_the_rest_is_audited() {
         "{out}"
     );
 
-    // Whatever could hide a reference keeps the whole hold: an include, a
-    // second option on a line, an environment variable, nothing left.
-    std::fs::write(checkout.path("base.txt"), "").expect("write");
+    // Whatever could hide a reference keeps the whole hold: a second option
+    // on a line, an environment variable, nothing left (an include is
+    // followed since f50).
     for text in [
-        "-e .\nsix==1.16.0\n-r base.txt\n",
         "-e .\nsix==1.16.0\n--pre -e ./private\n",
         "-e .\nsix==1.16.0\n${PRIVATE_REQ}\n",
         "-e .\n",
