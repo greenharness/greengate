@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["relais"]
 +++
@@ -28,3 +28,9 @@ Put the dependency bump and the call-site change in one PR.
 ## Answer looks like
 
 A merged relais PR in which a relais slot refusal on stderr shows no `see:` survey. A relais test pins both the dead-pid line and the bare version sentence.
+
+## Resolution
+
+gist: relais's slot refusal calls `refused_line_with("relais", None, …)` on greenharness-slots 6.13, so it no longer says `see: relais slots`.
+
+greengate 6.13.0 is the first release carrying `refused_line_with`. relais#721 (merged) raises the dependency to 6.13 and changes the call in `verify/heavy.rs`. The test `a_refusal_line_names_no_survey_command` pins the whole dead-pid line and the whole bare-`held` line with no `see:`.
