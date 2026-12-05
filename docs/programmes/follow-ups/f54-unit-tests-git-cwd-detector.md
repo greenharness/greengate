@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -22,3 +22,13 @@ Add a committed `cfg(test)` detector in the git spawning path (`git.rs`) that ma
 ## Answer looks like
 
 A merged PR in which a new unit test that spawns git with neither `current_dir` nor the lock fails with a message naming the fix. Show this with a negative control.
+
+## Resolution
+
+gist: a `cfg(test)` guard before every cwd-inheriting git spawn in `git.rs` fails a unit test that holds neither `crate::lock_cwd()` nor names a directory, and says how to fix it.
+
+- `lock_cwd()` now returns `CwdLock`, which counts held locks on the thread; `git::guard_cwd` panics when a command has no `current_dir`, no `-C` and the thread holds none: "git <args> spawned in the inherited cwd without `crate::lock_cwd()`: take `let _cwd = crate::lock_cwd();` (or pass `-C <dir>` / `current_dir`)".
+- The detector found one offender f42's measurement missed: `land_hook::tests::land_hook_seals_another_version_as_f13_measured` (`hash-object --stdin`); it now takes the lock. The rest of the lib suite was green with no other exemption.
+- Negative control: `git::cwd_guard_tests::a_spawn_in_the_inherited_cwd_without_the_lock_fails` (`should_panic`); the lock, `-C` and `current_dir` pass in the test beside it. Before the land_hook fix the suite failed on that test with the message above.
+- Limit: a spawn on a helper thread that the test's thread holds the lock for is not seen as locked; none exists today.
+- Plan: docs/plans/2026-12-05-unit-tests-git-cwd-detector.md.

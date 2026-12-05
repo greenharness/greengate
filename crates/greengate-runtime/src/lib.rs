@@ -44,12 +44,34 @@
 #[cfg(test)]
 pub(crate) static TEST_CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// [`TEST_CWD`], taken. A poisoned lock means only that a holder panicked;
-/// a [`CwdMove`] has already put the cwd back by then, so the lock is taken
-/// as if it were clean.
+/// [`TEST_CWD`], taken, and noted as held by this thread: `git::guard_cwd`
+/// fails a test that spawns git in the inherited cwd without one.
+/// A poisoned lock means only that a holder panicked; a [`CwdMove`] has
+/// already put the cwd back by then, so the lock is taken as if it were clean.
 #[cfg(test)]
-pub(crate) fn lock_cwd() -> std::sync::MutexGuard<'static, ()> {
-    TEST_CWD.lock().unwrap_or_else(|p| p.into_inner())
+pub(crate) fn lock_cwd() -> CwdLock {
+    let guard = TEST_CWD.lock().unwrap_or_else(|p| p.into_inner());
+    CWD_LOCKS_HELD.with(|n| n.set(n.get() + 1));
+    CwdLock { _guard: guard }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many [`CwdLock`]s this thread holds.
+    pub(crate) static CWD_LOCKS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The held [`TEST_CWD`] lock; dropping it releases the lock and the note.
+#[cfg(test)]
+pub(crate) struct CwdLock {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for CwdLock {
+    fn drop(&mut self) {
+        CWD_LOCKS_HELD.with(|n| n.set(n.get() - 1));
+    }
 }
 
 /// The process cwd moved into a directory under [`TEST_CWD`], and moved back
@@ -59,7 +81,7 @@ pub(crate) fn lock_cwd() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 pub(crate) struct CwdMove {
     prev: std::path::PathBuf,
-    _lock: std::sync::MutexGuard<'static, ()>,
+    _lock: CwdLock,
 }
 
 #[cfg(test)]

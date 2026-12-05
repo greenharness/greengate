@@ -41,12 +41,51 @@ fn transient(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(4 | 11 | 26 | 35))
 }
 
+/// Test builds only: a unit test that spawns git in the inherited cwd must
+/// hold [`crate::lock_cwd`], because another test may have moved the cwd
+/// under [`crate::TEST_CWD`]. A spawn that names its directory (`-C` or
+/// `current_dir`) needs nothing.
+#[cfg(test)]
+fn guard_cwd(cmd: &Command) {
+    // `-C` counts only among git's leading global options: `log -C` is copy
+    // detection, not a directory.
+    let mut names_dir = cmd.get_current_dir().is_some();
+    let mut args = cmd.get_args();
+    while let Some(a) = args.next() {
+        if a == "-C" {
+            names_dir = true;
+            break;
+        }
+        if a == "-c" {
+            args.next();
+        } else if !a.to_string_lossy().starts_with('-') {
+            break;
+        }
+    }
+    if names_dir || crate::CWD_LOCKS_HELD.with(|n| n.get()) > 0 {
+        return;
+    }
+    let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+    panic!(
+        "git {} spawned in the inherited cwd without `crate::lock_cwd()`: \
+         take `let _cwd = crate::lock_cwd();` (or pass `-C <dir>` / `current_dir`)",
+        args.join(" ")
+    );
+}
+
+#[cfg(not(test))]
+fn guard_cwd(_: &Command) {}
+
 /// stdout of a git command, trimmed. `None` when git itself failed — which the
 /// hooks treat as "cannot tell, do not block", never as "empty".
 pub fn stdout(args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.args(args).stderr(Stdio::null());
-    let out = retrying(|| cmd.output()).ok()?;
+    let out = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.output()
+    })
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -61,7 +100,11 @@ pub fn stdout(args: &[&str]) -> Option<String> {
 pub fn stdout_in(dir: &std::path::Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args).stderr(Stdio::null());
-    let out = retrying(|| cmd.output()).ok()?;
+    let out = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.output()
+    })
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -79,9 +122,12 @@ pub fn succeeds_in(dir: &std::path::Path, args: &[&str]) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    retrying(|| cmd.status())
-        .map(|s| s.success())
-        .unwrap_or(false)
+    retrying(|| {
+        guard_cwd(&cmd);
+        cmd.status()
+    })
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 /// stdout of a git command that itself reads a list from stdin — `diff-tree
@@ -94,7 +140,11 @@ pub fn stdout_piped(args: &[&str], stdin: &str) -> Option<String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = retrying(|| cmd.spawn()).ok()?;
+    let mut child = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.spawn()
+    })
+    .ok()?;
     child.stdin.take()?.write_all(stdin.as_bytes()).ok()?;
     let out = child.wait_with_output().ok()?;
     out.status
@@ -115,7 +165,11 @@ pub fn stdout_piped_raw(args: &[&str], stdin: &str) -> Option<Vec<u8>> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = retrying(|| cmd.spawn()).ok()?;
+    let mut child = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.spawn()
+    })
+    .ok()?;
     child.stdin.take()?.write_all(stdin.as_bytes()).ok()?;
     let out = child.wait_with_output().ok()?;
     out.status.success().then_some(out.stdout)
@@ -136,7 +190,11 @@ pub fn stdout_piped_in(dir: &std::path::Path, args: &[&str], stdin: &[u8]) -> Op
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = retrying(|| cmd.spawn()).ok()?;
+    let mut child = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.spawn()
+    })
+    .ok()?;
     child.stdin.take()?.write_all(stdin).ok()?;
     let out = child.wait_with_output().ok()?;
     out.status
@@ -149,7 +207,11 @@ pub fn stdout_piped_in(dir: &std::path::Path, args: &[&str], stdin: &[u8]) -> Op
 pub fn stdout_raw(args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.args(args).stderr(Stdio::null());
-    let out = retrying(|| cmd.output()).ok()?;
+    let out = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.output()
+    })
+    .ok()?;
     out.status.success().then_some(out.stdout)
 }
 
@@ -159,7 +221,11 @@ pub fn stdout_raw(args: &[&str]) -> Option<Vec<u8>> {
 pub fn stdout_raw_or_why(args: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.args(args);
-    let out = retrying(|| cmd.output()).map_err(|e| format!("cannot run git: {e}"))?;
+    let out = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.output()
+    })
+    .map_err(|e| format!("cannot run git: {e}"))?;
     if out.status.success() {
         return Ok(out.stdout);
     }
@@ -204,7 +270,11 @@ pub fn output_in(dir: &std::path::Path, args: &[&str]) -> Option<Output> {
 
 fn full_output(mut cmd: Command) -> Option<Output> {
     cmd.stdin(Stdio::null());
-    let out = retrying(|| cmd.output()).ok()?;
+    let out = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.output()
+    })
+    .ok()?;
     Some(Output {
         // A process killed by a signal has no code. Treat that as "git did not
         // answer" rather than inventing one; the caller falls back.
@@ -344,7 +414,10 @@ fn probe_run(
         })
         .stderr(Stdio::null());
     if budget_secs == 0 && !capture {
-        return match retrying(|| cmd.status()) {
+        return match retrying(|| {
+            guard_cwd(&cmd);
+            cmd.status()
+        }) {
             Ok(s) => (
                 s.code().map(Probe::Exit).unwrap_or(Probe::Failed),
                 String::new(),
@@ -352,7 +425,10 @@ fn probe_run(
             Err(_) => (Probe::Failed, String::new()),
         };
     }
-    let Ok(mut child) = retrying(|| cmd.spawn()) else {
+    let Ok(mut child) = retrying(|| {
+        guard_cwd(&cmd);
+        cmd.spawn()
+    }) else {
         return (Probe::Failed, String::new());
     };
     // Drained while the child runs: a pipe holds 64 KiB, and a child with more
@@ -413,9 +489,12 @@ pub fn succeeds(args: &[&str]) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    retrying(|| cmd.status())
-        .map(|s| s.success())
-        .unwrap_or(false)
+    retrying(|| {
+        guard_cwd(&cmd);
+        cmd.status()
+    })
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 /// A path list from `diff --name-only`, `diff-tree --name-only` or
@@ -622,6 +701,40 @@ pub fn current_branch() -> Option<&'static str> {
 pub fn has_remote() -> bool {
     static REMOTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REMOTE.get_or_init(|| stdout(&["remote"]).is_some_and(|r| !r.is_empty()))
+}
+
+#[cfg(test)]
+mod cwd_guard_tests {
+    use super::*;
+
+    /// The negative control: a spawn in the inherited cwd, no lock held.
+    #[test]
+    #[should_panic(expected = "without `crate::lock_cwd()`")]
+    fn a_spawn_in_the_inherited_cwd_without_the_lock_fails() {
+        let _ = stdout(&["--version"]);
+    }
+
+    #[test]
+    fn the_lock_a_dir_flag_or_current_dir_passes() {
+        {
+            let _cwd = crate::lock_cwd();
+            assert!(stdout(&["--version"]).is_some());
+        }
+        assert!(stdout_in(std::path::Path::new("."), &["--version"]).is_some());
+        let mut cmd = Command::new("git");
+        cmd.arg("--version").current_dir(".");
+        guard_cwd(&cmd);
+        let mut cmd = Command::new("git");
+        cmd.args(["-c", "a.b=c", "-C", ".", "--version"]);
+        guard_cwd(&cmd);
+    }
+
+    /// `-C` after the subcommand is copy detection, not a directory.
+    #[test]
+    #[should_panic(expected = "without `crate::lock_cwd()`")]
+    fn a_dash_c_after_the_subcommand_names_no_directory() {
+        let _ = stdout(&["log", "-C", "-1"]);
+    }
 }
 
 #[cfg(test)]
