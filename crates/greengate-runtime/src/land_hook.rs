@@ -433,6 +433,8 @@ mod tests {
     /// f13's recipe: `printf 'builtin\0<gate>\0<v>' | git hash-object --stdin`.
     #[test]
     fn land_hook_seals_another_version_as_f13_measured() {
+        // `hash-object` spawns git in the process cwd: see `crate::TEST_CWD`
+        let _cwd = crate::lock_cwd();
         let gate = "pre-push-cargo-test";
         assert_eq!(
             crate::gate_identity::builtin_token_for(gate, "5.1.1").as_deref(),
