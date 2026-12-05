@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use greengate_runtime::check::Stage;
 use greengate_runtime::names::BIN;
-use greengate_runtime::{land, pushrefs, registry, slot_cmd, test_select, ListOptions};
+use greengate_runtime::{changelog, land, pushrefs, registry, slot_cmd, test_select, ListOptions};
 
 /// What `--help` prints, and what a usage error prints after saying why.
 ///
@@ -713,7 +713,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Cluster => (&["--watch"], &[]),
         Sub::Migrate => (&["--reverse", "--global", "--tracked"], &[]),
         Sub::Doctor => (&[], &[]),
-        Sub::Changelog => (&["--dry-run", "--help", "-h", "--"], &["--base"]),
+        Sub::Changelog => (changelog::SWITCHES, changelog::VALUED),
         Sub::TestSelected => (test_select::SWITCHES, &[]),
     }
 }
@@ -1802,6 +1802,10 @@ mod tests {
                 &["--force", "--dry-run", "--detach", "--worker", "--tag=v2"],
             ),
             (Sub::TestSelected, &["rust", "--full", "--", "--nocapture"]),
+            (Sub::Changelog, &["collect", "1.2.3", "--dry-run"]),
+            (Sub::Changelog, &["check", "--base", "origin/main"]),
+            (Sub::Changelog, &["check", "--base=origin/main"]),
+            (Sub::Changelog, &["--help"]),
         ];
         for (sub, args) in passes {
             assert_eq!(
@@ -1817,6 +1821,7 @@ mod tests {
             (Sub::Slots, &["--bogus"]),
             (Sub::Land, &["--bogus"]),
             (Sub::TestSelected, &["rust", "--bogus"]),
+            (Sub::Changelog, &["check", "--bogus"]),
         ];
         for (sub, args) in refused {
             assert_eq!(
@@ -1825,6 +1830,21 @@ mod tests {
                 "`{} {}`",
                 verb_name(*sub),
                 args.join(" ")
+            );
+        }
+    }
+
+    /// Every flag `changelog` lists is accepted at the top level.
+    #[test]
+    fn every_changelog_flag_passes_the_allowlist() {
+        for flag in changelog::SWITCHES {
+            assert_eq!(refused_flag(Sub::Changelog, &argv(&[flag])), None, "{flag}");
+        }
+        for flag in changelog::VALUED {
+            assert_eq!(
+                refused_flag(Sub::Changelog, &argv(&[flag, "v"])),
+                None,
+                "{flag}"
             );
         }
     }

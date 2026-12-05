@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -26,3 +26,11 @@ flag cannot be hidden by the allowlist.
 
 - A merged PR where `known_flags` reads `changelog`'s list from the module, with
   a test that every flag the module parses is accepted at the top level.
+
+## Resolution
+
+gist: `changelog.rs` exports `SWITCHES` and `VALUED`; `known_flags` reads them, so a new `changelog` flag needs no edit in `main.rs`.
+
+Plan `docs/plans/2026-12-05-changelog-exports-its-flags.md`. A dispatcher test
+runs every listed flag and the documented forms through `refused_flag`. No
+flag, message or exit code changed.
