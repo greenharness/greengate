@@ -167,6 +167,41 @@ fn usage_errors_exit_two() {
     );
 }
 
+/// An unknown-flag refusal is three lines on stderr: the flag, the verb's
+/// usage line (its flags, at most 80 columns), the pointer to `--help`. The
+/// whole usage text would scroll the first off an 80x24 screen.
+#[test]
+fn unknown_flag_refusal_is_three_lines() {
+    let repo = Repo::new();
+    repo.write("app.js", "const x = 1;\n");
+    for (args, verb, flag_in_usage) in [
+        (
+            &["check", "app.js", "--not-a-flag"][..],
+            "check",
+            "--format",
+        ),
+        (&["list", "--not-a-flag"][..], "list", "--json"),
+        (&["run", "--not-a-flag"][..], "run", "--all-files"),
+    ] {
+        let run = repo.run(args);
+        assert_eq!(run.code, 2, "{}", run.output());
+        let out = run.output();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "{verb}: {out}");
+        assert!(lines[0].contains("unknown flag \"--not-a-flag\""), "{out}");
+        assert!(
+            lines[1].starts_with(&format!("usage: greengate {verb} ")),
+            "{out}"
+        );
+        assert!(lines[1].contains(flag_in_usage), "{out}");
+        assert!(lines[1].chars().count() <= 80, "{out}");
+        assert!(
+            lines[2].contains(&format!("greengate {verb} --help")),
+            "{out}"
+        );
+    }
+}
+
 /// Several checks at once, ordered for reading: the whole-file verdict first,
 /// then by position.
 #[test]

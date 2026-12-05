@@ -766,6 +766,50 @@ fn unknown_flag(args: &[OsString], flags: &[&str], valued: &[&str]) -> Option<St
     None
 }
 
+/// This verb's usage for a refusal, on one line of at most 80 columns: the
+/// first line of its block in [`USAGE`] that lists flags (`[--json] …`), else
+/// the block's description. A verb the text does not list gets a generic line.
+fn verb_usage_line(sub: Sub) -> String {
+    let verb = verb_name(sub);
+    let mut block = Vec::new();
+    let mut in_block = false;
+    for line in USAGE.lines() {
+        let at_verb = line.starts_with("  ") && !line.starts_with("   ");
+        if in_block && (line.trim().is_empty() || at_verb) {
+            break;
+        }
+        if !in_block && at_verb {
+            let t = line.trim();
+            in_block = t.strip_prefix(verb).is_some_and(|r| r.starts_with(' '));
+        }
+        if in_block {
+            block.push(line.trim());
+        }
+    }
+    let Some(first) = block.first() else {
+        return format!("usage: {BIN} {verb} [options]");
+    };
+    // The description line starts with the verb; a flags line does not.
+    let picked = block
+        .iter()
+        .skip(1)
+        .find(|l| l.starts_with('['))
+        .unwrap_or(first);
+    let body = picked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = if picked == first {
+        body
+    } else {
+        format!("{verb} {body}")
+    };
+    let line = format!("usage: {BIN} {body}");
+    if line.chars().count() > 80 {
+        let cut: String = line.chars().take(79).collect();
+        format!("{cut}…")
+    } else {
+        line
+    }
+}
+
 /// This verb's spelling in [`SUBCOMMANDS`] — for error messages.
 fn verb_name(sub: Sub) -> &'static str {
     SUBCOMMANDS
@@ -811,8 +855,11 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         return 0;
     }
     if let Some(bad) = refused_flag(sub, args) {
+        // Three lines, so the one naming the flag stays on an 80x24 screen:
+        // the whole USAGE scrolled it off.
         eprintln!("{BIN}: unknown flag {bad:?} for `{}`", verb_name(sub));
-        eprint!("{USAGE}");
+        eprintln!("{}", verb_usage_line(sub));
+        eprintln!("see `{BIN} {} --help`", verb_name(sub));
         // A script that parses stdout under `--json` gets a document for the
         // usage error too, so exit 2 needs no special case on its side.
         if sub == Sub::Land && args.iter().any(|a| a == "--json") {
