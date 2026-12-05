@@ -1253,6 +1253,17 @@ fn prestage(
         && crate::test_select::asked_back(&request_path, request_before, tree_of(sha).as_deref());
     match status.code() {
         Some(0) => {
+            // Again after the pre-stage (f40): a hook binary upgraded while
+            // the gates ran (f13: a Homebrew upgrade inside a 35-minute
+            // pre-stage) would refuse the stamps just made, and say only
+            // `evidence-missing`.
+            if let Some(split) = crate::land_hook::split() {
+                return Staged::ended(
+                    owed,
+                    PrestageState::Refused,
+                    Prestage::Refused(split.why_changed(), split.next_changed(&again)),
+                );
+            }
             // `ran` when gates ran meanwhile: a rehearsal this pre-stage
             // started, or one already running that it followed. `stamped`
             // when every gate already had its evidence.
@@ -1719,6 +1730,11 @@ fn push(url: &str, src: &str, dst: &str, lease: Option<&str>, land_env: &str) ->
     let mut cmd = Command::new("git");
     // What the pre-stage ran against, for the hook of THIS push (ADR-0018).
     cmd.env(crate::rehearsal::LAND_ENV, land_env);
+    // Land's own version, for the hook's refusal of a stale stamp (f40).
+    cmd.env(
+        crate::rehearsal::LAND_VERSION_ENV,
+        env!("CARGO_PKG_VERSION"),
+    );
     if !std::io::stdin().is_terminal() {
         let (pre, env) = git::remote_env(git::configured_ssh());
         cmd.args(pre).envs(env);

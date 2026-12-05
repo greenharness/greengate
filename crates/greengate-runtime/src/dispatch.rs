@@ -752,6 +752,7 @@ fn run_stage_traced(
             settings: ctx.settings,
             handed_to_cluster: ctx.handed_to_cluster,
             land: ctx.land,
+            land_version: ctx.land_version,
             audits: ctx.audits,
             source_worktree: ctx.source_worktree,
         };
@@ -1147,6 +1148,7 @@ pub fn run_named(ctx: &Ctx, name: &str, all_files: bool) -> Named {
         settings: ctx.settings,
         handed_to_cluster: ctx.handed_to_cluster,
         land: ctx.land,
+        land_version: ctx.land_version,
         audits: ctx.audits,
         source_worktree: ctx.source_worktree,
     };
@@ -1339,6 +1341,7 @@ pub(crate) fn land_refusal(
     land: &crate::rehearsal::LandLine,
     refs: &[crate::pushrefs::PushRef],
     missing: &[&str],
+    stale: Option<(&crate::land_hook::Stale, &str)>,
 ) -> Vec<String> {
     let moved = refs
         .iter()
@@ -1355,7 +1358,46 @@ pub(crate) fn land_refusal(
         out.push(format!("{BIN}: land's pre-stage left no evidence for:"));
     }
     out.extend(wrap_names(missing));
+    // A moved remote is the answer by itself: no version lines.
+    if let Some((stale, rerun)) = stale.filter(|_| !moved) {
+        out.extend(stale_lines(stale, rerun));
+    }
     out
+}
+
+/// Why `evidence-missing` when the stamps are another version's (f40): the
+/// version they passed under, this hook's, and the land to run under this
+/// hook's binary, last and alone on its line so it copies whole. Every line
+/// but that command fits 80 columns.
+pub(crate) fn stale_lines(stale: &crate::land_hook::Stale, rerun: &str) -> Vec<String> {
+    let under = match &stale.stamped {
+        Some(v) => format!("greengate {v}"),
+        None => "a different greengate version (not recorded)".to_string(),
+    };
+    let mut out = vec![format!("{BIN}: these passed under {under}:")];
+    out.extend(wrap_names(
+        &stale.gates.iter().map(String::as_str).collect::<Vec<_>>(),
+    ));
+    out.push(format!(
+        "       this hook is greengate {}, and a built-in gate's stamp",
+        env!("CARGO_PKG_VERSION")
+    ));
+    out.push("       counts only under the version that ran it; re-run them".to_string());
+    out.push("       under this hook's version:".to_string());
+    out.push(format!("           {rerun}"));
+    out
+}
+
+/// `greengate land` (with the pushed tag) as this hook's own binary runs it:
+/// the command that re-runs a stale gate under the hook's version.
+fn hook_rerun(refs: &[crate::pushrefs::PushRef]) -> String {
+    let exe = std::env::current_exe()
+        .map(|p| crate::land::shell_word(&p.to_string_lossy()))
+        .unwrap_or_else(|_| BIN.to_string());
+    match pushed_tag(refs) {
+        Some(tag) => format!("{exe} land --tag {}", crate::land::shell_word(tag)),
+        None => format!("{exe} land"),
+    }
 }
 
 /// Gate names as indented lines of at most 80 columns.
@@ -1706,7 +1748,21 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
                 crate::hooks::run_tests::say_why_not(name, why);
             }
             let lines = match land {
-                Some(line) => land_refusal(line, ctx.push.get(), &missing),
+                Some(line) => {
+                    let stale = crate::land_hook::stale(
+                        &missing,
+                        &tips,
+                        &ctx.manifest.externals,
+                        ctx.land_version,
+                    );
+                    let rerun = hook_rerun(ctx.push.get());
+                    land_refusal(
+                        line,
+                        ctx.push.get(),
+                        &missing,
+                        stale.as_ref().map(|s| (s, rerun.as_str())),
+                    )
+                }
                 None => push_refusal(
                     &short,
                     &missing,
@@ -1906,6 +1962,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
             settings: ctx.settings,
             handed_to_cluster: ctx.handed_to_cluster,
             land: ctx.land,
+            land_version: ctx.land_version,
             audits: ctx.audits,
             source_worktree: ctx.source_worktree,
         };
@@ -2660,6 +2717,10 @@ mod tests {
             remote_ref: "refs/heads/x".into(),
             remote_oid: "b".repeat(40),
         }];
+        let stale = crate::land_hook::Stale {
+            gates: names.iter().map(|n| n.to_string()).collect(),
+            stamped: None,
+        };
         let sets = [
             push_refusal("abcdef12", &names, StampReuse::On, None),
             push_refusal("abcdef12", &names, StampReuse::Off, None),
@@ -2670,6 +2731,7 @@ mod tests {
                 },
                 &refs,
                 &names,
+                Some((&stale, "/usr/local/bin/greengate land")),
             ),
             land_refusal(
                 &crate::rehearsal::LandLine {
@@ -2678,6 +2740,7 @@ mod tests {
                 },
                 &refs,
                 &names,
+                Some((&stale, "/usr/local/bin/greengate land")),
             ),
             push_refusal(
                 "abcdef12",
@@ -2713,6 +2776,19 @@ mod tests {
         assert!(sets[1].iter().any(|l| l.ends_with(&format!("{BIN} land"))));
         assert_eq!(sets[2][0], crate::land::LAND_EVIDENCE_MISSING);
         assert_eq!(sets[3][0], crate::land::LAND_REMOTE_MOVED);
+        // f40: a stale stamp's lines follow the names on evidence-missing,
+        // the re-run last; a moved remote says nothing of versions.
+        assert_eq!(
+            sets[2].last().map(String::as_str),
+            Some("           /usr/local/bin/greengate land")
+        );
+        assert!(sets[2]
+            .iter()
+            .any(|l| l.contains("a different greengate version (not recorded)")));
+        assert!(!sets[3].iter().any(|l| l.contains("passed under")));
+        for line in sets.iter().flatten() {
+            assert!(!line.contains('\u{1b}'), "{line:?}");
+        }
         assert!(sets[0][0].starts_with(&format!("{BIN}: push refused:")));
         // A tag push is offered the tag's own land, never the branch remedies.
         assert!(
@@ -2981,6 +3057,7 @@ mod tests {
             settings: &settings,
             handed_to_cluster: &[],
             land: &crate::rehearsal::LandEnv::Absent,
+            land_version: None,
             audits: &Default::default(),
             source_worktree: None,
         };

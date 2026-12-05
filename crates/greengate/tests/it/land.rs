@@ -788,21 +788,7 @@ fn land_refuses_before_the_prestage_when_the_hook_runs_another_version() {
             calls.to_str().expect("utf8")
         ),
     );
-    let shim = fx.r.path(".git/hooks/pre-push");
-    let text = std::fs::read_to_string(&shim).expect("pre-push shim");
-    let baked: String = text
-        .lines()
-        .map(|l| {
-            if l.starts_with("BAKED=\"") {
-                format!("BAKED=\"{}\"", other.display())
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_ne!(baked, text, "no BAKED= line in the shim");
-    common::fixture_exec(&shim, &format!("{baked}\n"));
+    bake_pre_push(&fx, &other);
 
     let before = tip(&fx, "main");
     let ran = land(&fx, &["--json"]);
@@ -829,6 +815,91 @@ fn land_refuses_before_the_prestage_when_the_hook_runs_another_version() {
     assert_eq!(tip(&fx, "main"), before);
     let pushed = Command::new("git")
         .args(["rev-parse", "--verify", "-q", "refs/heads/feat/split"])
+        .current_dir(&fx.bare)
+        .output()
+        .expect("git");
+    assert!(!pushed.status.success(), "the branch was pushed: {said}");
+}
+
+/// Bake `bin` into the fixture's pre-push shim, as `greengate init` from
+/// another install would.
+#[cfg(unix)]
+fn bake_pre_push(fx: &Fx, bin: &std::path::Path) {
+    let shim = fx.r.path(".git/hooks/pre-push");
+    let text = std::fs::read_to_string(&shim).expect("pre-push shim");
+    let baked: String = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("BAKED=\"") {
+                format!("BAKED=\"{}\"", bin.display())
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(baked, text, "no BAKED= line in the shim");
+    common::fixture_exec(&shim, &format!("{baked}\n"));
+}
+
+/// f40, the f13 shape: the hook's greengate is upgraded while land's
+/// pre-stage runs. The f06 check before the pre-stage sees the same version;
+/// land asks again once the gates passed, and refuses, naming the change and
+/// both versions, the hook's binary first. Nothing is pushed.
+#[test]
+#[cfg(unix)]
+fn land_refuses_when_the_hooks_greengate_changes_during_the_prestage() {
+    let fx = fixture("feat/upgrade");
+    // The hook's binary: a copy of this greengate, same version at first.
+    let hook_bin = fx.r.path(".git/hook-greengate");
+    std::fs::copy(env!("CARGO_BIN_EXE_greengate"), &hook_bin).expect("copy greengate");
+    // What the upgrade puts there: another version.
+    let upgrade = fx.r.path(".git/upgraded-greengate");
+    common::fixture_exec(
+        &upgrade,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'greengate 0.0.1'; exit 0; fi\nexit 0\n",
+    );
+    // The gate is the upgrade: it replaces the hook's binary, in place.
+    fx.r.stage(
+        "gate.sh",
+        &format!(
+            "mv '{}' '{}'\n",
+            upgrade.to_str().expect("utf8"),
+            hook_bin.to_str().expect("utf8")
+        ),
+    );
+    fx.r.stage(
+        "amont.conf",
+        "set timeout 600\npre-push  gate  *.txt  block  heavy sh gate.sh\n",
+    );
+    fx.r.commit("chore: the gate");
+    crate::tree_gates::trust_and_install(&fx.r);
+    bake_pre_push(&fx, &hook_bin);
+
+    let ran = land(&fx, &["--json"]);
+    let said = format!("{}{}", ran.stdout, ran.stderr);
+
+    assert!(!upgrade.exists(), "the gate did not run: {said}");
+    assert_eq!(ran.code, 1, "{said}");
+    assert_eq!(status_of(&ran), "refused", "{said}");
+    assert!(
+        said.contains(&format!(
+            "the pre-push hook's greengate changed during the pre-stage, from {} to 0.0.1",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("{} land", hook_bin.display())),
+        "the hook's binary is not named first: {said}"
+    );
+    assert!(
+        !said.contains(" init"),
+        "an upgrade is not re-baked: {said}"
+    );
+    assert!(!said.contains("evidence-missing"), "{said}");
+    let pushed = Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "refs/heads/feat/upgrade"])
         .current_dir(&fx.bare)
         .output()
         .expect("git");

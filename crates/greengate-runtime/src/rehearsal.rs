@@ -258,6 +258,34 @@ pub fn land_env() -> &'static LandEnv {
     })
 }
 
+/// The variable land also sets on its own `git push`: its own version, so
+/// the hook can name the version a stale stamp was sealed under (f40). Kept
+/// apart from [`LAND_ENV`], whose parse takes exactly two fields: an older
+/// hook would read a third as malformed and refuse. Read once and removed,
+/// whatever [`LAND_ENV`] holds; `main` primes it on the main thread.
+pub const LAND_VERSION_ENV: &str = "GREENGATE_LAND_VERSION";
+
+/// The version land said it is, when this process is the hook of land's
+/// push: `None` when unset, empty or not `<digit>…` with a dot (it then
+/// reads as not recorded). It only words a refusal; it never decides one.
+pub fn land_version() -> Option<&'static str> {
+    static IN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    IN.get_or_init(|| {
+        let raw = std::env::var_os(LAND_VERSION_ENV)?;
+        // Sound only before any thread starts: `main` primes this first,
+        // beside `land_env` (see the note there on `unsetenv`).
+        std::env::remove_var(LAND_VERSION_ENV);
+        let raw = raw.to_str()?.trim().to_string();
+        let shaped = raw.starts_with(|c: char| c.is_ascii_digit())
+            && raw.contains('.')
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+        shaped.then_some(raw)
+    })
+    .as_deref()
+}
+
 /// Set by `amont land` on the `amont rehearse --wait` it runs as its
 /// pre-stage (ADR-0018): the real ref line of the push it is about to make,
 /// `<local ref> <sha> <remote ref> <remote tip>`, so the rehearsal selects

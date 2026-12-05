@@ -456,6 +456,7 @@ fn main() {
     let _ = greengate_runtime::rehearsal::in_snapshot();
     // The same, for the variable `amont land` sets on its own push.
     greengate_runtime::rehearsal::land_env();
+    greengate_runtime::rehearsal::land_version();
     greengate_runtime::rehearsal::prestage();
     greengate_runtime::rehearsal::source_worktree();
     match parse(std::env::args_os().skip(1).collect()) {
@@ -1410,6 +1411,7 @@ fn run_mode(args: &[OsString]) -> i32 {
         settings: &settings,
         handed_to_cluster: greengate_runtime::rehearsal::handed_to_cluster(),
         land: greengate_runtime::rehearsal::land_env(),
+        land_version: greengate_runtime::rehearsal::land_version(),
         audits: &audits,
         source_worktree: greengate_runtime::rehearsal::source_worktree(),
     };
@@ -1654,6 +1656,7 @@ fn run_hook(hooks_dir: &std::path::Path, hook: &str, args: &[OsString]) -> i32 {
         settings: &settings,
         handed_to_cluster: greengate_runtime::rehearsal::handed_to_cluster(),
         land: greengate_runtime::rehearsal::land_env(),
+        land_version: greengate_runtime::rehearsal::land_version(),
         audits: &audits,
         source_worktree: greengate_runtime::rehearsal::source_worktree(),
     };
