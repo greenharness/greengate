@@ -59,13 +59,6 @@ the pushed tip, passed it at commit; it runs when any did not, and a
 commit-time run a busy host deferred to CI is deferred to CI again. CI
 runs the full suite on every pull request.
 
-Tests run through `greengate test-selected`, which picks the tests a
-change covers. When it cannot map a change, the commit or push is refused
-(exit 3) with a request in `.greengate/test-selection-request.md`. Answer
-in `.greengate/test-selection.md`: first line `tree <sha>` as the request
-gives it, then one test id per line, or `none`. Your answer only adds
-tests. To run the whole suite instead, set `GREENGATE_SELECTION=full`.
-
 Never bypass with `--no-verify`. To change enforcement, downgrade it
 intentionally instead:
 
@@ -78,3 +71,13 @@ message it asks for, or change what it asks for — `greengate setup`, or
 `greengate.commit.*` directly.
 
 <!-- greengate:end -->
+
+## Tests
+
+Commit and push run no test suite here: `greengate.conf` skips
+`cargo-test` and declares no `test-selected` gate (decisions ADR-0100).
+Run the tests that cover your change while you work:
+`greengate test-selected rust -- cargo test --locked` picks them by module
+path, or run `cargo test -p <crate>`. CI runs the full suite (`make test`
+on Ubuntu and macOS) on every pull request, and a pull request merges only
+once that is green.
