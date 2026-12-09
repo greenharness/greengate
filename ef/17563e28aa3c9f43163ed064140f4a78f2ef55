@@ -1,0 +1,19 @@
+greengate-provenance-v1
+commit ef17563e28aa3c9f43163ed064140f4a78f2ef55
+tree eb698736b4c51feb01863696a304bba074799256
+canon 2353678aa0f9c779feef2f45c609705596e5920e
+patch e449727e07e85216b2db57f92544a4247fe0bc33
+plan docs/plans/2026-12-09-host-slots-light-lane.md 21a8e4d9ddd3d2de2cdbc2bb4c6b624537ac3ef7f598f9590f7c977f5cb2a266
+review reviewed 5267f318183c2e9dabae340decbf7ac7e8cf44695b794f88b2a36953284f7b38
+code-review backend reviewed 5267f318183c2e9dabae340decbf7ac7e8cf44695b794f88b2a36953284f7b38
+code-review lang:rust reviewed 5267f318183c2e9dabae340decbf7ac7e8cf44695b794f88b2a36953284f7b38
+code-review unix carried 3d39fe7be2a790640b46f277e477911e6d776425fb4594e5895b3c15cbecf4ac
+preview not-required
+producer greenbelay 6.28.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABATbXfr1xAgKo1wJwyENooNKU6iG5eFviTtE8h4cj+j6
+8lmURjKSov0UDyyDE3wySYLHu+62ww8LUJ3JSGZP9MBw==
+-----END SSH SIGNATURE-----
