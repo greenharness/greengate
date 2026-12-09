@@ -99,4 +99,14 @@ Backfill for narrower heavy waiters (six weight-2 jobs in 14 days: not worth it)
 
 None blocking. Defaults chosen: light threshold 10 s, ring of 20, ramp 2 s, reserve 5 s; each is a constant with a git-config override and can be tuned from the Phase 0 replay.
 
+## Decision log
+
+- 2026-12-09, Phase 0 gate. Replay of the 14-day journal (2,100 admissions) with the queue re-simulated: today's rules (load test off) reproduce 783 of 2,733 recorded wait minutes (29%), p90 58 s against 235 s, so the replay cannot rank alternatives. Gate (b), the learned light lane, saves 6% against a 30% gate: only 83 of 615 holds under 10 s belong to keys that are consistently light (`pre-commit-clippy` p50 13 s, p90 118 s; the `test-selected` checks are bimodal too). 90% of waiting minutes are in 514 admissions that ended with all 3 slots held, by 13-minute `cargo test` holders. Prototype: `sim.py` in the session scratchpad.
+- 2026-12-09, the person chose "measure first". Phase 0 ships the journal fields only, with a deviation from item 1: the journal records milliseconds per reason accumulated across polls (`behind_ms`, `full_ms`, `load_ms`, `ramp_ms`) and the dominant `reason`, not the last poll's reason, which would almost never read `behind` and would over-report the ramp (advisor). Items 2 and 3 (the Rust `slots replay` tool and its gate) are not built: the replay failed to calibrate, and a direct measurement of the split replaces it.
+- Phases 1 and 2 are on hold until about a week of data answers where the wait goes. Phase 1 as designed is dropped unless that data shows a better light signal than the per-key p90.
+
+## Outcome (Phase 0)
+
+Phase 0 shipped without the replay tool; see the decision log. Next action: after about a week, read the journal's `reason` and `*_ms` fields and decide Phase 2 (CPU admission) with them.
+
 <!-- panel: repos=greengate reviewers=architect,backend,language,po,tui,unix body-sha=96ef0bfd39f6 -->

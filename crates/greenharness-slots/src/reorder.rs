@@ -728,6 +728,21 @@ fn append_strict(dir: &Path, line: &str) -> io::Result<()> {
 mod tests {
     use super::super::{find_ticket, now_ms, ticket_json, Holder, Lease, Poll, Sizing, Waiter};
     use super::*;
+
+    /// New journal rows carry the per-reason fields; old rows do not. The
+    /// record splitter and the field reader take both, in one file.
+    #[test]
+    fn records_split_old_and_new_rows_alike() {
+        let old = "{\"at_ms\":1,\"tool\":\"relais\",\"pid\":1,\"weight\":1,\"waited_ms\":100,\"outcome\":\"admitted\"}";
+        let new = "{\"at_ms\":2,\"tool\":\"greengate\",\"pid\":2,\"weight\":1,\"reason\":\"full\",\"behind_ms\":0,\"full_ms\":90,\"load_ms\":0,\"ramp_ms\":10,\"waited_ms\":100,\"outcome\":\"admitted\"}";
+        let text = format!("{old}\n{new}\n");
+        let rows: Vec<&str> = records(&text).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(raw(rows[0], "reason"), None);
+        assert_eq!(raw(rows[1], "reason").as_deref(), Some("full"));
+        assert_eq!(raw(rows[1], "full_ms").as_deref(), Some("90"));
+        assert_eq!(raw(rows[0], "waited_ms"), raw(rows[1], "waited_ms"));
+    }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const ME: &str = "session-me-0001";

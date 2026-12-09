@@ -484,6 +484,8 @@ pub struct Lease {
     /// after `holders/` was made again: the slot is held all the same, and
     /// the survey shows it as `no record`.
     record_error: Option<String>,
+    /// What the waiter waited for before this grant, per reason.
+    waited_by: WaitedBy,
 }
 
 /// What the release row of a [`Lease`] says: who took it, and when.
@@ -569,6 +571,12 @@ impl Lease {
     /// How many slots this lease holds.
     pub fn weight(&self) -> usize {
         self.files.len()
+    }
+
+    /// What this lease's waiter waited for before the grant, in
+    /// milliseconds per reason: all zero when the first poll admitted it.
+    pub fn waited_by(&self) -> WaitedBy {
+        self.waited_by
     }
 
     /// Why a holder record of this lease was not written at the grant, when
@@ -717,6 +725,50 @@ impl WaitReason {
     }
 }
 
+/// Milliseconds a waiter spent under each [`WaitReason`] before its grant:
+/// the time between one non-admitting poll and the next belongs to the reason
+/// the first of them gave, and the time from the last one to the grant too.
+/// The journal's `"behind_ms"`, `"full_ms"`, `"load_ms"` and `"ramp_ms"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaitedBy {
+    pub behind: u64,
+    pub full: u64,
+    pub load: u64,
+    pub ramp: u64,
+}
+
+impl WaitedBy {
+    fn add(&mut self, reason: &WaitReason, ms: u64) {
+        let slot = match reason {
+            WaitReason::Behind { .. } => &mut self.behind,
+            WaitReason::SlotsFull { .. } => &mut self.full,
+            WaitReason::Load { .. } => &mut self.load,
+            WaitReason::Ramp => &mut self.ramp,
+        };
+        *slot = slot.saturating_add(ms);
+    }
+
+    /// The reason that took the most time: `behind`, `full`, `load` or
+    /// `ramp`, and `none` when the waiter never waited. A tie goes to the
+    /// first in that order.
+    pub fn dominant(&self) -> &'static str {
+        let parts = [
+            ("behind", self.behind),
+            ("full", self.full),
+            ("load", self.load),
+            ("ramp", self.ramp),
+        ];
+        parts
+            .into_iter()
+            .filter(|(_, ms)| *ms > 0)
+            .fold(
+                ("none", 0),
+                |best, next| if next.1 > best.1 { next } else { best },
+            )
+            .0
+    }
+}
+
 /// The answer to one [`Waiter::poll`].
 #[derive(Debug)]
 pub enum Poll {
@@ -764,6 +816,11 @@ pub struct Waiter {
     key: (u64, u64),
     /// The ticket's open, flocked file, while this waiter is in the queue.
     ticket: Option<File>,
+    /// The reason of the last poll that did not admit this waiter, and when
+    /// it said so: the time since then is waited under that reason.
+    last_reason: Option<(Instant, WaitReason)>,
+    /// What this waiter has waited for so far, per reason.
+    waited_by: WaitedBy,
 }
 
 impl Waiter {
@@ -830,6 +887,8 @@ impl Waiter {
             id,
             key,
             ticket: Some(file),
+            last_reason: None,
+            waited_by: WaitedBy::default(),
         })
     }
 
@@ -925,6 +984,7 @@ impl Waiter {
                     _ => WaitReason::Ramp,
                 }
             };
+            self.attribute(Instant::now(), Some(reason));
             return Ok(Poll::Waiting(Queue {
                 position,
                 waiting: live.len(),
@@ -951,6 +1011,7 @@ impl Waiter {
             files.push(file);
         }
         HELD.fetch_add(files.len(), Ordering::SeqCst);
+        self.attribute(Instant::now(), None);
         let _ = fs::write(self.dir.join("admitted-at"), probe.now_ms.to_string()); // best-effort: a lost stamp only shortens one ramp
         self.leave();
         remove_dead_holder_files(&self.dir);
@@ -967,7 +1028,20 @@ impl Waiter {
             id,
             release,
             record_error,
+            waited_by: self.waited_by,
         }))
+    }
+
+    /// Charge the time since the last non-admitting poll to that poll's
+    /// reason, then remember `reason` (the poll now) or, at the grant,
+    /// forget it. The real clock, never the probe's: tests fake `probe.now_ms`.
+    fn attribute(&mut self, now: Instant, reason: Option<WaitReason>) {
+        if let Some((since, last)) = self.last_reason.take() {
+            let ms =
+                u64::try_from(now.saturating_duration_since(since).as_millis()).unwrap_or(u64::MAX);
+            self.waited_by.add(&last, ms);
+        }
+        self.last_reason = reason.map(|r| (now, r));
     }
 
     /// Remove this waiter's ticket, found by inode. A promotion may rename it
@@ -1533,6 +1607,10 @@ pub struct WaitContext<'a> {
     /// rehearsal, the worktree its snapshot was taken from. `None` writes the
     /// current directory.
     pub repo: Option<&'a str>,
+    /// What an admitted waiter waited for ([`Lease::waited_by`]): written as
+    /// `"reason"` (the dominant one) and the four `"*_ms"` fields; `None`
+    /// writes none of them.
+    pub waited_by: Option<WaitedBy>,
 }
 
 /// Why a wait ended without a slot: the line stalled, the caller's hard
@@ -1619,12 +1697,22 @@ pub fn record_wait_named(
         ",\"holders\":null,\"holder_jobs\":null".to_string(),
         |(slots, jobs)| format!(",\"holders\":{slots},\"holder_jobs\":{jobs}"),
     );
+    let reason = context.waited_by.map_or(String::new(), |w| {
+        format!(
+            ",\"reason\":\"{}\",\"behind_ms\":{},\"full_ms\":{},\"load_ms\":{},\"ramp_ms\":{}",
+            w.dominant(),
+            w.behind,
+            w.full,
+            w.load,
+            w.ramp
+        )
+    });
     let repo = repo_field(&context.repo.map_or_else(cwd_repo, str::to_string));
     let end = context
         .end
         .map_or(String::new(), |e| format!(",\"end\":\"{}\"", e.as_str()));
     let line = format!(
-        "{{\"at_ms\":{},\"tool\":\"{}\"{name},\"pid\":{}{session}{repo},\"weight\":{weight}{jobs}{cap},\"cores\":{line_cores}{held},\"waited_ms\":{waited_ms},\"load1\":{load},\"outcome\":\"{}\"{end}{rehearsal}{prestage}}}\n",
+        "{{\"at_ms\":{},\"tool\":\"{}\"{name},\"pid\":{}{session}{repo},\"weight\":{weight}{jobs}{cap}{reason},\"cores\":{line_cores}{held},\"waited_ms\":{waited_ms},\"load1\":{load},\"outcome\":\"{}\"{end}{rehearsal}{prestage}}}\n",
         now_ms(),
         escape(tool),
         std::process::id(),
@@ -2332,6 +2420,85 @@ mod tests {
         let _second = granted(b.poll_with(idle(t0 + 61_000)).unwrap());
     }
 
+    /// Time between non-admitting polls is charged to the reason the earlier
+    /// poll gave, and the stretch from the last one to the grant too: a
+    /// waiter behind others that then waits on the ramp is not recorded as
+    /// ramp-only.
+    #[test]
+    fn waited_by_charges_each_stretch_to_the_reason_before_it() {
+        let d = scratch("waited-by");
+        let mut w = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        w.attribute(t0, Some(WaitReason::Behind { ahead: 2 }));
+        w.attribute(
+            t0 + ms(300),
+            Some(WaitReason::SlotsFull { held: 1, cap: 1 }),
+        );
+        w.attribute(t0 + ms(1_000), Some(WaitReason::Ramp));
+        w.attribute(t0 + ms(1_450), None);
+        assert_eq!(
+            w.waited_by,
+            WaitedBy {
+                behind: 300,
+                full: 700,
+                load: 0,
+                ramp: 450
+            }
+        );
+        assert_eq!(w.waited_by.dominant(), "full");
+    }
+
+    /// A lease that waited on a full host carries the time it waited, and a
+    /// first-poll grant carries none.
+    #[test]
+    fn a_lease_carries_what_its_waiter_waited_for() {
+        let d = scratch("lease-waited");
+        let mut a = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
+        let first = granted(a.poll_with(idle(1_000_000)).unwrap());
+        assert_eq!(first.waited_by(), WaitedBy::default());
+        assert_eq!(first.waited_by().dominant(), "none");
+        let mut b = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "b")).unwrap();
+        assert!(matches!(
+            b.poll_with(idle(1_000_000)).unwrap(),
+            Poll::Waiting(_)
+        ));
+        std::thread::sleep(Duration::from_millis(30));
+        drop(first);
+        let second = granted(b.poll_with(idle(1_000_000)).unwrap());
+        let by = second.waited_by();
+        assert!(by.full >= 25, "waited on a full host: {by:?}");
+        assert_eq!((by.behind, by.load, by.ramp), (0, 0, 0));
+        assert_eq!(by.dominant(), "full");
+    }
+
+    /// The dominant reason is the one with the most time, and a journal line
+    /// without the new fields is still read by the old readers' `raw`.
+    #[test]
+    fn dominant_picks_the_longest_wait_and_old_lines_still_parse() {
+        let by = WaitedBy {
+            behind: 10,
+            full: 10,
+            load: 40,
+            ramp: 5,
+        };
+        assert_eq!(by.dominant(), "load");
+        // A tie goes to the first in order: behind.
+        assert_eq!(
+            WaitedBy {
+                behind: 7,
+                full: 7,
+                ..WaitedBy::default()
+            }
+            .dominant(),
+            "behind"
+        );
+        let old = "{\"at_ms\":1,\"tool\":\"relais\",\"pid\":1,\"weight\":1,\"cores\":6,\"waited_ms\":100,\"load1\":3.00,\"outcome\":\"admitted\"}";
+        assert_eq!(raw(old, "waited_ms").as_deref(), Some("100"));
+        assert_eq!(raw(old, "reason"), None);
+        assert_eq!(raw(old, "ramp_ms"), None);
+    }
+
     /// With every slot held, a waiter says so, whatever the load.
     #[test]
     fn a_full_host_says_its_slots_are_full() {
@@ -2966,6 +3133,11 @@ mod tests {
                 cores: Some(5),
                 end: None,
                 repo: None,
+                waited_by: Some(WaitedBy {
+                    ramp: 700,
+                    full: 200,
+                    ..WaitedBy::default()
+                }),
             },
             1,
             Some(3),
@@ -2977,6 +3149,10 @@ mod tests {
         // The sized-for count, not the detected one, and the cap with it.
         assert_eq!(raw(&line, "cores").as_deref(), Some("5"));
         assert_eq!(raw(&line, "cap").as_deref(), Some("3"));
+        assert_eq!(raw(&line, "reason").as_deref(), Some("ramp"));
+        assert_eq!(raw(&line, "ramp_ms").as_deref(), Some("700"));
+        assert_eq!(raw(&line, "full_ms").as_deref(), Some("200"));
+        assert_eq!(raw(&line, "behind_ms").as_deref(), Some("0"));
         assert_eq!(raw(&line, "pid"), Some(std::process::id().to_string()));
         assert!(line.contains("\"rehearsal\":true"));
         assert!(line.contains("\"prestage\":true"));
