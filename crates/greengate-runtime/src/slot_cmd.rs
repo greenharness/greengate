@@ -613,7 +613,10 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
 
     let dir = greenharness_slots::dir();
     // Every line of this run names the cap and cores it was sized for.
-    let record = |waited: u128, outcome: &str, end: Option<greenharness_slots::WaitEnd>| {
+    let record = |waited: u128,
+                  outcome: &str,
+                  end: Option<greenharness_slots::WaitEnd>,
+                  waited_by: Option<greenharness_slots::WaitedBy>| {
         greenharness_slots::record_wait_named(
             &dir,
             SLOT_RUN_HOLDER,
@@ -621,6 +624,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                 cap: Some(slot_cap),
                 cores: Some(machine.cores),
                 end,
+                waited_by,
                 ..greenharness_slots::WaitContext::default()
             },
             weight,
@@ -630,7 +634,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         );
     };
     if now {
-        record(0, "now", None);
+        record(0, "now", None, None);
         return spawn_and_say(program, rest, Launch::Unqueued, Some(jobs), &label, watch);
     }
     // A marker that names no live lease queues like none, said once.
@@ -695,7 +699,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             lease
         }
         Err(greenharness_slots::Ended::Caller(stop)) => {
-            record(waited, "orphaned", None);
+            record(waited, "orphaned", None, None);
             say_err(&format!(
                 "{BIN}: {}; left the line for '{label}', nothing ran",
                 stop.cause()
@@ -703,7 +707,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             return stop.exit_code();
         }
         Err(greenharness_slots::Ended::Line(end)) => {
-            record(waited, "timeout", Some(end.end()));
+            record(waited, "timeout", Some(end.end()), None);
             say_err(&format!("{BIN}: {}", end_message(&end, max_wait)));
             return match end {
                 // A broken queue is not a busy host: retrying the same
@@ -725,7 +729,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             };
         }
     };
-    record(waited, "admitted", None);
+    record(waited, "admitted", None, Some(lease.waited_by()));
     if let Some(stop) = watch.check() {
         drop(lease);
         say_err(&format!(

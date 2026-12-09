@@ -770,6 +770,7 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
                     Duration::ZERO,
                     "now",
                     None,
+                    None,
                 );
                 CURRENT.with(|c| {
                     let mut c = c.borrow_mut();
@@ -848,6 +849,7 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
             (Err(_), true) => "deferred",
             (Err(_), false) => "unqueued",
         };
+        let waited_by = got.as_ref().ok().map(greenharness_slots::Lease::waited_by);
         record_acquisition(
             &name,
             Some(jobs),
@@ -855,6 +857,7 @@ pub fn before_spawn(settings: &crate::config::Settings) -> std::io::Result<Optio
             waited,
             outcome,
             end,
+            waited_by,
         );
         let held = match got {
             Ok(lease) => Some(lease),
@@ -915,7 +918,7 @@ fn take_handed(handed: Parked, name: &str) -> String {
             "  host slot kept, but `{BIN} slots` may still name the previous check: {error}"
         ));
     }
-    record_acquisition(name, jobs, sized, Duration::ZERO, "handed", None);
+    record_acquisition(name, jobs, sized, Duration::ZERO, "handed", None, None);
     let marker = lease.marker();
     CURRENT.with(|current| {
         let mut current = current.borrow_mut();
@@ -936,6 +939,7 @@ fn record_acquisition(
     waited: Duration,
     outcome: &str,
     end: Option<greenharness_slots::WaitEnd>,
+    waited_by: Option<greenharness_slots::WaitedBy>,
 ) {
     let short = crate::short_name(name);
     let own_place = CURRENT.with(|c| c.borrow().place);
@@ -959,6 +963,7 @@ fn record_acquisition(
             cores: sized.map(|(_, cores)| cores),
             end,
             repo: source.as_deref(),
+            waited_by,
         },
         1,
         jobs,
