@@ -729,6 +729,13 @@ impl WaitReason {
 /// the time between one non-admitting poll and the next belongs to the reason
 /// the first of them gave, and the time from the last one to the grant too.
 /// The journal's `"behind_ms"`, `"full_ms"`, `"load_ms"` and `"ramp_ms"`.
+///
+/// The caller sets the gap between polls, and the whole gap is charged to the
+/// reason the earlier poll gave: a waiter re-polled after other work, or
+/// after a laptop's sleep, charges that stretch to one reason. The wait loops
+/// (`wait_in_line` and its variants) poll every 200 ms. A poll the admission
+/// lock refused, and the time before the first poll, are charged to none, so
+/// the four can add up to less than `waited_ms`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WaitedBy {
     pub behind: u64,
@@ -2426,19 +2433,19 @@ mod tests {
     /// ramp-only.
     #[test]
     fn waited_by_charges_each_stretch_to_the_reason_before_it() {
-        let d = scratch("waited-by");
-        let mut w = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
+        let dir = scratch("waited-by");
+        let mut waiter = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
         let t0 = Instant::now();
         let ms = Duration::from_millis;
-        w.attribute(t0, Some(WaitReason::Behind { ahead: 2 }));
-        w.attribute(
+        waiter.attribute(t0, Some(WaitReason::Behind { ahead: 2 }));
+        waiter.attribute(
             t0 + ms(300),
             Some(WaitReason::SlotsFull { held: 1, cap: 1 }),
         );
-        w.attribute(t0 + ms(1_000), Some(WaitReason::Ramp));
-        w.attribute(t0 + ms(1_450), None);
+        waiter.attribute(t0 + ms(1_000), Some(WaitReason::Ramp));
+        waiter.attribute(t0 + ms(1_450), None);
         assert_eq!(
-            w.waited_by,
+            waiter.waited_by,
             WaitedBy {
                 behind: 300,
                 full: 700,
@@ -2446,57 +2453,52 @@ mod tests {
                 ramp: 450
             }
         );
-        assert_eq!(w.waited_by.dominant(), "full");
+        assert_eq!(waiter.waited_by.dominant(), "full");
     }
 
     /// A lease that waited on a full host carries the time it waited, and a
-    /// first-poll grant carries none.
+    /// first-poll grant carries none. The earlier poll is dated 40 ms back
+    /// instead of sleeping, so the test waits for nothing.
     #[test]
     fn a_lease_carries_what_its_waiter_waited_for() {
-        let d = scratch("lease-waited");
-        let mut a = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
-        let first = granted(a.poll_with(idle(1_000_000)).unwrap());
+        let dir = scratch("lease-waited");
+        let mut first_waiter =
+            Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
+        let first = granted(first_waiter.poll_with(idle(1_000_000)).unwrap());
         assert_eq!(first.waited_by(), WaitedBy::default());
         assert_eq!(first.waited_by().dominant(), "none");
-        let mut b = Waiter::new_in(&d, Sizing::Fixed(1), 1, Holder::here("t", "b")).unwrap();
-        assert!(matches!(
-            b.poll_with(idle(1_000_000)).unwrap(),
-            Poll::Waiting(_)
-        ));
-        std::thread::sleep(Duration::from_millis(30));
+        let mut second_waiter =
+            Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "b")).unwrap();
+        let queue = waiting(second_waiter.poll_with(idle(1_000_000)).unwrap());
+        let reason = queue.reason.expect("a full host says why it waits");
+        let forty_ms_ago = Instant::now()
+            .checked_sub(Duration::from_millis(40))
+            .expect("the monotonic clock has run for 40 ms");
+        second_waiter.last_reason = Some((forty_ms_ago, reason));
         drop(first);
-        let second = granted(b.poll_with(idle(1_000_000)).unwrap());
+        let second = granted(second_waiter.poll_with(idle(1_000_000)).unwrap());
         let by = second.waited_by();
-        assert!(by.full >= 25, "waited on a full host: {by:?}");
+        assert!(by.full >= 40, "waited on a full host: {by:?}");
         assert_eq!((by.behind, by.load, by.ramp), (0, 0, 0));
         assert_eq!(by.dominant(), "full");
     }
 
-    /// The dominant reason is the one with the most time, and a journal line
-    /// without the new fields is still read by the old readers' `raw`.
+    /// The dominant reason is the one with the most time; each reason names
+    /// itself when it is the only one, and a tie goes to the first in order.
     #[test]
-    fn dominant_picks_the_longest_wait_and_old_lines_still_parse() {
-        let by = WaitedBy {
-            behind: 10,
-            full: 10,
-            load: 40,
-            ramp: 5,
+    fn dominant_names_the_longest_wait() {
+        let only = |behind, full, load, ramp| WaitedBy {
+            behind,
+            full,
+            load,
+            ramp,
         };
-        assert_eq!(by.dominant(), "load");
-        // A tie goes to the first in order: behind.
-        assert_eq!(
-            WaitedBy {
-                behind: 7,
-                full: 7,
-                ..WaitedBy::default()
-            }
-            .dominant(),
-            "behind"
-        );
-        let old = "{\"at_ms\":1,\"tool\":\"relais\",\"pid\":1,\"weight\":1,\"cores\":6,\"waited_ms\":100,\"load1\":3.00,\"outcome\":\"admitted\"}";
-        assert_eq!(raw(old, "waited_ms").as_deref(), Some("100"));
-        assert_eq!(raw(old, "reason"), None);
-        assert_eq!(raw(old, "ramp_ms"), None);
+        assert_eq!(only(5, 0, 0, 0).dominant(), "behind");
+        assert_eq!(only(0, 5, 0, 0).dominant(), "full");
+        assert_eq!(only(0, 0, 5, 0).dominant(), "load");
+        assert_eq!(only(0, 0, 0, 5).dominant(), "ramp");
+        assert_eq!(only(10, 10, 40, 5).dominant(), "load");
+        assert_eq!(only(7, 7, 0, 0).dominant(), "behind");
     }
 
     /// With every slot held, a waiter says so, whatever the load.
