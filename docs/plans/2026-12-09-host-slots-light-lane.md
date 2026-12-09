@@ -102,11 +102,24 @@ None blocking. Defaults chosen: light threshold 10 s, ring of 20, ramp 2 s, rese
 ## Decision log
 
 - 2026-12-09, Phase 0 gate. Replay of the 14-day journal (2,100 admissions) with the queue re-simulated: today's rules (load test off) reproduce 783 of 2,733 recorded wait minutes (29%), p90 58 s against 235 s, so the replay cannot rank alternatives. Gate (b), the learned light lane, saves 6% against a 30% gate: only 83 of 615 holds under 10 s belong to keys that are consistently light (`pre-commit-clippy` p50 13 s, p90 118 s; the `test-selected` checks are bimodal too). 90% of waiting minutes are in 514 admissions that ended with all 3 slots held, by 13-minute `cargo test` holders. Prototype: `sim.py` in the session scratchpad.
-- 2026-12-09, the person chose "measure first". Phase 0 ships the journal fields only, with a deviation from item 1: the journal records milliseconds per reason accumulated across polls (`behind_ms`, `full_ms`, `load_ms`, `ramp_ms`) and the dominant `reason`, not the last poll's reason, which would almost never read `behind` and would over-report the ramp (advisor). Items 2 and 3 (the Rust `slots replay` tool and its gate) are not built: the replay failed to calibrate, and a direct measurement of the split replaces it.
+- 2026-12-09, the person chose "measure first". Phase 0 ships the journal fields only, with a deviation from item 1: the journal records milliseconds per reason accumulated across polls (`behind_ms`, `full_ms`, `load_ms`, `ramp_ms`) and the dominant `reason` on `admitted` rows (a `handed` row is a wait of nothing and carries none; absent means not measured), not the last poll's reason, which would almost never read `behind` and would over-report the ramp (advisor). Items 2 and 3 (the Rust `slots replay` tool and its gate) are not built: the replay failed to calibrate, and a direct measurement of the split replaces it.
 - Phases 1 and 2 are on hold until about a week of data answers where the wait goes. Phase 1 as designed is dropped unless that data shows a better light signal than the per-key p90.
 
 ## Outcome (Phase 0)
 
-Phase 0 shipped without the replay tool; see the decision log. Next action: after about a week, read the journal's `reason` and `*_ms` fields and decide Phase 2 (CPU admission) with them.
+Phase 0 shipped without the replay tool; see the decision log. Phases 1 and 2 stay `active` on hold. Next action: after about a week of journal data, read `reason` and `*_ms` on `admitted` rows and decide Phase 2 (CPU admission) from the real split.
+
+Verification observed (Phase 0, 2026-12-09):
+- `cargo test -p greenharness-slots --locked`: 149 passed, 0 failed (new: `waited_by_charges_each_stretch_to_the_reason_before_it`, `a_lease_carries_what_its_waiter_waited_for`, `dominant_names_the_longest_wait`, and the `record_wait_named` context test extended).
+- `greengate run pre-commit-clippy` and `pre-commit-test-selected`, run locally after the commit deferred them: both exit 0.
+- End to end, the built `greengate` with `GREENHARNESS_SLOT_DIR` isolated and `GREENGATE_HOST_SLOTS=1`: `slot run -- sleep 3` held the slot, `slot run -- true` waited behind it. Rows: first `"reason":"none"`, all `*_ms` 0, `waited_ms` 3; second `"reason":"full","behind_ms":0,"full_ms":2077,"load_ms":0,"ramp_ms":0`, `waited_ms` 2083 (the 6 ms is the time before its first poll, charged to none).
+- Not checked here: the pinned relais crate's journal reader and `amont-wt-queue-estimate` ignore the extra keys (the fields are additive; each reader's own test is the check, at its next crate bump).
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes in round 1, approve in the Delta; blocking names and sleep fixed, changelog corrected, verification record added here.
+- code-review backend (sonnet): approve-with-changes, then approve; handed-row claim fixed, test of nothing dropped, poll-gap limit documented.
+- code-review lang:rust (sonnet): approve-with-changes, then approve; sleep removed, `dominant` tested per reason; seven-parameter `record_acquisition` kept: deliberate, clippy passes.
+- code-review unix (sonnet): approve in round 1, carried.
 
 <!-- panel: repos=greengate reviewers=architect,backend,language,po,tui,unix body-sha=96ef0bfd39f6 -->
