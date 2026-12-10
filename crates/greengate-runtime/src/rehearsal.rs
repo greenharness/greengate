@@ -1047,23 +1047,27 @@ pub fn worker(
         Origin::Prestage => Vec::new(),
         Origin::Push => planned.detach(ask),
     };
+    let local_work = planned
+        .gates
+        .iter()
+        .any(|gate| !on_cluster.contains(gate) && !planned.vouched(gate));
     let Plan {
         push_ref,
-        manifest,
         settings,
         gates,
         tree_todo,
         ..
     } = planned;
-    let local_work = gates
-        .iter()
-        .any(|gate| !on_cluster.contains(gate) && !vouched_by(&settings, &manifest, &head, gate));
     if !local_work && tree_todo.is_empty() {
-        eprintln!(
-            "{} every gate left to rehearse went to the cluster ({}) — the next commit or push collects the result",
-            valid_sign(),
-            highlight(&on_cluster.join(" "))
-        );
+        if on_cluster.is_empty() {
+            eprintln!("{} every gate is already vouched for", valid_sign());
+        } else {
+            eprintln!(
+                "{} every gate left to rehearse went to the cluster ({}) — the next commit or push collects the result",
+                valid_sign(),
+                highlight(&on_cluster.join(" "))
+            );
+        }
         return Ok(Outcome::Detached);
     }
     let snapshot = crate::pushed_tree::PushedTree::checkout(repo, &head)
