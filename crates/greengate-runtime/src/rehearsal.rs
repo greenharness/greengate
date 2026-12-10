@@ -914,7 +914,9 @@ fn snapshot_env_value(on_cluster: &[String], origin: Origin) -> String {
     }
 }
 
-/// [`Plan::vouched`] for a plan taken apart.
+/// The non-audit half of [`Plan::vouched`]: a stamp, a warn gate's
+/// completion, or a cluster proof. Never ask it of an audit gate, which only
+/// a fresh audit record answers for.
 fn vouched_by(
     settings: &crate::config::Settings,
     manifest: &crate::manifest::Manifest,
@@ -1047,23 +1049,29 @@ pub fn worker(
         Origin::Prestage => Vec::new(),
         Origin::Push => planned.detach(ask),
     };
+    let local_work = planned
+        .gates
+        .iter()
+        .any(|gate| !on_cluster.contains(gate) && !planned.vouched(gate));
     let Plan {
         push_ref,
-        manifest,
         settings,
         gates,
         tree_todo,
         ..
     } = planned;
-    let local_work = gates
-        .iter()
-        .any(|gate| !on_cluster.contains(gate) && !vouched_by(&settings, &manifest, &head, gate));
     if !local_work && tree_todo.is_empty() {
-        eprintln!(
-            "{} every gate left to rehearse went to the cluster ({}) — the next commit or push collects the result",
-            valid_sign(),
-            highlight(&on_cluster.join(" "))
-        );
+        if on_cluster.is_empty() {
+            // Reached only when a stamp or record arrived during the wait.
+            eprintln!("{} every gate is already vouched for", valid_sign());
+            return Ok(Outcome::AlreadyStamped);
+        } else {
+            eprintln!(
+                "{} every gate left to rehearse went to the cluster ({}) — the next commit or push collects the result",
+                valid_sign(),
+                highlight(&on_cluster.join(" "))
+            );
+        }
         return Ok(Outcome::Detached);
     }
     let snapshot = crate::pushed_tree::PushedTree::checkout(repo, &head)

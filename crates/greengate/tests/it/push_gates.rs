@@ -865,6 +865,43 @@ fn a_stale_record_is_owed_again_and_a_bare_push_refuses() {
 }
 
 #[test]
+fn a_tree_stamp_for_an_audit_gate_does_not_stand_in_for_a_stale_record() {
+    let (fx, bin, log) = audit_fixture();
+    let ran = crate::land::land_with(&fx, &[], Some(&bin));
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    // Land stamps no audit gate, so give HEAD's tree the stamp a rehearsal
+    // of the old code would have counted: the audit's own token.
+    let token = greengate_runtime::gate_identity::token(&[], "pre-push-audit-go")
+        .expect("a built-in gate has a token");
+    let head = crate::land::head(&fx);
+    let tree =
+        String::from_utf8_lossy(&fx.r.git(&["rev-parse", &format!("{head}^{{tree}}")]).stdout)
+            .trim()
+            .to_string();
+    let note = format!("greengate-gate-v1 {token}\n");
+    for key in [&tree, &head] {
+        fx.r.git(&[
+            "notes",
+            "--ref",
+            "greengate-gate",
+            "add",
+            "-f",
+            "-m",
+            &note,
+            key,
+        ]);
+    }
+    age_audit_records(&fx.r, 2 * 24 * 3600);
+    let again = crate::land::land_with(&fx, &[], Some(&bin));
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(runs(&log), 2, "land ran the owed audit: {}", again.stderr);
+    assert!(
+        !audit_records(&fx.r).is_empty(),
+        "a fresh record was written"
+    );
+}
+
+#[test]
 fn a_branch_record_does_not_answer_for_a_release_tag() {
     let (fx, bin, log) = audit_fixture();
     let ran = crate::land::land_with(&fx, &[], Some(&bin));
