@@ -79,5 +79,6 @@ Commit and push run no test suite here: `greengate.conf` skips
 Run the tests that cover your change while you work:
 `greengate test-selected rust -- cargo test --locked` picks them by module
 path, or run `cargo test -p <crate>`. CI runs the full suite (`make test`
-on Ubuntu and macOS) on every pull request, and a pull request merges only
-once that is green.
+on Ubuntu) on every pull request, and a pull request merges only once that
+is green. The macOS and Windows legs run on the push to main, before any
+release; add the `full-ci` label to run them on the pull request.
