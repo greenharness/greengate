@@ -81,4 +81,5 @@ Run the tests that cover your change while you work:
 path, or run `cargo test -p <crate>`. CI runs the full suite (`make test`
 on Ubuntu) on every pull request, and a pull request merges only once that
 is green. The macOS and Windows legs run on the push to main, before any
-release; add the `full-ci` label to run them on the pull request.
+release, or on the pull request when it touches platform-specific code or
+carries the `full-ci` label.
