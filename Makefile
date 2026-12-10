@@ -127,8 +127,10 @@ check: lint test attest-inputs
 # file added in this commit is checked before it is committed; CI's checkout is
 # clean, where that is HEAD's tree.
 #
-# The local gates are `cargo-test` (commit time) and `pre-push-cargo-test`; the
-# `ci-*` gates are signed by the CI jobs of the same name (ci.yaml).
+# The local gates are `cargo-test` and `pre-push-cargo-test`: greengate.conf
+# skips both at commit and push (decisions ADR-0100), and only relais's
+# `run --stamp pre-commit-cargo-test` runs the first. The `ci-*` gates are
+# signed by the CI jobs of the same name (ci.yaml).
 ATTEST_GATES := cargo-test pre-push-cargo-test ci-rust ci-msrv ci-deps \
 	ci-hooks-ubuntu ci-hooks-macos ci-windows-test ci-load-ubuntu ci-load-macos
 attest-inputs:
