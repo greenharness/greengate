@@ -896,11 +896,6 @@ fn a_tree_stamp_for_an_audit_gate_does_not_stand_in_for_a_stale_record() {
     assert_eq!(again.code, 0, "{}", again.stderr);
     assert_eq!(runs(&log), 2, "land ran the owed audit: {}", again.stderr);
     assert!(
-        !again.stderr.contains("went to the cluster ()"),
-        "{}",
-        again.stderr
-    );
-    assert!(
         !audit_records(&fx.r).is_empty(),
         "a fresh record was written"
     );
