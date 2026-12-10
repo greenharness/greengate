@@ -44,7 +44,9 @@ amont_agent = "required"
 # Each gate runs through `amont run --stamp <gate>`, so amont records its
 # verdict on the candidate's tree, and the person's commit and push of that
 # tree skip it instead of running the suite again. The test gate is named by
-# its full id, `pre-commit-cargo-test` (see its command below).
+# its full id, `pre-commit-cargo-test` (see its command below), and is the
+# exception: commit and push run no suite (decisions ADR-0100), so its stamp
+# serves relais alone, proving a base so its baseline is skipped.
 # `GREENGATE_ON_BUSY=wait`: relais already holds the host slot. The parts of
 # `make check` that are not gates stay plain commands below.
 #
