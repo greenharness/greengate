@@ -43,8 +43,8 @@ amont_agent = "required"
 # `make check`, one command per gate (relais ADR-0013, `acceptance.adapters`).
 # Each gate runs through `amont run --stamp <gate>`, so amont records its
 # verdict on the candidate's tree, and the person's commit and push of that
-# tree skip it instead of running the suite again. `cargo-test` names both
-# `pre-commit-cargo-test` and `pre-push-cargo-test`, so it stamps both.
+# tree skip it instead of running the suite again. The test gate is named by
+# its full id, `pre-commit-cargo-test` (see its command below).
 # `GREENGATE_ON_BUSY=wait`: relais already holds the host slot. The parts of
 # `make check` that are not gates stay plain commands below.
 #
@@ -63,7 +63,11 @@ timeout_seconds = 3600
 env = { GREENGATE_ON_BUSY = "wait" }
 
 [[verification.profiles.default.commands]]
-argv = ["amont", "run", "--stamp", "cargo-test"]
+# The full id, not `cargo-test`: greengate.conf skips the suite at commit and
+# push (decisions ADR-0100), and the short name would also ask for the
+# built-in pre-push gate, which the skip leaves unstamped on a tree with no
+# change in its scope (exit 4, `absent`). The full id runs the declaration.
+argv = ["amont", "run", "--stamp", "pre-commit-cargo-test"]
 timeout_seconds = 3600
 env = { GREENGATE_ON_BUSY = "wait" }
 
