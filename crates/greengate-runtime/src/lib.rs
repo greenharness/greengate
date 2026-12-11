@@ -521,7 +521,12 @@ pub fn gather_checks(
                     runs_on: manifest::RunsOn::Linux(size),
                     ..
                 }) => (Some("x86_64-linux"), Some(*size)),
-                _ => (None, None),
+                Some(manifest::Kind::Runnable {
+                    runs_on: manifest::RunsOn::Here { .. },
+                    ..
+                })
+                | Some(manifest::Kind::Unusable { .. })
+                | None => (None, None),
             };
             let effective_scope = check.scope();
             let scope_from_twin: Vec<String> = effective_scope

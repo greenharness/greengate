@@ -312,10 +312,7 @@ fn parse_size(v: &Value) -> Option<crate::manifest::PodSize> {
         Some(Value::Num(n)) => n.parse::<u32>().ok(),
         _ => None,
     };
-    Some(crate::manifest::PodSize {
-        cpu: whole("cpu")?,
-        mem_gib: whole("memGib")?,
-    })
+    crate::manifest::PodSize::new(whole("cpu")?, whole("memGib")?)
 }
 
 fn parse_gate(v: &Value) -> Option<Gate> {

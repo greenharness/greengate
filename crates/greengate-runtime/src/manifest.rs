@@ -128,6 +128,8 @@ pub enum ParseError {
     /// `platform=any` beside `files`: the pod is not handed the matched set
     /// (`GREENGATE_FILES`), so a pass would be over the wrong files (ADR-0016).
     PlatformAnyWithFiles,
+    /// Both `platform=any` and `platform=x86_64-linux` on one line.
+    ConflictingPlatforms,
     /// `platform=<word>` other than `any` and `x86_64-linux`. Loud rather
     /// than read as the program name, which is what an older amont does with it.
     BadPlatform(String),
@@ -240,6 +242,10 @@ impl std::fmt::Display for ParseError {
                     "{word:?}: the platform markers are `platform=any` and `platform=x86_64-linux`"
                 )
             }
+            ParseError::ConflictingPlatforms => write!(
+                f,
+                "give one platform marker: `platform=any` or `platform=x86_64-linux`"
+            ),
             ParseError::BadPodSize(why) => write!(f, "{why}"),
             ParseError::BadClusterSetting { key, why } => write!(f, "set {key}: {why}"),
             ParseError::DocsSkipOnPrePush => write!(
@@ -774,6 +780,13 @@ impl PodSize {
     pub const DEFAULT: PodSize = PodSize { cpu: 2, mem_gib: 4 };
     pub const MAX_CPU: u32 = 4;
     pub const MAX_MEM_GIB: u32 = 8;
+
+    /// A size inside the bounds, or `None`: the one constructor a manifest
+    /// line and a record read back from disk both pass through.
+    pub fn new(cpu: u32, mem_gib: u32) -> Option<PodSize> {
+        ((1..=Self::MAX_CPU).contains(&cpu) && (1..=Self::MAX_MEM_GIB).contains(&mem_gib))
+            .then_some(PodSize { cpu, mem_gib })
+    }
 }
 
 impl RunsOn {
@@ -785,14 +798,6 @@ impl RunsOn {
     /// A cluster pass may stand for this machine's own run of the gate.
     pub fn satisfied_by_cluster_token(self) -> bool {
         matches!(self, RunsOn::AnyPlatform)
-    }
-
-    /// The pod this gate asks for.
-    pub fn pod_size(self) -> PodSize {
-        match self {
-            RunsOn::Linux(size) => size,
-            _ => PodSize::DEFAULT,
-        }
     }
 }
 
@@ -1016,14 +1021,6 @@ impl Check for External {
             }
         };
 
-        // A `platform=x86_64-linux` gate is judged on Linux only: here it would
-        // answer for another platform. It is deferred, never passed — nothing
-        // was judged, so nothing is stamped — and the cluster lane or CI runs it.
-        if matches!(runs_on, RunsOn::Linux(_)) && !cfg!(target_os = "linux") {
-            eprintln!("{}", linux_only_line(&self.short_name));
-            return Outcome::Deferred;
-        }
-
         // The scope gate lives HERE, unlike a built-in's, which enforces its own
         // in its first three lines. A declared command has no way to know what
         // was staged, so if this did not gate it, `*.sh` would run on every
@@ -1100,6 +1097,13 @@ impl Check for External {
                 let Some(matched) = files_to_judge(scope, files, &staged) else {
                     return Outcome::Inert;
                 };
+                // Deferred, never passed: nothing was judged, so nothing is
+                // stamped, and the cluster lane or CI runs it. Said only once
+                // the scope says it would have run.
+                if defers_here(runs_on, cfg!(target_os = "linux")) {
+                    eprintln!("{}", crate::ui::sanitize(&linux_only_line(&self.id)));
+                    return Outcome::Deferred;
+                }
                 // Fired only through the files its push twin reads: say so,
                 // so a lockfile commit that starts testing is not a mystery.
                 // The basename only: the line stays within 80 columns.
@@ -1186,6 +1190,10 @@ impl Check for External {
                     let Some(matched) = files_to_judge(scope, files, &changed) else {
                         continue;
                     };
+                    if defers_here(runs_on, cfg!(target_os = "linux")) {
+                        eprintln!("{}", crate::ui::sanitize(&linux_only_line(&self.id)));
+                        return Outcome::Deferred;
+                    }
                     // The cluster first, on exactly this tip's tree: a local
                     // checkout is made only when the gate falls back here.
                     let judged = crate::cluster::Judged::Commit(&r.local_oid);
@@ -1663,19 +1671,18 @@ pub fn parse_lines_of(text: &str, manifest: &str) -> Vec<Line> {
     out
 }
 
-/// One line, given the lines already accepted.
-///
-/// `earlier` is read ONLY for the duplicate check, and only its `Usable`
-/// entries — a line that cannot run does not reserve its name. Before this, a
-/// valid declaration was rejected as "declared twice" for colliding with a
-/// broken one, which pointed the reader at the wrong line entirely.
 /// What a non-Linux host says of a `platform=x86_64-linux` gate it does not run.
 fn linux_only_line(id: &str) -> String {
     format!(
-        "greengate: {id} skipped: needs x86_64-linux, this host is {}; \
-         the cluster lane or CI runs it",
+        "greengate: {id} skipped: needs x86_64-linux (host: {})",
         std::env::consts::OS
     )
+}
+
+/// A gate bound to Linux on a host that is not: it would answer for another
+/// platform, so it is deferred, never passed.
+fn defers_here(runs_on: RunsOn, linux_host: bool) -> bool {
+    matches!(runs_on, RunsOn::Linux(_)) && !linux_host
 }
 
 /// The size a line's `cpu=` and `memory=` words ask for. `cpu=` is whole
@@ -1695,8 +1702,7 @@ fn pod_size(linux: bool, cpu: Option<&str>, memory: Option<&str>) -> Result<PodS
             Ok(n) if (1..=PodSize::MAX_CPU).contains(&n) => n,
             _ => {
                 return Err(format!(
-                    "cpu={word}: whole CPUs from 1 to {}; use cpu={}",
-                    PodSize::MAX_CPU,
+                    "cpu={word}: whole CPUs from 1 to {}, for example cpu=2",
                     PodSize::MAX_CPU
                 ))
             }
@@ -1708,8 +1714,8 @@ fn pod_size(linux: bool, cpu: Option<&str>, memory: Option<&str>) -> Result<PodS
             Some(n) if (1..=PodSize::MAX_MEM_GIB).contains(&n) => n,
             _ => {
                 return Err(format!(
-                    "memory={word}: whole GiB from 1Gi to {max}Gi; use memory={max}Gi",
-                    max = PodSize::MAX_MEM_GIB
+                    "memory={word}: whole GiB from 1Gi to {}Gi, for example memory=8Gi",
+                    PodSize::MAX_MEM_GIB
                 ))
             }
         };
@@ -1717,6 +1723,12 @@ fn pod_size(linux: bool, cpu: Option<&str>, memory: Option<&str>) -> Result<PodS
     Ok(size)
 }
 
+/// One line, given the lines already accepted.
+///
+/// `earlier` is read ONLY for the duplicate check, and only its `Usable`
+/// entries — a line that cannot run does not reserve its name. Before this, a
+/// valid declaration was rejected as "declared twice" for colliding with a
+/// broken one, which pointed the reader at the wrong line entirely.
 fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Line {
     // `tool` was never a valid stage, so claiming it as a keyword breaks no
     // manifest that ever parsed. Handled before `tokenise`, whose five-column
@@ -2033,22 +2045,28 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
         }
         if let Some(rest) = command.strip_prefix("cpu=") {
             let (word, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            want_cpu = Some(word);
+            if want_cpu.replace(word).is_some() {
+                return fail(ParseError::BadPodSize(
+                    "cpu= is given twice; keep one".into(),
+                ));
+            }
             command = rest.trim_start();
             continue;
         }
         if let Some(rest) = command.strip_prefix("memory=") {
             let (word, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            want_memory = Some(word);
+            if want_memory.replace(word).is_some() {
+                return fail(ParseError::BadPodSize(
+                    "memory= is given twice; keep one".into(),
+                ));
+            }
             command = rest.trim_start();
             continue;
         }
         break;
     }
     if wants_platform_any && wants_platform_linux {
-        return fail(ParseError::BadPlatform(
-            "platform=any beside platform=x86_64-linux".into(),
-        ));
+        return fail(ParseError::ConflictingPlatforms);
     }
     let pod_size = match pod_size(wants_platform_linux, want_cpu, want_memory) {
         Ok(size) => size,
@@ -3678,11 +3696,10 @@ mod tests {
             ParseError::BadPodSize(w) => w,
             other => panic!("{l}: {other:?}"),
         };
-        assert!(bad("pre-push t * block platform=x86_64-linux cpu=5 make").contains("use cpu=4"));
+        assert!(bad("pre-push t * block platform=x86_64-linux cpu=5 make").contains("cpu=2"));
         assert!(bad("pre-push t * block platform=x86_64-linux cpu=0 make").contains("1 to 4"));
         assert!(
-            bad("pre-push t * block platform=x86_64-linux memory=9Gi make")
-                .contains("use memory=8Gi")
+            bad("pre-push t * block platform=x86_64-linux memory=9Gi make").contains("memory=8Gi")
         );
         assert!(
             bad("pre-push t * block platform=x86_64-linux memory=8G make").contains("memory=8G")
@@ -3693,11 +3710,16 @@ mod tests {
         );
         assert!(bad("pre-push t * block platform=any cpu=2 make").contains("platform=x86_64-linux"));
         assert!(bad("pre-push t * block cpu=2 make").contains("platform=x86_64-linux"));
+        assert!(bad("pre-push t * block platform=x86_64-linux cpu=2 cpu=3 make").contains("twice"));
+        assert!(
+            bad("pre-push t * block platform=x86_64-linux memory=2Gi memory=3Gi make")
+                .contains("twice")
+        );
         assert_eq!(
             why(&one(
                 "pre-push t * block platform=any platform=x86_64-linux make"
             )),
-            ParseError::BadPlatform("platform=any beside platform=x86_64-linux".into())
+            ParseError::ConflictingPlatforms
         );
         assert_eq!(
             why(&one("pre-commit t * block platform=x86_64-linux fix make")),
@@ -3727,8 +3749,6 @@ mod tests {
         );
         let here = RunsOn::Here { reads_index: false };
         assert!(!here.rides_cluster() && !here.satisfied_by_cluster_token());
-        assert_eq!(linux.pod_size(), PodSize::DEFAULT);
-        assert_eq!(here.pod_size(), PodSize::DEFAULT);
     }
 
     /// The skip line names the gate and the platform it needs, on one line.
@@ -3736,7 +3756,11 @@ mod tests {
     fn the_non_linux_skip_line_is_one_plain_line() {
         let line = linux_only_line("pre-push-cargo-test");
         assert!(line.starts_with("greengate: pre-push-cargo-test skipped: needs x86_64-linux"));
-        assert!(!line.contains('\n') && !line.contains('\x1b'));
+        assert!(line.len() <= 80 && !line.contains('\n') && !line.contains('\x1b'));
+        let linux = RunsOn::Linux(PodSize::DEFAULT);
+        assert!(defers_here(linux, false) && !defers_here(linux, true));
+        assert!(!defers_here(RunsOn::AnyPlatform, false));
+        assert!(!defers_here(RunsOn::Here { reads_index: false }, false));
     }
 
     /// `set executor` is exactly `cluster` or `local`; it and

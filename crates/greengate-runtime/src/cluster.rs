@@ -2022,8 +2022,6 @@ fn wait_for_job(kube: &Kube, job: &Job, deadline: Instant) -> Result<JobEnd, Fal
 mod tests {
     use super::*;
 
-    /// `laptop`, unset or anything else is the laptop; `in-cluster` names the
-    /// signer namespace, its default `attest-signer`.
     /// A `platform=x86_64-linux` gate rides the lane and is signed
     /// `x86_64-linux`, but no cluster token ever satisfies the laptop's own
     /// gate for it (ADR-0104, ADR-0015). One predicate each.
@@ -2056,6 +2054,8 @@ mod tests {
         ));
     }
 
+    /// `laptop`, unset or anything else is the laptop; `in-cluster` names the
+    /// signer namespace, its default `attest-signer`.
     #[test]
     fn the_signer_is_the_laptop_unless_the_machine_says_in_cluster() {
         let keys = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
