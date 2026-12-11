@@ -113,6 +113,9 @@ these to decide what it may remove; `unknown` must never be read as absent.
 | `command` | the command a declared check runs, else `null` |
 | `scope_from_twin` | files a `pre-commit` declaration also fires on because its push twin reads them (`[]` when it is not widened) |
 | `scope_twin` | the push gate or gates whose files those are, comma-separated (`pre-push-cargo-test`), else `null` |
+| `platform` | `any` or `x86_64-linux` for a declared gate that carries a `platform=` marker, else `null` |
+| `cpu` | the CPUs a `platform=x86_64-linux` gate asks for (1 to 4), else `null` |
+| `memory_gib` | the GiB a `platform=x86_64-linux` gate asks for (1 to 8), else `null` |
 
 A field named here and absent there — or the reverse — is a bug this page's
 own test fails on, because a reader who guesses a field name gets `null`

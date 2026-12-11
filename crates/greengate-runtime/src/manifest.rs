@@ -228,12 +228,12 @@ impl std::fmt::Display for ParseError {
             ),
             ParseError::PlatformAnyWithFix => write!(
                 f,
-                "`platform=` cannot be combined with `fix` — the cluster proves passes, \
+                "`platform=any` cannot be combined with `fix` (nor can `platform=x86_64-linux`) — the cluster proves passes, \
                  it never rewrites files"
             ),
             ParseError::PlatformAnyWithFiles => write!(
                 f,
-                "`platform=` cannot be combined with `files` — the cluster is not handed \
+                "`platform=any` cannot be combined with `files` (nor can `platform=x86_64-linux`) — the cluster is not handed \
                  the matched file set"
             ),
             ParseError::BadPlatform(word) => {
@@ -258,7 +258,7 @@ impl std::fmt::Display for ParseError {
             ),
             ParseError::PlatformAnyWithIndex => write!(
                 f,
-                "`platform=` cannot be combined with `index` — the cluster cannot read \
+                "`platform=any` cannot be combined with `index` (nor can `platform=x86_64-linux`) — the cluster cannot read \
                  this machine's index"
             ),
             ParseError::BadSeverity(t) => {
