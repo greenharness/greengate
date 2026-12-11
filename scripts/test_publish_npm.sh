@@ -7,7 +7,9 @@ set -eu
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 mkdir -p "$tmp/pkg"
@@ -107,6 +109,8 @@ reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 want_out "Release the next patch version" "409 absent under E404"
 reset; printf '%s\n' "$S500" > "$tmp/publish.last"
 (VIEW_404=1; export VIEW_404; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+[ "$rc" = 1 ] || fail "500 persistent under E404 exited $rc"
+[ "$(cat "$tmp/pn")" = 5 ] || fail "500 under E404: publish ran $(cat "$tmp/pn") times"
 want_out "re-run the failed job" "500 persistent under E404"; no_out "next patch version" "500 persistent under E404"
 
 # A transient failure with an unreadable registry keeps retrying; E503 retried.
@@ -114,6 +118,20 @@ reset; echo "npm error code E503" > "$tmp/publish.1"; ok_publish last
 (VIEW_FAILS=1; export VIEW_FAILS; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
 [ "$rc" = 0 ] || fail "E503 then ok, registry unreadable exited $rc"
 [ "$(cat "$tmp/pn")" = 2 ] || fail "E503: publish ran $(cat "$tmp/pn") times"
+
+# A persistent 500 with an unreadable registry: 5 tries, then the re-run message.
+reset; printf '%s\n' "$S500" > "$tmp/publish.last"
+(VIEW_FAILS=1; export VIEW_FAILS; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+[ "$rc" = 1 ] || fail "500 persistent, registry unreadable exited $rc"
+[ "$(cat "$tmp/pn")" = 5 ] || fail "500 unreadable: publish ran $(cat "$tmp/pn") times"
+want_out "Re-run the failed job" "500 unreadable"; no_out "next patch version" "500 unreadable"
+
+# An unclassified failure with an unreadable registry is a plain failure, not a re-run hint.
+reset; echo "npm error something odd" > "$tmp/publish.last"
+(VIEW_FAILS=1; export VIEW_FAILS; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+[ "$rc" = 1 ] || fail "odd, registry unreadable exited $rc"
+want_out "failed" "odd unreadable"; no_out "Re-run" "odd unreadable"
+[ "$(cat "$tmp/pn")" = 1 ] || fail "odd unreadable: retried"
 
 # A warning on npm view's stderr must not hide a listed version.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"

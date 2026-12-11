@@ -41,7 +41,9 @@ ver=$(field version)
 read_failed=0
 transient_re='\(5[0-9][0-9]\)|TLOG_CREATE_ENTRY_ERROR|E5[0-9][0-9]|E429|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EPIPE|EAI_AGAIN|socket hang up|fetch failed'
 errf=$(mktemp)
-trap 'rm -f "$errf"' EXIT INT TERM
+trap 'rm -f "$errf"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 listed() {
     read_failed=0
     n=0
@@ -74,7 +76,7 @@ while :; do
         echo "  already published — continuing"
         exit 0
     fi
-    if printf '%s' "$out" | grep -qE "E403|E404|ENEEDAUTH"; then
+    if printf '%s' "$out" | grep -qE "npm error code (E403|E404|ENEEDAUTH)"; then
         # With trusted publishing there is no token to check: npm refuses a
         # package whose trusted publisher is not this workflow, and it words
         # that as a 403, a 404 or "need auth" depending on the step that failed.
@@ -95,7 +97,11 @@ while :; do
     if printf '%s' "$out" | grep -qE "$transient_re" && ! printf '%s' "$out" | grep -qE "\(409\)|equivalent entry already exists"; then transient=1; fi
     # A transient publish failure with an unreadable registry still has retries
     # to spend; only the last attempt ends on the re-run message.
-    if [ "$read_failed" = 1 ] && { [ "$transient" = 0 ] || [ "$attempt" -ge "$tries" ]; }; then
+    is409=0
+    if printf '%s' "$out" | grep -qE "\(409\)|equivalent entry already exists"; then is409=1; fi
+    # Unreadable registry: the re-run message fits a 409 or a transient failure
+    # out of retries; any other failure falls through to "failed".
+    if [ "$read_failed" = 1 ] && { [ "$is409" = 1 ] || { [ "$transient" = 1 ] && [ "$attempt" -ge "$tries" ]; }; }; then
         echo "::error::could not read the registry for $pkg@$ver; it may be on npm."
         echo "::error::Re-run the failed job (it resumes); no new version is needed yet."
         exit 1
