@@ -39,15 +39,19 @@ ver=$(field version)
 # FAILS (not an E404 "no such version") sets read_failed: the registry did not
 # answer, so "not listed" is not an answer either.
 read_failed=0
+errf=$(mktemp)
+trap 'rm -f "$errf"' EXIT INT TERM
 listed() {
     n=0
     while [ "$n" -lt "$views" ]; do
         rc=0
-        got=$("$npm_cmd" view "$pkg@$ver" version 2>&1) || rc=$?
+        # stdout alone is the answer: an npm warning on stderr must not turn a
+        # listed version into an unlisted one.
+        got=$("$npm_cmd" view "$pkg@$ver" version 2>"$errf") || rc=$?
         if [ "$rc" = 0 ] && [ "$got" = "$ver" ]; then
             return 0
         fi
-        if [ "$rc" != 0 ] && ! printf '%s' "$got" | grep -qE "E404|404"; then
+        if [ "$rc" != 0 ] && ! grep -qE "E404|404" "$errf" && ! printf '%s' "$got" | grep -qE "E404|404"; then
             read_failed=1
         fi
         n=$((n + 1))

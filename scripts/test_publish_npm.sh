@@ -22,6 +22,7 @@ cat > "$tmp/npm" <<'STUB'
 case "$1" in
 view)
     n=$(cat "$TMP/vn" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TMP/vn"
+    if [ -n "${VIEW_WARNS:-}" ]; then echo "npm warn old cli" >&2; fi
     if [ -n "${VIEW_FAILS:-}" ]; then echo "npm error code ECONNRESET" >&2; exit 1; fi
     [ "${LISTED_AFTER:-0}" -gt 0 ] && [ "$n" -ge "$LISTED_AFTER" ] && echo 1.2.3
     exit 0 ;;
@@ -95,8 +96,13 @@ run 0; [ "$rc" = 0 ] || fail "ETIMEDOUT then ok exited $rc"
 
 # A 409 while the registry cannot be read: not called lost.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
-VIEW_FAILS=1 run 0; [ "$rc" = 1 ] || fail "409, registry unreadable exited $rc"
+(VIEW_FAILS=1; export VIEW_FAILS; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc"); [ "$rc" = 1 ] || fail "409, registry unreadable exited $rc"
 no_out "next patch version" "409, registry unreadable"; want_out "Re-run the failed job" "409, registry unreadable"
+
+# A warning on npm view's stderr must not hide a listed version.
+reset; printf '%s\n' "$S409" > "$tmp/publish.last"
+(VIEW_WARNS=1; export VIEW_WARNS; run 1; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+[ "$rc" = 0 ] || fail "409, listed with a stderr warning exited $rc"
 
 # The registry's own answer.
 reset; echo "npm error You cannot publish over the previously published versions: 1.2.3." > "$tmp/publish.last"
@@ -115,6 +121,7 @@ done
 # Anything else fails at once.
 reset; echo "npm error something odd" > "$tmp/publish.last"
 run 0; [ "$rc" = 1 ] || fail "unknown exited $rc"
+want_out "failed" "unknown"; no_out "Re-run" "unknown"
 [ "$(cat "$tmp/pn")" = 1 ] || fail "unknown retried"
 
 echo "publish-npm: ok"
