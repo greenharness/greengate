@@ -204,7 +204,8 @@ pub const QUEUE_FAILED_EXIT: i32 = 74;
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
 /// Set in a detached worker's environment: its log is read later, so it does
-/// not advise the reader to detach.
+/// not advise the reader to detach. The wrapped command and any nested
+/// `slot run` inherit it.
 const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
 
 /// The `--max-wait` of a detached worker: it is not under the Bash tool's
@@ -284,8 +285,7 @@ fn detach(weight: u32, max_wait: Duration, program: &OsString, rest: &[OsString]
         .spawn();
     match child {
         Ok(child) => {
-            // Best-effort: a closed stdout must not panic after the worker started.
-            let _ = writeln!(std::io::stdout(), "{}", log.display());
+            let _ = writeln!(std::io::stdout(), "{}", log.display()); // best-effort: a closed stdout must not panic after the worker started
             eprintln!(
                 "{BIN}: detached, pid {}; follow: tail -f {}",
                 child.id(),
