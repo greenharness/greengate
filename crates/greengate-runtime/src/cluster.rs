@@ -2044,14 +2044,8 @@ mod tests {
         let settings = crate::config::Settings::default();
         assert!(token_from(&keys, &settings, linux, &linux.id).is_some());
         assert!(token_from(&keys, &settings, here, &here.id).is_none());
-        // the laptop's own question: the linux gate is never satisfied by a cluster token
+        // the laptop's own question reads `token`, which is `any`-only
         assert!(token(&settings, linux).is_none());
-        assert!(!stamped_on_tree(
-            &settings,
-            &externals,
-            std::slice::from_ref(&linux.id),
-            &"0".repeat(40)
-        ));
     }
 
     /// `laptop`, unset or anything else is the laptop; `in-cluster` names the

@@ -518,6 +518,7 @@ mod tests {
     fn built_linux(size: PodSize) -> (String, Value, Pending) {
         let mut record = sample(&workflow_name("7-00000000000000aa-0"));
         record.gates[0].size = Some(size);
+        record.tree = "a".repeat(40);
         let plan = Plan {
             config: &config(),
             record: &record,
@@ -558,8 +559,8 @@ mod tests {
         // TMPDIR is on main only: `prepare` and `fetch` see the image's own.
         let inits = template.get("initContainers");
         for init in ["fetch", "prepare"] {
-            let c = named(inits, init).expect(init);
-            assert!(!format!("{c:?}").contains("TMPDIR"), "{init}");
+            let container = named(inits, init).expect(init);
+            assert!(!format!("{container:?}").contains("TMPDIR"), "{init}");
         }
         assert_eq!(check_workflow(&doc, &record), Ok(()));
         // a Workflow built for another gate command is refused
@@ -572,6 +573,26 @@ mod tests {
             !plain.contains("TMPDIR") && !plain.contains("exec \\\"$@"),
             "{plain}"
         );
+    }
+
+    /// The signer reads a linux gate's Workflow as it reads any other: its
+    /// tree, its gate id and its task, nothing of the size or the wrapper.
+    #[test]
+    fn the_signer_reads_a_linux_workflow_like_any_other() {
+        let (_, linux, record) = built_linux(PodSize { cpu: 4, mem_gib: 8 });
+        let (_, small, _) = built_linux(PodSize::DEFAULT);
+        let read = |wf: &Value| {
+            let (tree, gates) = super::super::sign::submitted(wf).expect("a submitted Workflow");
+            (
+                tree,
+                gates
+                    .into_iter()
+                    .map(|g| (g.task, g.id, g.prepare))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(read(&linux), read(&small));
+        assert_eq!(read(&linux).0, record.tree);
     }
 
     /// The pod never asks for more than the `LimitRange`'s 4 CPU and 8Gi, and
@@ -631,7 +652,7 @@ mod tests {
         assert_eq!(bad.status.code(), Some(125));
         assert!(String::from_utf8_lossy(&bad.stderr).contains("greengate: cannot create"));
         assert!(!marker.exists(), "the gate never ran");
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir).ok(); // best effort: a scratch directory
     }
 
     /// The token is mounted on `fetch` and nowhere else: not on `prepare`, not

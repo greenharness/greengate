@@ -307,8 +307,8 @@ impl Pending {
 }
 
 /// The size a record names, when it names a whole one.
-fn parse_size(v: &Value) -> Option<crate::manifest::PodSize> {
-    let whole = |k: &str| match v.get(k) {
+fn parse_size(record: &Value) -> Option<crate::manifest::PodSize> {
+    let whole = |key: &str| match record.get(key) {
         Some(Value::Num(n)) => n.parse::<u32>().ok(),
         _ => None,
     };
@@ -581,6 +581,10 @@ pub(in crate::cluster::detached) mod tests {
         let records = parse_file(old).expect("an old file reads");
         assert_eq!(records.len(), 1);
         assert!(!records[0].awaiting_signer);
+        assert_eq!(
+            records[0].gates[0].size, None,
+            "no size keys: the default pod"
+        );
         assert!(
             !render_file(&records).contains("\"signer\""),
             "nothing awaits, nothing is written"

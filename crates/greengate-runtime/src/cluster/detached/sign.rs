@@ -168,16 +168,16 @@ fn epoch_of(ts: &str) -> Option<u64> {
 
 /// One DAG task of a submitted Workflow: the gate id its template names, and
 /// whether a `prepare` step was submitted with it.
-struct Submitted {
-    task: String,
-    id: String,
-    prepare: bool,
+pub(super) struct Submitted {
+    pub(super) task: String,
+    pub(super) id: String,
+    pub(super) prepare: bool,
 }
 
 /// What greengate's submission says of a Workflow: its tree, and per DAG
 /// task the gate id and whether a `prepare` step was submitted. `Err` names
 /// why it is not a Workflow greengate submitted.
-fn submitted(wf: &Value) -> Result<(String, Vec<Submitted>), String> {
+pub(super) fn submitted(wf: &Value) -> Result<(String, Vec<Submitted>), String> {
     let metadata = wf.get("metadata");
     let tree = text(metadata.and_then(|m| m.get("annotations")), TREE_ANNOTATION)
         .ok_or("the Workflow names no tree")?;

@@ -1097,12 +1097,13 @@ impl Check for External {
                 let Some(matched) = files_to_judge(scope, files, &staged) else {
                     return Outcome::Inert;
                 };
-                // Deferred, never passed: nothing was judged, so nothing is
-                // stamped, and the cluster lane or CI runs it. Said only once
-                // the scope says it would have run.
-                if defers_here(runs_on, cfg!(target_os = "linux")) {
+                // Inert, never passed: nothing was judged, so nothing is
+                // stamped, and the cluster lane or CI runs it. `Deferred`
+                // would announce a busy host on stdout. Said once, on stderr,
+                // only when the scope says it would have run.
+                if skips_here(runs_on, cfg!(target_os = "linux")) {
                     eprintln!("{}", crate::ui::sanitize(&linux_only_line(&self.id)));
-                    return Outcome::Deferred;
+                    return Outcome::Inert;
                 }
                 // Fired only through the files its push twin reads: say so,
                 // so a lockfile commit that starts testing is not a mystery.
@@ -1190,9 +1191,9 @@ impl Check for External {
                     let Some(matched) = files_to_judge(scope, files, &changed) else {
                         continue;
                     };
-                    if defers_here(runs_on, cfg!(target_os = "linux")) {
+                    if skips_here(runs_on, cfg!(target_os = "linux")) {
                         eprintln!("{}", crate::ui::sanitize(&linux_only_line(&self.id)));
-                        return Outcome::Deferred;
+                        return Outcome::Inert;
                     }
                     // The cluster first, on exactly this tip's tree: a local
                     // checkout is made only when the gate falls back here.
@@ -1680,22 +1681,15 @@ fn linux_only_line(id: &str) -> String {
 }
 
 /// A gate bound to Linux on a host that is not: it would answer for another
-/// platform, so it is deferred, never passed.
-fn defers_here(runs_on: RunsOn, linux_host: bool) -> bool {
+/// platform, so it does not run here and is never passed.
+fn skips_here(runs_on: RunsOn, linux_host: bool) -> bool {
     matches!(runs_on, RunsOn::Linux(_)) && !linux_host
 }
 
 /// The size a line's `cpu=` and `memory=` words ask for. `cpu=` is whole
 /// CPUs, `memory=` whole GiB (`8Gi`); both stand only beside
 /// `platform=x86_64-linux`, inside the homelab `LimitRange` maximum.
-fn pod_size(linux: bool, cpu: Option<&str>, memory: Option<&str>) -> Result<PodSize, String> {
-    if !linux {
-        return match (cpu, memory) {
-            (None, None) => Ok(PodSize::DEFAULT),
-            (Some(w), _) => Err(format!("cpu={w} needs `platform=x86_64-linux`")),
-            (None, Some(w)) => Err(format!("memory={w} needs `platform=x86_64-linux`")),
-        };
-    }
+fn pod_size(cpu: Option<&str>, memory: Option<&str>) -> Result<PodSize, String> {
     let mut size = PodSize::DEFAULT;
     if let Some(word) = cpu {
         size.cpu = match word.parse::<u32>() {
@@ -2068,7 +2062,19 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
     if wants_platform_any && wants_platform_linux {
         return fail(ParseError::ConflictingPlatforms);
     }
-    let pod_size = match pod_size(wants_platform_linux, want_cpu, want_memory) {
+    if !wants_platform_linux {
+        if let Some(word) = want_cpu {
+            return fail(ParseError::BadPodSize(format!(
+                "cpu={word} needs `platform=x86_64-linux`"
+            )));
+        }
+        if let Some(word) = want_memory {
+            return fail(ParseError::BadPodSize(format!(
+                "memory={word} needs `platform=x86_64-linux`"
+            )));
+        }
+    }
+    let pod_size = match pod_size(want_cpu, want_memory) {
         Ok(size) => size,
         Err(why) => return fail(ParseError::BadPodSize(why)),
     };
@@ -3758,9 +3764,9 @@ mod tests {
         assert!(line.starts_with("greengate: pre-push-cargo-test skipped: needs x86_64-linux"));
         assert!(line.len() <= 80 && !line.contains('\n') && !line.contains('\x1b'));
         let linux = RunsOn::Linux(PodSize::DEFAULT);
-        assert!(defers_here(linux, false) && !defers_here(linux, true));
-        assert!(!defers_here(RunsOn::AnyPlatform, false));
-        assert!(!defers_here(RunsOn::Here { reads_index: false }, false));
+        assert!(skips_here(linux, false) && !skips_here(linux, true));
+        assert!(!skips_here(RunsOn::AnyPlatform, false));
+        assert!(!skips_here(RunsOn::Here { reads_index: false }, false));
     }
 
     /// `set executor` is exactly `cluster` or `local`; it and
