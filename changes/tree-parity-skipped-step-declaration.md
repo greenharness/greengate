@@ -1,0 +1,1 @@
+`tree-parity` also compares a CI step skipped on a built-in test gate with the blocking `pre-commit` declaration of the same name, whose stamps the gate defers to, and warns when the two commands differ (a step matching only the built-in no longer hides a declaration that runs other tests).

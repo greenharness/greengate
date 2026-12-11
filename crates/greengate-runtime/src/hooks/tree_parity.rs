@@ -507,10 +507,7 @@ fn builtin_matches(gate: &str, command: &str) -> bool {
     if !is_simple(command) {
         return false;
     }
-    let tokens: Vec<&str> = command
-        .split_whitespace()
-        .filter(|t| !NOISE.contains(t))
-        .collect();
+    let tokens = verdict_tokens(command);
     match gate {
         "pre-push-cargo-test" => {
             tokens.starts_with(&["cargo", "test"])
@@ -531,17 +528,122 @@ fn builtin_matches(gate: &str, command: &str) -> bool {
             };
             rest == ["pytest"]
         }
-        "pre-push-run-tests-js" => {
-            let script = match tokens.as_slice() {
-                ["npm" | "pnpm" | "yarn", "test"] => Some("test"),
-                ["npm" | "pnpm", "run", s] => Some(*s),
-                ["pnpm" | "yarn", s] => Some(*s),
-                _ => None,
-            };
-            matches!(script, Some("typecheck" | "test:unit" | "test"))
-        }
+        "pre-push-run-tests-js" => js_script(&tokens).is_some(),
         _ => false,
     }
+}
+
+/// A command's words, without the [`NOISE`] that never changes a verdict.
+fn verdict_tokens(command: &str) -> Vec<&str> {
+    command
+        .split_whitespace()
+        .filter(|t| !NOISE.contains(t))
+        .collect()
+}
+
+/// The npm push-gate script (`typecheck`, `test:unit`, `test`) a command
+/// runs through npm, pnpm or yarn, if it runs one.
+fn js_script<'a>(tokens: &[&'a str]) -> Option<&'a str> {
+    let script = match tokens {
+        ["npm" | "pnpm" | "yarn", "test"] => "test",
+        ["npm" | "pnpm", "run", s] => s,
+        ["pnpm" | "yarn", s] => s,
+        _ => return None,
+    };
+    crate::manifest::NPM_GATE_SCRIPTS
+        .contains(&script)
+        .then_some(script)
+}
+
+/// Whether a shell would pass `command`'s words as written: no quoting,
+/// escape, expansion, glob, brace or comment, which a declaration (run
+/// without a shell) would pass on literally instead. A deny-list: any other
+/// character is compared as written. The built-in comparison does not ask
+/// this: it matches the step against a fixed vocabulary, not a declared
+/// argv.
+fn is_literal(command: &str) -> bool {
+    !command.contains(['\'', '"', '\\', '$', '*', '?', '[', '~', '{', '}', '#'])
+}
+
+/// The `pre-commit` declaration a skipped built-in `gate` defers to, as
+/// `pair_verdict` finds it, read from the manifest text alone: the first
+/// runnable line named after the gate (after the step's script, for the npm
+/// gate) whose declared severity blocks. Config overrides and skips are not
+/// read: `amont run --stamp pre-commit-<name>` stamps through a skip, and
+/// that stamp still earns the signature.
+fn deferred_to<'a>(
+    gate: &str,
+    step_tokens: &[&str],
+    declared: &'a [crate::manifest::External],
+) -> Option<&'a crate::manifest::External> {
+    let name = if gate == "pre-push-run-tests-js" {
+        js_script(step_tokens)?
+    } else {
+        crate::short_name(gate)
+    };
+    declared.iter().find(|e| {
+        e.stage == crate::check::Stage::PreCommit
+            && e.short_name == name
+            && matches!(
+                e.kind,
+                crate::manifest::Kind::Runnable {
+                    severity: crate::check::Severity::Block,
+                    ..
+                }
+            )
+    })
+}
+
+/// Why a step skipped on `gate` runs another command than the declaration
+/// the gate defers to (f55), or `None` when they are the same, token for
+/// token, noise aside. A piped step and a `files` declaration always differ.
+fn declaration_drift(
+    gate: &str,
+    manifest: &str,
+    declared: &[crate::manifest::External],
+    step: &str,
+) -> Option<String> {
+    let step_tokens = verdict_tokens(step);
+    let decl = deferred_to(gate, &step_tokens, declared)?;
+    let crate::manifest::Kind::Runnable {
+        program,
+        args,
+        files,
+        ..
+    } = &decl.kind
+    else {
+        return None;
+    };
+    let command = std::iter::once(program.as_str())
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let same_words = !files && verdict_tokens(&command) == step_tokens;
+    let at = decl
+        .lineno
+        .map_or_else(|| manifest.to_string(), |l| format!("{manifest}:{l}"));
+    if same_words && is_simple(step) {
+        if is_literal(step) {
+            return None;
+        }
+        // The same text, but a shell rewrites the step's words.
+        return Some(format!(
+            "`{gate}` defers to `pre-commit {}` ({at}), which runs `{command}` as \
+             written, but this step's shell rewrites the same words (quoting, `$`, \
+             globs, braces or `#`); write them without shell syntax",
+            decl.short_name
+        ));
+    }
+    let plus = if *files {
+        " (plus the changed files)"
+    } else {
+        ""
+    };
+    Some(format!(
+        "`{gate}` defers to `pre-commit {}` ({at}), which runs `{command}`{plus}, \
+         but this step runs `{step}`; make the two commands the same",
+        decl.short_name
+    ))
 }
 
 /// The built-in test gate a step is skipped on (`!contains(…, '<gate>')`),
@@ -558,11 +660,17 @@ fn skipped_builtin(text: &str) -> Option<&'static str> {
 }
 
 /// Every CI step skipped on a built-in test gate whose command is not that
-/// gate's (#288). Reported at warn severity: about 25 repositories differ
-/// today, and a blocking check would stop their commits on upgrade. The same
-/// fail-closed reading as the tree gates: what cannot be read with certainty
-/// differs.
-pub fn builtin_drift_texts(workflows: &[(String, String)]) -> Vec<Problem> {
+/// gate's (#288), or not the command of the `pre-commit` declaration in
+/// `declared` (read from `manifest`) whose stamps the gate defers to (f55):
+/// either one earns the signature that skips the step. Reported at warn
+/// severity: about 25 repositories differ today, and a blocking check would
+/// stop their commits on upgrade. The same fail-closed reading as the tree
+/// gates: what cannot be read with certainty differs.
+pub fn builtin_drift_texts(
+    manifest: &str,
+    declared: &[crate::manifest::External],
+    workflows: &[(String, String)],
+) -> Vec<Problem> {
     let mut problems = Vec::new();
     for (file, text) in workflows {
         let wf = read_workflow(text);
@@ -628,6 +736,13 @@ pub fn builtin_drift_texts(workflows: &[(String, String)]) -> Vec<Problem> {
                         if !builtin_matches(gate, &got) {
                             problems.push(at(line, format!("gates `{got}`")));
                         }
+                        if let Some(what) = declaration_drift(gate, manifest, declared, &value) {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                what,
+                            });
+                        }
                     }
                 }
             }
@@ -636,9 +751,16 @@ pub fn builtin_drift_texts(workflows: &[(String, String)]) -> Vec<Problem> {
     problems
 }
 
-/// [`builtin_drift_texts`] over `root`'s workflows.
+/// [`builtin_drift_texts`] over `root`'s manifest and workflows. No
+/// manifest, no declaration to compare with. `parse_of` leaks its `Scope`s
+/// once per call: call this once per process, never in a loop over
+/// repositories.
 pub fn builtin_drift(root: &Path) -> Vec<Problem> {
-    builtin_drift_texts(&read_workflows(root))
+    let manifest = crate::manifest::manifest_name(root);
+    let declared = std::fs::read_to_string(root.join(manifest))
+        .map(|t| crate::manifest::parse_of(&t, manifest))
+        .unwrap_or_default();
+    builtin_drift_texts(manifest, &declared, &read_workflows(root))
 }
 
 /// Every workflow file under `root`, as (relative path, text), sorted.
@@ -726,10 +848,169 @@ mod tests {
     use super::*;
 
     fn drift(step_run: &str) -> Vec<Problem> {
+        drift_with("", "pre-push-cargo-test", step_run)
+    }
+
+    /// [`builtin_drift_texts`] for one step skipped on `gate`, beside the
+    /// manifest `manifest`.
+    fn drift_with(manifest: &str, gate: &str, step_run: &str) -> Vec<Problem> {
         let text = format!(
-            "name: ci\non:\n  push:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - if: ${{{{ !contains(fromJSON(steps.attest.outputs.gates || '[]'), 'pre-push-cargo-test') }}}}\n        {step_run}\n"
+            "name: ci\non:\n  push:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - if: ${{{{ !contains(fromJSON(steps.attest.outputs.gates || '[]'), '{gate}') }}}}\n        {step_run}\n"
         );
-        builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)])
+        builtin_drift_texts(
+            "greengate.conf",
+            &crate::manifest::parse_of(manifest, "greengate.conf"),
+            &[(".github/workflows/ci.yaml".into(), text)],
+        )
+    }
+
+    const T27: &str = "pre-commit  cargo-test  *.rs  block  cargo test --workspace --locked\n";
+
+    /// f55, greenbelay t27: the step matches the built-in gate, but the
+    /// declaration whose stamps the gate defers to runs another command.
+    #[test]
+    fn a_skipped_step_is_compared_with_the_declaration_the_gate_defers_to() {
+        let p = drift_with(
+            T27,
+            "pre-push-cargo-test",
+            "run: cargo test --workspace --all-features",
+        );
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].line, 11, "{p:?}");
+        assert_eq!(
+            p[0].what,
+            "`pre-push-cargo-test` defers to `pre-commit cargo-test` (greengate.conf:1), \
+             which runs `cargo test --workspace --locked`, but this step runs \
+             `cargo test --workspace --all-features`; make the two commands the same"
+        );
+    }
+
+    #[test]
+    fn the_declaration_comparison_cases() {
+        // Matches both: silent.
+        let both = "pre-commit  cargo-test  *.rs  block  cargo test --workspace\n";
+        assert_eq!(
+            drift_with(both, "pre-push-cargo-test", "run: cargo test --workspace"),
+            vec![]
+        );
+        // Noise on one side only: silent.
+        assert_eq!(
+            drift_with(
+                both,
+                "pre-push-cargo-test",
+                "run: cargo test -q --workspace"
+            ),
+            vec![]
+        );
+        // Matches the declaration only: the built-in warning alone.
+        let p = drift_with(
+            T27,
+            "pre-push-cargo-test",
+            "run: cargo test --workspace --locked",
+        );
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].what.contains("CI skips this step"), "{p:?}");
+        // Matches neither: both, the built-in one first, at the same line.
+        let p = drift_with(T27, "pre-push-cargo-test", "run: make test");
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].what.contains("CI skips this step"), "{p:?}");
+        assert!(
+            p[1].what.contains("defers to `pre-commit cargo-test`"),
+            "{p:?}"
+        );
+        assert_eq!(p[0].line, p[1].line);
+        // No declaration, or a warn one: unchanged.
+        let warn = "pre-commit  cargo-test  *.rs  warn  cargo test --workspace --locked\n";
+        for manifest in [
+            "",
+            warn,
+            "pre-push  cargo-test  *.rs  block  cargo test --locked\n",
+        ] {
+            assert_eq!(
+                drift_with(
+                    manifest,
+                    "pre-push-cargo-test",
+                    "run: cargo test --workspace"
+                ),
+                vec![],
+                "{manifest:?}"
+            );
+        }
+        // A same-named line after a warn one is refused as declared twice,
+        // so it earns no stamp and is not compared.
+        assert_eq!(
+            drift_with(
+                &format!("{warn}pre-commit  cargo-test  *.rs  block  cargo test --all-features\n"),
+                "pre-push-cargo-test",
+                "run: cargo test --workspace",
+            ),
+            vec![]
+        );
+        // A quoted step equal in text differs: its shell strips the quotes,
+        // the declaration passes them as written.
+        let quoted = "pre-commit  cargo-test  *.rs  block  cargo test 'smoke'\n";
+        let p = drift_with(quoted, "pre-push-cargo-test", "run: cargo test 'smoke'");
+        assert!(
+            p.iter()
+                .any(|p| p.what.contains("this step's shell rewrites the same words")),
+            "{p:?}"
+        );
+        for shell in ["cargo test {a,b}", "cargo test #x", "cargo test $T"] {
+            let decl = format!("pre-commit  cargo-test  *.rs  block  {shell}\n");
+            // Quoted in YAML: a plain scalar with `#` or `{` is refused before.
+            let p = drift_with(&decl, "pre-push-cargo-test", &format!("run: '{shell}'"));
+            assert!(
+                p.iter().any(|p| p.what.contains("shell rewrites")),
+                "{shell}: {p:?}"
+            );
+        }
+        // `,` and `=` are no shell syntax: equal commands stay silent.
+        let plain = "cargo test --features a,b -- --test-threads=1";
+        let decl = format!("pre-commit  cargo-test  *.rs  block  {plain}\n");
+        let p = drift_with(&decl, "pre-push-cargo-test", &format!("run: {plain}"));
+        assert!(!p.iter().any(|p| p.what.contains("defers to")), "{p:?}");
+        // A `files` declaration never equals, and says why.
+        let p = drift_with(
+            "pre-commit  cargo-test  *.rs  block  files cargo test --workspace\n",
+            "pre-push-cargo-test",
+            "run: cargo test --workspace",
+        );
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].what
+                .contains("runs `cargo test --workspace` (plus the changed files)"),
+            "{p:?}"
+        );
+        // A piped step differs from both.
+        let p = drift_with(
+            both,
+            "pre-push-cargo-test",
+            "run: cargo test --workspace | tee log",
+        );
+        assert_eq!(p.len(), 2, "{p:?}");
+    }
+
+    /// The npm gate pairs per script, so the step's script names the
+    /// declaration.
+    #[test]
+    fn a_js_step_is_compared_with_its_scripts_declaration() {
+        let decl = "pre-commit  test:unit  *.ts  block  pnpm vitest run\n";
+        let p = drift_with(decl, "pre-push-run-tests-js", "run: pnpm test:unit");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].what.contains("defers to `pre-commit test:unit`"),
+            "{p:?}"
+        );
+        assert_eq!(
+            drift_with(decl, "pre-push-run-tests-js", "run: yarn test"),
+            vec![],
+            "no `test` declaration"
+        );
+        let test = "pre-commit  test  *.ts  block  yarn test\n";
+        assert_eq!(
+            drift_with(test, "pre-push-run-tests-js", "run: yarn test"),
+            vec![]
+        );
     }
 
     /// f140: an inherited `env:` is reported at each gated step's line,
@@ -741,7 +1022,11 @@ mod tests {
         let text = format!(
             "name: ci\non:\n  push:\nenv:\n  REGISTRY: ghcr.io\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - name: unit\n        {gate}\n        run: go test ./...\n      - name: again\n        {gate}\n        run: go test ./...\n"
         );
-        let problems = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
+        let problems = builtin_drift_texts(
+            "greengate.conf",
+            &[],
+            &[(".github/workflows/ci.yaml".into(), text)],
+        );
         assert_eq!(
             problems
                 .iter()
@@ -762,7 +1047,11 @@ mod tests {
         let text = format!(
             "name: ci\non:\n  push:\njobs:\n  web:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: web\n    steps:\n      - id: attest\n        uses: greenharness/greensummit@v2\n      - {gate}\n        run: go test ./...\n"
         );
-        let problems = builtin_drift_texts(&[(".github/workflows/ci.yaml".into(), text)]);
+        let problems = builtin_drift_texts(
+            "greengate.conf",
+            &[],
+            &[(".github/workflows/ci.yaml".into(), text)],
+        );
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(problems[0].line, 13, "{problems:?}");
         assert!(
