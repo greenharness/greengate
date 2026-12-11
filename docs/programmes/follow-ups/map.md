@@ -20,6 +20,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f05 rehearsal uses the live venv](f05-rehearsal-uses-live-venv.md): a push snapshot puts its own copies of the borrowed venv's editable `.pth` directories first on `PYTHONPATH`. Unreleased.
 - [f06 land version split](f06-land-version-split-with-hook.md): land refuses before its pre-stage when the pre-push hook would run another greengate version, naming both and the re-bake; `greengate init` from a worktree's `node_modules` keeps re-baking the shared hooks (the repository's pinned version). Unreleased.
 - [f34 land shows unpassed owed gates](f34-land-shows-unpassed-owed-gates.md): land keeps `gates.owed` and adds `gates.unpassed` (gate and outcome) for owed gates that did not pass, one stderr line each, exit codes unchanged; relais needs no change. greengate#611, released in 6.11.0.
+- [f55 tree-parity skipped step](f55-tree-parity-skipped-step.md): tree-parity also compares a step skipped on a built-in test gate with the blocking `pre-commit` declaration the gate defers to, and warns on a difference. greengate#695, unreleased.
 
 ## Handoff
 
