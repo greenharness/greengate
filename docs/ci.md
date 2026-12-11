@@ -522,6 +522,19 @@ different command. The equivalences it accepts:
 `--locked`, a package subset, a `make` target, a pipe. A check only CI makes
 belongs in a step that is never skipped.
 
+The push gate also defers to the stamps of a blocking `pre-commit`
+declaration of the same name (`pre-commit cargo-test … block <command>`; for
+the npm gate, the script the step runs, as `pre-commit test:unit`), so that
+command earns the signature too. The step is compared with it as well,
+token for token, `-q` and `-v` aside, and a difference is one more warning
+naming the declaration's line and both commands. A step whose words carry
+shell syntax (quotes, `$`, globs, braces, `#`) differs even when the text is
+equal: its shell rewrites them, a declaration runs them as written. The
+declaration is read from the manifest alone, so a config severity override
+or a `skip` line does not hide it: `amont run --stamp pre-commit-<name>`
+stamps through a skip. There is no per-step suppression; the fix is to make
+the two commands the same.
+
 ## The provenance record (not a skip)
 
 Next to its attestation, a push can publish a second signed note,
