@@ -39,9 +39,11 @@ ver=$(field version)
 # FAILS (not an E404 "no such version") sets read_failed: the registry did not
 # answer, so "not listed" is not an answer either.
 read_failed=0
+transient_re='\(5[0-9][0-9]\)|TLOG_CREATE_ENTRY_ERROR|E5[0-9][0-9]|E429|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EPIPE|EAI_AGAIN|socket hang up|fetch failed'
 errf=$(mktemp)
 trap 'rm -f "$errf"' EXIT INT TERM
 listed() {
+    read_failed=0
     n=0
     while [ "$n" -lt "$views" ]; do
         rc=0
@@ -51,7 +53,7 @@ listed() {
         if [ "$rc" = 0 ] && [ "$got" = "$ver" ]; then
             return 0
         fi
-        if [ "$rc" != 0 ] && ! grep -qE "E404|404" "$errf" && ! printf '%s' "$got" | grep -qE "E404|404"; then
+        if [ "$rc" != 0 ] && ! grep -qE "E404" "$errf"; then
             read_failed=1
         fi
         n=$((n + 1))
@@ -89,7 +91,11 @@ while :; do
         echo "  $pkg@$ver is on npm — continuing"
         exit 0
     fi
-    if [ "$read_failed" = 1 ]; then
+    transient=0
+    if printf '%s' "$out" | grep -qE "$transient_re" && ! printf '%s' "$out" | grep -qE "\(409\)|equivalent entry already exists"; then transient=1; fi
+    # A transient publish failure with an unreadable registry still has retries
+    # to spend; only the last attempt ends on the re-run message.
+    if [ "$read_failed" = 1 ] && { [ "$transient" = 0 ] || [ "$attempt" -ge "$tries" ]; }; then
         echo "::error::could not read the registry for $pkg@$ver; it may be on npm."
         echo "::error::Re-run the failed job (it resumes); no new version is needed yet."
         exit 1
@@ -100,7 +106,7 @@ while :; do
         echo "::error::Release the next patch version; its tarballs are new entries."
         exit 1
     fi
-    if printf '%s' "$out" | grep -qE "\(5[0-9][0-9]\)|TLOG_CREATE_ENTRY_ERROR|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up"; then
+    if [ "$transient" = 1 ]; then
         if [ "$attempt" -lt "$tries" ]; then
             wait=$((attempt * 20))
             echo "  transient failure (attempt $attempt of $tries); retrying in ${wait}s"

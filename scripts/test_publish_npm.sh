@@ -22,6 +22,7 @@ cat > "$tmp/npm" <<'STUB'
 case "$1" in
 view)
     n=$(cat "$TMP/vn" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TMP/vn"
+    if [ -n "${VIEW_404:-}" ]; then echo "npm error code E404" >&2; exit 1; fi
     if [ -n "${VIEW_WARNS:-}" ]; then echo "npm warn old cli" >&2; fi
     if [ -n "${VIEW_FAILS:-}" ]; then echo "npm error code ECONNRESET" >&2; exit 1; fi
     [ "${LISTED_AFTER:-0}" -gt 0 ] && [ "$n" -ge "$LISTED_AFTER" ] && echo 1.2.3
@@ -98,6 +99,21 @@ run 0; [ "$rc" = 0 ] || fail "ETIMEDOUT then ok exited $rc"
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 (VIEW_FAILS=1; export VIEW_FAILS; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc"); [ "$rc" = 1 ] || fail "409, registry unreadable exited $rc"
 no_out "next patch version" "409, registry unreadable"; want_out "Re-run the failed job" "409, registry unreadable"
+
+# Real npm answers an unpublished version with E404 and exit 1: still not listed.
+reset; printf '%s\n' "$S409" > "$tmp/publish.last"
+(VIEW_404=1; export VIEW_404; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+[ "$rc" = 1 ] || fail "409 absent under E404 exited $rc"
+want_out "Release the next patch version" "409 absent under E404"
+reset; printf '%s\n' "$S500" > "$tmp/publish.last"
+(VIEW_404=1; export VIEW_404; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+want_out "re-run the failed job" "500 persistent under E404"; no_out "next patch version" "500 persistent under E404"
+
+# A transient failure with an unreadable registry keeps retrying; E503 retried.
+reset; echo "npm error code E503" > "$tmp/publish.1"; ok_publish last
+(VIEW_FAILS=1; export VIEW_FAILS; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
+[ "$rc" = 0 ] || fail "E503 then ok, registry unreadable exited $rc"
+[ "$(cat "$tmp/pn")" = 2 ] || fail "E503: publish ran $(cat "$tmp/pn") times"
 
 # A warning on npm view's stderr must not hide a listed version.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"

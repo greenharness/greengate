@@ -589,7 +589,7 @@ jobs:
     # new package (plan "amont ships as greengate").
     if: github.ref_type == 'tag' && vars.NPM_GREENGATE_PUBLISHED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 30  # relies on fail-fast: the first package to exhaust its retries ends the job
     # `contents: read` narrows the workflow-level `write` — this job publishes
     # nothing to the repository. `id-token: write` is the whole credential:
     # npm's trusted publishing trades this workflow's OIDC token for a
