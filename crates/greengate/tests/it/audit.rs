@@ -2364,6 +2364,24 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
     assert_eq!(code, 0, "the tagged commit's waiver holds: {out}");
     assert!(out.contains("under a reviewed waiver"), "{out}");
 
+    // An annotated tag is peeled to its commit.
+    repo.git(&["tag", "-a", "-m", "release", "v1.0.0", waived_sha]);
+    let tag_oid = String::from_utf8(repo.git(&["rev-parse", "v1.0.0"]).stdout).expect("utf8");
+    assert_ne!(
+        tag_oid.trim(),
+        waived_sha,
+        "an annotated tag is its own object"
+    );
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        tag_oid.trim(),
+    );
+    assert_eq!(code, 0, "the peeled commit's waiver holds: {out}");
+
     // The checkout holds the waiver; the tagged commit does not.
     repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
     let (code, out) = push_check_at(

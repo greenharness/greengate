@@ -61,6 +61,8 @@ fn release_commits(refs: &[PushRef]) -> Vec<String> {
     let resolved: Vec<Option<String>> = refs
         .iter()
         .filter(|r| releasing(std::slice::from_ref(r)))
+        // A tag delete carries the null oid and no commit to judge.
+        .filter(|r| !r.local_oid.bytes().all(|b| b == b'0'))
         .map(|r| {
             git::stdout(&[
                 "rev-parse",
@@ -278,7 +280,11 @@ impl Waivers {
                     w.valid = false;
                 }
             }
-            merged.problems.extend(other.problems);
+            for note in other.problems {
+                if !merged.problems.contains(&note) {
+                    merged.problems.push(note);
+                }
+            }
         }
         merged
     }
@@ -4553,6 +4559,17 @@ mod tests {
             ]
         );
         assert_eq!(dev, vec!["RUSTSEC-2025-0001"]);
+    }
+
+    #[test]
+    fn a_tag_delete_names_no_commit_to_judge() {
+        let delete = PushRef {
+            local_ref: "(delete)".into(),
+            local_oid: "0".repeat(40),
+            remote_ref: "refs/tags/v1.0.0".into(),
+            remote_oid: "a".repeat(40),
+        };
+        assert!(release_commits(&[delete]).is_empty());
     }
 
     #[test]
