@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.15.2
+
+No code change: 6.15.2 carries 6.15.1's code and exists so the npm packages reach it. The 6.15.1 release reached GitHub, crates.io and the Homebrew tap, but its npm publish failed after Sigstore had logged one platform tarball, and npm cannot publish that version with provenance afterwards. `@greenharness/greengate` on npm goes from 6.15.0 to 6.15.2.
+
 ## v6.15.1
 
 With `greengate.cluster.signer in-cluster`, a push now publishes the signer block a collect filed for the pushed tree even when this machine ran no gate of its own, so a `platform=x86_64-linux` gate the laptop skips reaches CI's `x86_64-linux` leg as `cluster-signer@x86_64-linux`.
