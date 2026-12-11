@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.15.1
+
+With `greengate.cluster.signer in-cluster`, a push now publishes the signer block a collect filed for the pushed tree even when this machine ran no gate of its own, so a `platform=x86_64-linux` gate the laptop skips reaches CI's `x86_64-linux` leg as `cluster-signer@x86_64-linux`.
+
 ## v6.15.0
 
 - **A gate can be declared `platform=x86_64-linux`, and the detached cluster
