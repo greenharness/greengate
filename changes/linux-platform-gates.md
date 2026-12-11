@@ -8,5 +8,6 @@
   not run it: it prints `greengate: <id> skipped: needs x86_64-linux (host: ...)`
   on stderr and skips it (inert, never passed). `greengate list --json` gains `platform`, `cpu` and
   `memory_gib`. A gate with `platform=any` is unchanged, and a pending record
-  written before this release still reads. A command whose first word is `cpu=...` or `memory=...` is now read as a
-  size and refused without `platform=x86_64-linux`.
+  written before this release still reads. A command whose first word is
+  `cpu=...` or `memory=...` is now read as a size and refused without
+  `platform=x86_64-linux`.
