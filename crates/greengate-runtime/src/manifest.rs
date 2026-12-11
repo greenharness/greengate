@@ -1101,7 +1101,7 @@ impl Check for External {
                 // stamped, and the cluster lane or CI runs it. `Deferred`
                 // would announce a busy host on stdout. Said once, on stderr,
                 // only when the scope says it would have run.
-                if skips_here(runs_on, cfg!(target_os = "linux")) {
+                if skips_here(runs_on, std::env::consts::OS) {
                     eprintln!("{}", crate::ui::sanitize(&linux_only_line(&self.id)));
                     return Outcome::Inert;
                 }
@@ -1191,7 +1191,7 @@ impl Check for External {
                     let Some(matched) = files_to_judge(scope, files, &changed) else {
                         continue;
                     };
-                    if skips_here(runs_on, cfg!(target_os = "linux")) {
+                    if skips_here(runs_on, std::env::consts::OS) {
                         eprintln!("{}", crate::ui::sanitize(&linux_only_line(&self.id)));
                         return Outcome::Inert;
                     }
@@ -1682,8 +1682,8 @@ fn linux_only_line(id: &str) -> String {
 
 /// A gate bound to Linux on a host that is not: it would answer for another
 /// platform, so it does not run here and is never passed.
-fn skips_here(runs_on: RunsOn, linux_host: bool) -> bool {
-    matches!(runs_on, RunsOn::Linux(_)) && !linux_host
+fn skips_here(runs_on: RunsOn, host_os: &str) -> bool {
+    matches!(runs_on, RunsOn::Linux(_)) && host_os != "linux"
 }
 
 /// The size a line's `cpu=` and `memory=` words ask for. `cpu=` is whole
@@ -3764,9 +3764,9 @@ mod tests {
         assert!(line.starts_with("greengate: pre-push-cargo-test skipped: needs x86_64-linux"));
         assert!(line.len() <= 80 && !line.contains('\n') && !line.contains('\x1b'));
         let linux = RunsOn::Linux(PodSize::DEFAULT);
-        assert!(skips_here(linux, false) && !skips_here(linux, true));
-        assert!(!skips_here(RunsOn::AnyPlatform, false));
-        assert!(!skips_here(RunsOn::Here { reads_index: false }, false));
+        assert!(skips_here(linux, "macos") && !skips_here(linux, "linux"));
+        assert!(!skips_here(RunsOn::AnyPlatform, "macos"));
+        assert!(!skips_here(RunsOn::Here { reads_index: false }, "macos"));
     }
 
     /// `set executor` is exactly `cluster` or `local`; it and
