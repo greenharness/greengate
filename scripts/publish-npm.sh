@@ -17,6 +17,9 @@
 #     with backoff. 6.16.0 met `(500) unexpected result from transparency log`
 #     five times, and 6.15.1 was abandoned on it for nothing.
 #
+# PUBLISH_NPM_TRIES (default 5) and PUBLISH_NPM_VIEWS (default 4) bound the
+# retries and the registry reads.
+#
 # For the test, npm and the sleeps are commands from the environment:
 # PUBLISH_NPM_NPM stands in for npm, PUBLISH_NPM_SLEEP for sleep.
 set -eu
@@ -28,15 +31,24 @@ sleep_cmd=${PUBLISH_NPM_SLEEP:-sleep}
 tries=${PUBLISH_NPM_TRIES:-5}
 views=${PUBLISH_NPM_VIEWS:-4}
 
-pkg=$(node -p "require(require('path').resolve('$dir', 'package.json')).name")
-ver=$(node -p "require(require('path').resolve('$dir', 'package.json')).version")
+field() { node -p "require(require('path').resolve(process.argv[1], 'package.json'))[process.argv[2]]" "$dir" "$1"; }
+pkg=$(field name)
+ver=$(field version)
 
-# Is pkg@ver on the registry? Up to $views reads, 10 s apart.
+# Is pkg@ver on the registry? Up to $views reads, 10 s apart. A read that
+# FAILS (not an E404 "no such version") sets read_failed: the registry did not
+# answer, so "not listed" is not an answer either.
+read_failed=0
 listed() {
     n=0
     while [ "$n" -lt "$views" ]; do
-        if [ "$("$npm_cmd" view "$pkg@$ver" version 2>/dev/null)" = "$ver" ]; then
+        rc=0
+        got=$("$npm_cmd" view "$pkg@$ver" version 2>&1) || rc=$?
+        if [ "$rc" = 0 ] && [ "$got" = "$ver" ]; then
             return 0
+        fi
+        if [ "$rc" != 0 ] && ! printf '%s' "$got" | grep -qE "E404|404"; then
+            read_failed=1
         fi
         n=$((n + 1))
         [ "$n" -lt "$views" ] && "$sleep_cmd" 10
@@ -72,6 +84,11 @@ while :; do
     if listed; then
         echo "  $pkg@$ver is on npm — continuing"
         exit 0
+    fi
+    if [ "$read_failed" = 1 ]; then
+        echo "::error::could not read the registry for $pkg@$ver; it may be on npm."
+        echo "::error::Re-run the failed job (it resumes); no new version is needed yet."
+        exit 1
     fi
     if printf '%s' "$out" | grep -qE "\(409\)|equivalent entry already exists"; then
         echo "::error::$pkg@$ver is NOT on npm, and Sigstore already logs this exact tarball (409)."

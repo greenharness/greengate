@@ -22,6 +22,7 @@ cat > "$tmp/npm" <<'STUB'
 case "$1" in
 view)
     n=$(cat "$TMP/vn" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TMP/vn"
+    if [ -n "${VIEW_FAILS:-}" ]; then echo "npm error code ECONNRESET" >&2; exit 1; fi
     [ "${LISTED_AFTER:-0}" -gt 0 ] && [ "$n" -ge "$LISTED_AFTER" ] && echo 1.2.3
     exit 0 ;;
 publish)
@@ -81,6 +82,22 @@ run 0; [ "$rc" = 1 ] || fail "409 on an absent package exited $rc"
 want_out "Release the next patch version" "409 absent"
 [ "$(cat "$tmp/pn")" = 1 ] || fail "409 absent: retried"
 
+# A 500, then a 409 on a package npm does not list: lost (same tarball, same answer).
+reset; printf '%s\n' "$S500" > "$tmp/publish.1"; printf '%s\n' "$S409" > "$tmp/publish.last"
+run 0; [ "$rc" = 1 ] || fail "500 then 409 exited $rc"
+want_out "Release the next patch version" "500 then 409"
+[ "$(cat "$tmp/pn")" = 2 ] || fail "500 then 409: publish ran $(cat "$tmp/pn") times"
+
+# A network error then success: retried.
+reset; echo "npm error code ETIMEDOUT" > "$tmp/publish.1"; ok_publish last
+run 0; [ "$rc" = 0 ] || fail "ETIMEDOUT then ok exited $rc"
+[ "$(cat "$tmp/pn")" = 2 ] || fail "ETIMEDOUT: publish ran $(cat "$tmp/pn") times"
+
+# A 409 while the registry cannot be read: not called lost.
+reset; printf '%s\n' "$S409" > "$tmp/publish.last"
+VIEW_FAILS=1 run 0; [ "$rc" = 1 ] || fail "409, registry unreadable exited $rc"
+no_out "next patch version" "409, registry unreadable"; want_out "Re-run the failed job" "409, registry unreadable"
+
 # The registry's own answer.
 reset; echo "npm error You cannot publish over the previously published versions: 1.2.3." > "$tmp/publish.last"
 run 0; [ "$rc" = 0 ] || fail "previously published exited $rc"
@@ -89,6 +106,11 @@ run 0; [ "$rc" = 0 ] || fail "previously published exited $rc"
 reset; echo "npm error code E404" > "$tmp/publish.last"
 run 0; [ "$rc" = 1 ] || fail "E404 exited $rc"
 want_out "no trusted publisher" "E404"; [ "$(cat "$tmp/pn")" = 1 ] || fail "E404 retried"
+for code in E403 ENEEDAUTH; do
+    reset; echo "npm error code $code" > "$tmp/publish.last"
+    run 0; [ "$rc" = 1 ] || fail "$code exited $rc"
+    want_out "no trusted publisher" "$code"; [ "$(cat "$tmp/pn")" = 1 ] || fail "$code retried"
+done
 
 # Anything else fails at once.
 reset; echo "npm error something odd" > "$tmp/publish.last"
