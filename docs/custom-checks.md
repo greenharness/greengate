@@ -257,8 +257,8 @@ beside any other platform and are a parse error there. `fix`, `files` and
   where CI reads it.
 - **A host that is not Linux does not run it.** It prints one line on stderr,
   `greengate: <id> skipped: needs x86_64-linux (host: macos)`, once the gate's
-  scope says it would have run, and the check is deferred, never passed: nothing
-  is stamped, and the cluster lane or CI runs it.
+  scope says it would have run, and the check is skipped (inert), never passed:
+  nothing is stamped, and the cluster lane or CI runs it.
 
 ## There is no shell
 
