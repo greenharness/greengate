@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.16.0
+
+`greengate slot run --detach -- <cmd>` queues the command as a worker that keeps its place in line (max wait 1800 s), prints its log path and exits 0; the log ends `slot run exited <code>`. A `slot run` wait that ends now journals `why` (`slots full 3/3`, `load …`, `ramp`, `N ahead`). The readers of `waits.jsonl` (`greengate slots`, the relais journal reader) take unknown keys.
+
 ## v6.15.2
 
 No code change: 6.15.2 carries 6.15.1's code and exists so the npm packages reach it. The 6.15.1 release reached GitHub, crates.io and the Homebrew tap, but its npm publish failed after Sigstore had logged one platform tarball, and npm cannot publish that version with provenance afterwards. `@greenharness/greengate` on npm goes from 6.15.0 to 6.15.2.
