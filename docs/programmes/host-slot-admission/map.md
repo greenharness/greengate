@@ -76,87 +76,14 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 
 ## Handoff
 
-2026-11-30 CET, t26 closed: held. No `slot run` row ends `stalled` after
-the 6.1.0 install (0 of 174 in the 24 h window); the 11 timeouts all ended at
-their caller's `--max-wait`, 9 of them the 90 s default, and 9 were re-queued
-within 30 min (t21: 36 of 37). Nothing new reopened; the detached-wait item
-under Not yet specified covers the rest.
-
-2026-11-30 06:40 CET, t15 phase 3 shipped (session 3ec85fda). Bare `held`
-is refused: greengate #580 in 6.2.0 (#581) and relais #670 in v0.98.0
-(#672), both installed with brew (greengate 03:25, relais 06:31 CET). t15
-stays open for its one-day count of `dead_pid`/`slot_free` refusals (probe
-pids 43850, 43891 excepted), read after 2026-12-01 06:31 CET; then it
-closes. Filed follow-ups f26 (vendored greengate `^4.11` in duro-app,
-duro-design-system, greenrack, due 2026-12-03) and f27 (the hint names
-`relais slots`, which does not exist). greengate 6.2.0 also ships t30, and
-relais v0.98.0 (after v0.97.0) carries relais#657, #659 and #660, so t34's
-hold is lifted.
-
-2026-11-29 CET, wave boundary (driver 466bebc1): t37 and t38 are closed.
-
-Merged this wave:
-
-- t37 (greengate holders with no release row): #571, evidence only. 8 of 267
-  admitted rows (3%) have no `released` row; all 8 pids are gone, none was
-  running at the window's end, so they were killed. No crate path skips the
-  row; the kernel frees the slot, only `held_ms` is lost. No change.
-- t38 (stall message wording): relais#660, unreleased: "once the line
-  moves" became "later"; position stays 0-based; the whole message is pinned
-  by a test. The pane's wrapping of the longer row was not checked in a real
-  pane.
-
-Live state:
-
-- greengate 6.2.0 and relais 0.98.0 are installed (2026-11-30). relais#657,
-  #659 and #660 are released and installed; t30 ships in greengate 6.2.0.
-- t15 phase 3 is installed; its one-day refusal count is due after
-  2026-12-01 06:31 CET.
-- `waits.jsonl` holds three t23 rows for id `"999999"` and two t27 rows for id
-  `4609-0`; t22's Look at filters both.
-
-Held:
-
-- t15 (one-day count): until 2026-12-01 06:31 CET.
-
-Next, in order:
-
-1. t34 (relais v0.98.0 installed 2026-11-30 06:31 CET; count from then).
-2. t15's day count after 2026-12-01 06:31 CET. t16 from 2026-12-02. t22 on
-   2026-12-03.
-
-Accepted gaps:
-
-- t15's missing round-1 plan-review ledger rows, and t24's panel ledger rows.
-- t15's phase-3 gate could not count "20 accepted markers" (acceptance
-  writes no row); 475 admitted rows with zero bare or refused rows and one
-  live nested probe stood in.
-- #546 fixes the race by fault injection, but does not explain why only the
-  real gate failed 4 of 4.
-- t19 was counted over 5.2.0 and 5.4.0, which share the hook path.
-- t25's live check was not staged; a test and the `--help` text stand in.
-- t27 did not exercise an unattributed run or a `/clear` that starts a new
-  session.
-- t33's live pilot did not run (`relais run` refuses outside the plugin);
-  focused tests, including the engine wiring, stand in. t34 is the live check.
-
-Lessons:
-
-- Run long tests as `greengate slot run --max-wait 3000 -- <cmd>` with
-  `run_in_background`.
-- Prefix cargo and commit commands with `PATH=$HOME/.cargo/bin:$PATH`
-  (Homebrew rust shadows the pin); a land refuses that prefix, so run
-  `PATH=… amont rehearse --wait` first, then land bare.
-- A `prog/` branch is refused by the branch-pattern hook here; use `docs/` or
-  `fix/` names (`docs/hsa-<id>`, `fix/hsa-<id>`). The claim holds the ticket.
-- Load outside the queue starves every agent; find the process tree with `ps`,
-  message its session, never kill it.
-- Before cutting a release, check `greenbelay board` and hold the drive's
-  merges while another session's release runs.
-- A branch that edits a plan carries that plan's `## Code review` profiles to
-  the push, even for docs only.
-- A full disk (ENOSPC) stops every agent; sweep worktrees between waves.
-  `CARGO_INCREMENTAL=0` on a relais build and commit gate saves a few GB.
+2026-12-11 CET, hand drive (the map has no front matter, so the tick skips it).
+Closed t15, t16, t22 and t34 (#679, evidence only) and t08 (the workday
+measure): the Destination holds except `slot run` timeouts in a moving line.
+Filed t39 (those timeouts, formerly the detached-wait fog item) and t40
+(relais's cumulative 1800 s admission budget, seen in t16/t34). Next: t39, then
+t40. `waits.jsonl` lives under `~/.local/state/greenharness-slots/` now; the
+tickets that still name `/tmp/greenharness-slots-501/waits.jsonl` mean that
+file.
 
 Steps left to the person: none.
 
@@ -164,17 +91,13 @@ Steps left to the person: none.
 
 - Whether a `deferred`/`stalled` row in `waits.jsonl` should carry the lease
   `id`: today a stall can be tied to its lease only by pid and time (t32).
-- `waits.jsonl` keeps about 36 h, so a seven-day count must come from the
-  relais ledger; whether the Destination's "one workday of `waits.jsonl`"
-  check needs longer retention (t32).
+- `waits.jsonl` moved to `~/.local/state/greenharness-slots/` and on
+  2026-12-11 held 8 days (from 12-03): enough for a workday; whether a
+  seven-day count can rely on it is still open (t32, t08).
 
 - Whether outside load the queue does not own (many agent sessions, swap
   pressure) needs its own defence beyond the load test, such as memory pressure
   as an admission input.
-- A detached wait for `greengate slot run`. The Bash tool kills a command at
-  120 s, so `--max-wait` stays a hard deadline (t11's Decision log), and a
-  moving line longer than that still ends a wait. 6 of 50 `slot run` timeouts
-  since 2026-11-21 18:00 were in a moving line.
 - Whether greenbelay should flag an inline `GREENGATE_ON_BUSY=now` prefix, as
   it flags `slot run --now` (t11 Phase 6).
 
