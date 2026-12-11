@@ -373,6 +373,11 @@ pub struct CheckListing {
     /// The id of the push gate whose files `scope_from_twin` lists
     /// (`pre-push-cargo-test`); `None` when the row is not widened.
     pub scope_twin: Option<String>,
+    /// `any` or `x86_64-linux` for a declared gate that carries a platform
+    /// marker, else `None`. A trailing field.
+    pub platform: Option<&'static str>,
+    /// The pod a `platform=x86_64-linux` gate asks for: whole CPUs and GiB.
+    pub pod_size: Option<manifest::PodSize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,6 +512,17 @@ pub fn gather_checks(
                 } => Some(trigger.twin_ids().join(", ")),
                 manifest::Kind::Runnable { .. } | manifest::Kind::Unusable { .. } => None,
             });
+            let (platform, pod_size) = match external.map(|e| &e.kind) {
+                Some(manifest::Kind::Runnable {
+                    runs_on: manifest::RunsOn::AnyPlatform,
+                    ..
+                }) => (Some("any"), None),
+                Some(manifest::Kind::Runnable {
+                    runs_on: manifest::RunsOn::Linux(size),
+                    ..
+                }) => (Some("x86_64-linux"), Some(*size)),
+                _ => (None, None),
+            };
             let effective_scope = check.scope();
             let scope_from_twin: Vec<String> = effective_scope
                 .files
@@ -553,6 +569,8 @@ pub fn gather_checks(
                 command,
                 scope_from_twin,
                 scope_twin,
+                platform,
+                pod_size,
             });
         }
     }
@@ -894,6 +912,9 @@ pub fn print_json(
                 json::opt_string_field("command", l.command.as_deref()),
                 json::string_array_field("scope_from_twin", &l.scope_from_twin),
                 json::opt_string_field("scope_twin", l.scope_twin.as_deref()),
+                json::opt_string_field("platform", l.platform),
+                json::opt_int_field("cpu", l.pod_size.map(|s| i64::from(s.cpu))),
+                json::opt_int_field("memory_gib", l.pod_size.map(|s| i64::from(s.mem_gib))),
             ])
         })
         .collect();

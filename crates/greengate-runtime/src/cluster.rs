@@ -44,10 +44,11 @@ pub(crate) use detached::{
 };
 
 /// `collect` for the hooks and `amont stamps`, which run in every repository:
-/// only where the manifest declares a `platform=any` gate, the only kind a
-/// Workflow can hold a pass for, so a repository without one pays nothing.
+/// only where the manifest declares a gate the lane may run (`platform=any`
+/// or `platform=x86_64-linux`), the only kinds a Workflow can hold a pass
+/// for, so a repository without one pays nothing.
 pub fn collect_if_declared(manifest: &crate::manifest::Manifest) {
-    if manifest.externals.iter().any(is_platform_any) {
+    if manifest.externals.iter().any(rides_cluster) {
         collect();
     }
 }
@@ -491,6 +492,9 @@ fn cluster_config(settings: &crate::config::Settings) -> Result<ClusterConfig, F
     })
 }
 
+/// A cluster pass may stand for this machine's own run of `ext`: only a
+/// trusted `platform=any` declaration (ADR-0015, t20). A linux-bound gate is
+/// not: its pass is CI's `x86_64-linux` leg, never this laptop's.
 fn is_platform_any(ext: &External) -> bool {
     matches!(
         ext.kind,
@@ -501,11 +505,24 @@ fn is_platform_any(ext: &External) -> bool {
     )
 }
 
+/// The detached lane may run `ext` in a pod and the signer signs its pass
+/// `x86_64-linux`: a trusted `platform=any` or `platform=x86_64-linux`
+/// declaration (ADR-0104).
+pub(crate) fn rides_cluster(ext: &External) -> bool {
+    matches!(
+        ext.kind,
+        Kind::Runnable { runs_on, .. } if runs_on.rides_cluster()
+    )
+}
+
 /// The cluster token for `ext` as configured now — the image digest and the
 /// prepare command included — or `None` where no cluster token can apply: a
 /// gate that is not `platform=any`, or no pinned image on this machine.
 /// Never inspects the laptop's executable.
 fn token(settings: &crate::config::Settings, ext: &External) -> Option<String> {
+    if !is_platform_any(ext) {
+        return None;
+    }
     token_from(&machine_keys(), settings, ext, &ext.id)
 }
 
@@ -518,7 +535,7 @@ fn token_from(
     ext: &External,
     name: &str,
 ) -> Option<String> {
-    if !is_platform_any(ext) {
+    if !rides_cluster(ext) {
         return None;
     }
     let digest = digest_of(key(keys, "greengate.cluster.image")?)?;
@@ -2007,6 +2024,38 @@ mod tests {
 
     /// `laptop`, unset or anything else is the laptop; `in-cluster` names the
     /// signer namespace, its default `attest-signer`.
+    /// A `platform=x86_64-linux` gate rides the lane and is signed
+    /// `x86_64-linux`, but no cluster token ever satisfies the laptop's own
+    /// gate for it (ADR-0104, ADR-0015). One predicate each.
+    #[test]
+    fn a_linux_gate_rides_the_lane_and_has_no_laptop_token() {
+        let _cwd = crate::lock_cwd();
+        let externals = crate::manifest::parse(
+            "pre-push linux-suite * block platform=x86_64-linux cpu=4 memory=8Gi make test\n\
+             pre-push any-suite * block platform=any make lint\n\
+             pre-push here-suite * block make fmt\n",
+        );
+        let find = |n: &str| externals.iter().find(|e| e.short_name == n).expect(n);
+        let (linux, any, here) = (find("linux-suite"), find("any-suite"), find("here-suite"));
+        assert!(rides_cluster(linux) && rides_cluster(any) && !rides_cluster(here));
+        assert!(!is_platform_any(linux) && is_platform_any(any));
+        let keys = vec![(
+            "greengate.cluster.image".to_string(),
+            format!("reg/gate:1@sha256:{}", "a".repeat(64)),
+        )];
+        let settings = crate::config::Settings::default();
+        assert!(token_from(&keys, &settings, linux, &linux.id).is_some());
+        assert!(token_from(&keys, &settings, here, &here.id).is_none());
+        // the laptop's own question: the linux gate is never satisfied by a cluster token
+        assert!(token(&settings, linux).is_none());
+        assert!(!stamped_on_tree(
+            &settings,
+            &externals,
+            std::slice::from_ref(&linux.id),
+            &"0".repeat(40)
+        ));
+    }
+
     #[test]
     fn the_signer_is_the_laptop_unless_the_machine_says_in_cluster() {
         let keys = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {

@@ -90,9 +90,10 @@ pub fn external_token(ext: &External, name: &str) -> Option<String> {
     // again, so it is part of the token too. Pre-push tokens are unchanged.
     let commit_index = match (ext.stage, runs_on) {
         (Stage::PreCommit, RunsOn::Here { reads_index: true }) => "\0commit-index-v1\0index",
-        (Stage::PreCommit, RunsOn::Here { reads_index: false } | RunsOn::AnyPlatform) => {
-            "\0commit-index-v1"
-        }
+        (
+            Stage::PreCommit,
+            RunsOn::Here { reads_index: false } | RunsOn::AnyPlatform | RunsOn::Linux(_),
+        ) => "\0commit-index-v1",
         (Stage::PrePush, _) => "",
     };
     let material = format!(
