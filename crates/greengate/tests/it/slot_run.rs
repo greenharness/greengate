@@ -1312,3 +1312,119 @@ fn a_nohup_run_outlives_its_parent() {
     });
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
+
+/// Read a detached log until it ends with an exit line, or fail after 30 s.
+fn detached_log(path: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let log = std::fs::read_to_string(path).unwrap_or_default();
+        if log.contains("\nslot run exited ") {
+            return log;
+        }
+        assert!(Instant::now() < deadline, "no exit line in {path}: {log}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `--detach` returns 0 with the log path alone on stdout; the log holds the
+/// command's output (an argument with spaces and a quote intact) and ends
+/// with its exit line (t39).
+#[test]
+fn a_detached_run_logs_the_command_and_its_exit() {
+    let slots = slot_dir("detach");
+    let out = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--detach",
+            "--",
+            "sh",
+            "-c",
+            "echo \"$0\"; exit 3",
+            "a b'c",
+        ],
+    )
+    .output()
+    .expect("detach");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(
+        path.contains("/detached/") && path.ends_with(".log"),
+        "{path}"
+    );
+    let log = detached_log(&path);
+    assert!(log.starts_with("slot run queued\n"), "{log}");
+    assert!(log.contains("a b'c\n"), "{log}");
+    assert!(log.ends_with("\nslot run exited 3\n"), "{log}");
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A detached wait that runs out ends `exited 75`, and its journal row says
+/// why it was not admitted; `--detach` and `--now` together are a usage error.
+#[test]
+fn a_detached_timeout_logs_75_and_the_row_carries_why() {
+    let slots = slot_dir("detach-timeout");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "20"]);
+    until_held(&slots);
+    let out = amont(
+        &slots,
+        &["slot", "run", "--detach", "--max-wait", "1", "--", "true"],
+    )
+    .output()
+    .expect("detach");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let log = detached_log(&path);
+    assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
+    assert!(log.contains("no host slot within --max-wait 1s"), "{log}");
+    let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
+    assert!(waits.contains("\"why\":\"slots full 1/1\""), "{waits}");
+    let both = amont(&slots, &["slot", "run", "--detach", "--now", "--", "true"])
+        .output()
+        .expect("both");
+    assert_eq!(both.status.code(), Some(2), "{}", text(&both));
+    assert!(text(&both).contains("--detach cannot be used with --now"));
+    let _ = holder.kill(); // best-effort: the holder is not under test
+    let _ = holder.wait(); // best-effort: reap the killed holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// Two detached runs behind a full line are admitted in the order they
+/// queued; `kill <pid>` of a queued worker leaves the line (`exited 143`).
+#[test]
+fn detached_runs_keep_their_order_and_a_kill_leaves_the_line() {
+    let slots = slot_dir("detach-order");
+    let order = slots.join("order");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "4"]);
+    until_held(&slots);
+    let mut logs = Vec::new();
+    for (n, word) in ["one", "two"].iter().enumerate() {
+        let cmd = format!("echo {word} >> {}", order.display());
+        let out = amont(&slots, &["slot", "run", "--detach", "--", "sh", "-c", &cmd])
+            .output()
+            .expect("detach");
+        logs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        until_waiting(&slots, n + 1);
+    }
+    let out = amont(&slots, &["slot", "run", "--detach", "--", "true"])
+        .output()
+        .expect("third");
+    let pid = text(&out)
+        .split("pid ")
+        .nth(1)
+        .and_then(|r| r.split(';').next())
+        .expect("a pid")
+        .to_string();
+    let third = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    until_waiting(&slots, 3);
+    signal("-TERM", &pid);
+    let log = detached_log(&third);
+    assert!(log.ends_with("\nslot run exited 143\n"), "{log}");
+    for l in &logs {
+        detached_log(l);
+    }
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "one\ntwo\n");
+    let _ = holder.wait(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
