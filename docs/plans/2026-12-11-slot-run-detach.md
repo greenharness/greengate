@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/host-slot-admission/t39-slot-run-moving-line-timeouts
 repos: [greengate]
 adrs: [ADR-0022]
@@ -81,6 +81,11 @@ the 1800 s default.
 - 2026-12-11 — chosen: a detached wait (the ticket's first option). A stall rule or a longer default cannot help a foreground tool call killed at 120 s; a detached worker is not bound by it.
 ## Observed
 
-- Run by name, the three new `slot_run` tests pass: `a_detached_run_logs_the_command_and_its_exit` (log: `queued, pid`, the argument `a b'c`, `exited 3`), `a_detached_timeout_logs_75_and_the_row_carries_why` (`exited 75`, row `why` `slots full 1/1`, no hint in a worker's log, `--now` and `--on-timeout run` exit 2), `detached_runs_keep_their_order_and_a_kill_leaves_the_line` (two queued workers run in order, a third killed with TERM ends `exited 143`). The foreground timeout test asserts the `rerun with:` hint. The whole `slot_run` file: 98 tests with the detach filter, ok.
+- Run by name, the three new `slot_run` tests pass: `a_detached_run_logs_the_command_and_its_exit` (log: `queued, pid`, the argument `a b'c`, `exited 3`), `a_detached_timeout_logs_75_and_the_row_carries_why` (`exited 75`, row `why` `slots full 1/1`, no hint in a worker's log, `--now` and `--on-timeout run` exit 2), `detached_runs_keep_their_order_and_a_kill_leaves_the_line` (two queued workers run in order, a third killed with TERM ends `exited 143`). The foreground timeout test asserts the `rerun with:` hint. Run as `cargo test --test it -- detach slot_run`: 98 passed.
+
+## Implementation review
+
+- implementation-review: round 1 rework (plan record, same-line reason, hint, recount ticket) fixed; delta approve-with-changes (writeln reason on its line, test-run wording, env doc) fixed.
+- backend, lang:rust, unix, tui: round 1 approve-with-changes fixed; delta approve or low only. Kept: SIGKILL of the worker leaves no exit line (`deliberate: kill <pid> cancels`); `<cmd>` placeholder in the hint (`deliberate: the label is lossy`).
 
 <!-- panel: repos=greengate reviewers=backend,language,tui,unix body-sha=7372f13a8e5d -->
