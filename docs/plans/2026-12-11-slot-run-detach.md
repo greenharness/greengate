@@ -74,9 +74,13 @@ the 1800 s default.
 
 ## Phases
 
-- [ ] Phase 1 — detach and why: `crates/greengate-runtime/src/slot_cmd.rs`, `crates/greenharness-slots/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/slot_run.rs`, `changes/slot-run-detach.md`
+- [x] Phase 1 — detach and why: `crates/greengate-runtime/src/slot_cmd.rs`, `crates/greenharness-slots/src/lib.rs`, `crates/greengate/src/main.rs`, `crates/greengate/tests/it/slot_run.rs`, `changes/slot-run-detach.md`
 
 ## Decision log
 
 - 2026-12-11 — chosen: a detached wait (the ticket's first option). A stall rule or a longer default cannot help a foreground tool call killed at 120 s; a detached worker is not bound by it.
+## Observed
+
+- `cargo test --test it detached`: 4 tests ok (log + argv with a quote + exit 3; timeout `exited 75` with `why` `slots full 1/1`; `--now` refused with exit 2; three queued workers admitted in order, `kill -TERM <pid>` ends `exited 143`). `slot_run` suite 28 ok before the order test.
+
 <!-- panel: repos=greengate reviewers=backend,language,tui,unix body-sha=7372f13a8e5d -->
