@@ -51,7 +51,7 @@ listed() {
         rc=0
         # stdout alone is the answer: an npm warning on stderr must not turn a
         # listed version into an unlisted one.
-        got=$("$npm_cmd" view "$pkg@$ver" version 2>"$errf") || rc=$?
+        got=$("$npm_cmd" view --prefer-online "$pkg@$ver" version 2>"$errf") || rc=$?
         if [ "$rc" = 0 ] && [ "$got" = "$ver" ]; then
             return 0
         fi
