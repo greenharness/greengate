@@ -45,7 +45,7 @@ none: a version bump and its release notes, no mechanism changes.
 
 ## Phases
 
-- [ ] Phase 1 — bump (the lockfile rewritten by `cargo update -w --offline`, never by hand) and collect, one commit `chore(release): 6.16.0`, first pull request, merged on green: `Cargo.toml`, `Cargo.lock`, `greenharness.toml`, `CHANGELOG.md`, `changes/slot-run-detach.md`
+- [x] Phase 1 — bump (the lockfile rewritten by `cargo update -w --offline`, never by hand) and collect, one commit `chore(release): 6.16.0`, first pull request, merged on green: `Cargo.toml`, `Cargo.lock`, `greenharness.toml`, `CHANGELOG.md`, `changes/slot-run-detach.md`
 - [ ] Phase 2 — once three things hold, each read and none taken on another session's word: v6.15.2's Release run has a `conclusion` (`gh run list --workflow release.yaml`), the CI runs on this pull request's merge commit have concluded `success` (the release guard waits for their evidence and refuses without it), and that commit contains #684 (`git merge-base --is-ancestor 73a9e6fb <merge sha>`). Then tag that merge sha, named explicitly so a later commit on main changes nothing, as `v6.16.0`, push it with `amont land --tag v6.16.0` from a clean worktree at that commit, read the Release run's `conclusion`, and check each published artifact; the results are recorded in `docs/plans/2026-12-11-greengate-6-16-0-release.md`
 - [ ] Phase 3 — `brew update`, `brew info fredericrous/tap/greengate` names 6.16.0, `brew upgrade fredericrous/tap/greengate`, `command -v greengate` resolves under the brew prefix, `greengate --version`, and the live check. A version other than 6.16.0 stops the phase with the observed version recorded and no install time. The install time is `date -u +%Y-%m-%dT%H:%M:%SZ` taken right after the upgrade that `--version` confirms. All recorded in `docs/plans/2026-12-11-greengate-6-16-0-release.md`
 - [ ] Phase 4 — the ticket's Resolution with `status = "closed"` and its `gist:` line, and this plan `done`, second pull request (docs only), merged on green: `docs/programmes/host-slot-admission/t42-release-slot-run-detach.md`
@@ -56,13 +56,18 @@ none: a version bump and its release notes, no mechanism changes.
 - 2026-12-11 — The version is 6.16.0, because `origin/main` reads 6.15.2, `git ls-remote --tags origin v6.16.0` is empty, and `greenbelay board --repo greengate --fetch` shows no other branch that bumps the version files; the one live release session (6.15.2, follow-ups f81) was told and asked 6.16.0 to wait for its Release run.
 - 2026-12-11 — A failed Release run is not repaired by moving the tag: a partial release is resumed by re-running its failed jobs, and a guard refusal or a wrong artifact is fixed in the next version, 6.16.1.
 - 2026-12-11 — t41 is not edited here although this ticket's "Answer looks like" names it, because the driver forbids a ticket session to touch another ticket; the install time goes in this ticket's Resolution and report.
+- 2026-12-11 — The branch opens with `chore(adr): refresh the fleet pack` (`.adr/packs/decisions.pack`, `adr/HEADS.md`, both generated), because the vendored decisions pack was behind its source and the worktree-task start step refreshes it on the task's branch.
 
 ## Verification
 
-- Phase 1: `grep -c 'version = "6\.16\.0"' Cargo.toml` → 4; `grep -c '^version = "6\.16\.0"' greenharness.toml` → 1; `grep -n '6\.15\.2' Cargo.toml Cargo.lock greenharness.toml` → empty; `grep -n '^## ' CHANGELOG.md` → `## v6.16.0` directly under `## Unreleased`; `ls changes` → no `slot-run-detach.md`; `cargo metadata --locked --format-version 1` exits 0 → 
+- Phase 1: `grep -c 'version = "6\.16\.0"' Cargo.toml` → 4; `grep -c '^version = "6\.16\.0"' greenharness.toml` → 1; `grep -n '6\.15\.2' Cargo.toml Cargo.lock greenharness.toml` → empty; `grep -n '^## ' CHANGELOG.md` → `## v6.16.0` directly under `## Unreleased`; `ls changes` → no `slot-run-detach.md`; `cargo metadata --locked --format-version 1` exits 0 → observed 2026-12-11 on 69fa1188: 4; 1; the `6\.15\.2` grep printed nothing (exit 1); headings `## Unreleased`, `## v6.16.0`, `## v6.15.2` at lines 9, 11, 15; `changes/` holds only `.gitkeep`; `cargo metadata` exit 0; the commit's pre-commit gate printed `27 check(s) passed`
 - Phase 2: `git ls-remote --tags origin v6.16.0` → the merge commit's sha; `gh run view <id> --json conclusion` → `success`; `gh release view v6.16.0 --json assets` → the tarballs of each target; crates.io's API for each of the four crates → 6.16.0; `npm view @greenharness/greengate@6.16.0 version` → 6.16.0; the registry reads retried for up to 5 min, a timeout meaning not yet published → 
 - Phase 3: `greengate --version` → `greengate 6.16.0`; `log=$(greengate slot run --detach -- sleep 1 2>/dev/null)` → exit 0 and `$log` one line, a path; `tail -n 1 "$log"` polled for up to 10 s (the child outlives the command) → `slot run exited 0` → 
 - Phase 4: `relais programme check docs/programmes/host-slot-admission` → exit 0 → 
+
+## Implementation review
+
+- implementation-review (opus), Phase 1 push: approve-with-changes; fixed: Phase 1 ticked with its observed results; fixed: a Decision-log line for the pack refresh (54k, 34 s).
 
 ## Outcome
 
