@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f55-tree-parity-skipped-step
 repos: [greengate]
 adrs: [ADR-0024]
@@ -110,7 +110,7 @@ once per process, which is acceptable.
 
 ## Phases
 
-- [ ] Phase 1 — failing test first (the t27 shape: declaration
+- [x] Phase 1 — failing test first (the t27 shape: declaration
   `cargo test --workspace --locked`, step `cargo test --workspace --all-features`,
   silent today), then the fix in
   `crates/greengate-runtime/src/hooks/tree_parity.rs` (`builtin_drift`
@@ -128,18 +128,35 @@ once per process, which is acceptable.
 
 ## Verification
 
-| Check | Input | Expected |
-|---|---|---|
-| unit | the Phase 1 tests | red before the fix for the t27 case, all green after |
-| piloted | the built `greengate tree-parity` in a detached worktree of greenbelay at a commit pinned in the PR (its step runs `cargo test --workspace --all-features`, its declaration `cargo test --workspace --all-features --locked`) | exactly one new `warning:` line naming `pre-commit cargo-test` and both commands, on stderr (`2>err >out`: `out` unchanged, exit status as before) |
-| piloted | the same binary on this repository (no step here is skipped on a built-in gate; run before and after) | no new warning, same exit status |
-| suite | the commit gate (`cargo test --locked`, clippy) | green |
+| Check | Input | Expected | Observed |
+|---|---|---|---|
+| unit | the Phase 1 tests | red before the fix for the t27 case, all green after | t27 test red with the call disabled (`0 passed; 1 failed`), 30/30 `tree_parity` tests green with it |
+| piloted | the built `greengate tree-parity` in a detached worktree of greenbelay at a commit pinned in the PR (its step runs `cargo test --workspace --all-features`, its declaration `cargo test --workspace --all-features --locked`) | exactly one new `warning:` line naming `pre-commit cargo-test` and both commands, on stderr (`2>err >out`: `out` unchanged, exit status as before) | greenbelay 8b55e695: before (greengate 6.16.0) empty stderr, empty stdout, exit 0; after, one line `ci.yaml:264: … defers to pre-commit cargo-test (greengate.conf:20), which runs cargo test --workspace --all-features --locked, but this step runs cargo test --workspace --all-features; …`, stdout empty, exit 0 |
+| piloted | the same binary on this repository (no step here is skipped on a built-in gate; run before and after) | no new warning, same exit status | before and after: empty stderr and stdout, exit 0 |
+| suite (gate result, not a Goal check) | the commit gate (`cargo test --locked`, clippy) | green | the gate skips cargo-test here, so run by hand: `cargo build -p greengate`, `cargo clippy --all-targets -D warnings`, `cargo test --locked -p greengate-runtime --lib` — 1022 passed, 1 ignored; commit gate (fmt, clippy) green |
 
 ## Decision log
 
 - 2026-12-11 — exact token equality with the declaration, not `builtin_matches`'
   equivalences: those describe the built-in's own command, while a
   declaration is the author's command and only that command earns its stamp
-  (`gate_identity`).
+  (`gate_identity`). Only `-q`/`-v` noise is dropped on both sides.
+- 2026-12-11 — the "`warn` line before a `block` one" test is impossible:
+  the parser refuses a same-named line on one trigger (`ParseError::Duplicate`),
+  so the test asserts the refused second line is not compared.
+- 2026-12-11 — carried from review into the code: the shell-syntax deny-list
+  also holds `{`, `}` and `#`; equal text that differs only by shell syntax
+  gets its own wording ("this step's shell rewrites the same words"); a
+  negative test pins `,` and `=` as plain; `docs/ci.md` says there is no
+  per-step suppression. The built-in comparison still ignores quoting.
+- 2026-12-11 — greenbelay's own drift (`--locked` on the declaration only)
+  is filed as a follow-up in this repository's inbox, not fixed here.
+
+## Implementation review
+
+- implementation-review (opus) approve-with-changes, 89k/68 s: plan closed here; suite row relabelled; duplicate-line deviation logged; deliberate: `amont` alias kept as the file uses it, own read kept for the manifest name; pack refresh is generated (noted in PR).
+- backend (sonnet) approve, 48k/19 s: deny-list deviation logged; deliberate: an unreadable manifest is silent, as in `check_repo`.
+- lang:rust (sonnet) approve-with-changes, 34k/21 s: deliberate: unreadable manifest as `check_repo`; leak documented; string gate names, `s` coercion and one table test follow the file's conventions.
+- unix (sonnet) approve, 40k/15 s: deliberate: `{`, `}`, `#` were added in the plan's review delta.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix,codex body-sha=7b5bde5afb33 -->
