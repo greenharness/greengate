@@ -2166,9 +2166,7 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
     }
     // Also with nothing passed here: a signer block a collect filed for a
     // gate this machine skips (`platform=x86_64-linux`) is still published.
-    // holds-until: a dispatch-level test drives a push where a block is filed
-    // and no gate passed; until a fixture can make a linux-bound gate pass
-    // nothing here, `attest.rs`'s unit tests carry the behaviour.
+    // holds-until: a dispatch-level test drives a push with a filed block and no passed gate; `attest.rs`'s unit tests carry it until then.
     if crate::attest::enabled(settings) {
         let remote = ctx
             .args

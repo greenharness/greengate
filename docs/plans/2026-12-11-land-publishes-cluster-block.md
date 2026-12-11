@@ -71,13 +71,14 @@ exit untouched, since CI then runs the suite. The summary stays the existing
 
 - Filed signer block, `in-cluster`, no local gate passed -> the push publishes it byte for byte under the tree and the commit (unit test `a_push_with_no_local_gate_publishes_the_filed_signer_block`).
 - `in-cluster` unset, same filed block -> nothing published (unit test `a_filed_signer_block_is_not_published_without_in_cluster`).
-- A block with a principal not bound to `x86_64-linux` or another tree is dropped by `filed_signer_blocks` before this point (existing tests).
-- A failed publish leaves the hook's exit untouched: the existing `publish` loop's behaviour, not changed here.
+- A block with a principal not bound to `x86_64-linux` or another tree is dropped by `filed_signer_blocks` before this point (existing tests `a_signer_block_is_read_only_under_greensummit_names` and `a_signer_block_for_another_tree_is_refused`; both passed).
+- A push that attests nothing (no gate, no `in-cluster`) returns before the key check, so a missing key says nothing new; observed by reading the early return, no output assertion.
+- A failed publish leaves the hook's exit untouched: `attest_push_per_tip` returns `()` and the `publish` loop is unchanged; unverified by a new test.
 - After release (the only coverage of the `dispatch.rs` call site): a real `greengate land` of relais#841's tree, then `git notes --ref greensummit show <tree>` on origin lists `cluster-signer@x86_64-linux`; the captured push output (`NO_COLOR=1`, piped) carries the `attested … on x86_64-linux for CI (…)` line, with no colour codes.
 
 ## Phases
 
-- [ ] Phase 1 — publish filed blocks regardless of local passes: `crates/greengate-runtime/src/attest.rs`, `crates/greengate-runtime/src/dispatch.rs`, `changes/fix-land-publishes-cluster-block.md`
+- [x] Phase 1 — publish filed blocks regardless of local passes: `crates/greengate-runtime/src/attest.rs`, `crates/greengate-runtime/src/dispatch.rs`, `changes/fix-land-publishes-cluster-block.md`
 
 ## Decision log
 

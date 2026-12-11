@@ -195,6 +195,16 @@ pub fn attest_push_per_tip(
     if remote.is_empty() || !enabled(settings) {
         return;
     }
+    // Nothing to sign or publish: no gate vouched on any tip, and no signer
+    // block to publish. Said before the key check, so a push that attests
+    // nothing never complains about a missing key.
+    let idle = cluster_gates.is_empty()
+        && refs
+            .iter()
+            .all(|r| is_zero(&r.local_oid) || gates_for(&r.local_oid).is_empty());
+    if idle && crate::cluster::in_cluster_signer().is_none() {
+        return;
+    }
     let Some(key) = key_path() else { return };
     if !key.exists() {
         crate::config::complain(
@@ -211,7 +221,7 @@ pub fn attest_push_per_tip(
     let mut input_blocks: Vec<(String, String)> = Vec::new();
     let mut linux_signed: Vec<String> = Vec::new();
     let (mut n_inputs, mut n_canon) = (0, 0);
-    // Read once, and only for a tip the cluster proved something on.
+    // The `in-cluster` setting, read once, on the first tip that is not a deletion.
     let in_cluster = std::cell::OnceCell::new();
     for r in refs {
         if is_zero(&r.local_oid) {
@@ -245,11 +255,8 @@ pub fn attest_push_per_tip(
         // (ADR-0015).
         if signer_on {
             for signed in filed_signer_blocks(&tree) {
-                let (covered, rest): (Vec<String>, Vec<String>) = proved_here
-                    .into_iter()
-                    .partition(|g| signed.gates.contains(g));
-                proved_here = rest;
-                for name in covered.into_iter().chain(signed.gates.iter().cloned()) {
+                proved_here.retain(|g| !signed.gates.contains(g));
+                for name in signed.gates.iter().cloned() {
                     if !linux_signed.contains(&name) {
                         linux_signed.push(name);
                     }
