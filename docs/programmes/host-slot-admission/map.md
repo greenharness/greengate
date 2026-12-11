@@ -77,10 +77,13 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 ## Handoff
 
 2026-12-11 CET, hand drive (the map has no front matter, so the tick skips it).
-t39 closed (#684: `slot run --detach`, `why` on timeout rows), unreleased:
-filed t42 (the release), and t41 (the recount, due 12-18) now waits on it.
-t40 (relais's cumulative admission budget) is running in its own session.
-Next: t42, then t41 on its due date. `waits.jsonl` lives under
+Closed t39 (#684), t42 (greengate 6.16.0, installed 14:16 +0100) and t40
+(relais v0.108.0, #847; installed here 13:38Z by the driver). The build work
+for the Destination is done; what is left is the two week-after counts, t41
+(`slot run`) and t43 (relais), both due 2026-12-18. Two follow-ups that sit
+outside the Destination went to the decisions follow-ups programme: npm's
+publish step reads a Sigstore 500 as a lost version, and a worktree sweep
+removed a live ticket's worktree. `waits.jsonl` lives under
 `~/.local/state/greenharness-slots/` now; the tickets that still name
 `/tmp/greenharness-slots-501/waits.jsonl` mean that file.
 
@@ -101,7 +104,11 @@ Steps left to the person: none.
   it flags `slot run --now` (t11 Phase 6).
 
 - Why the real pre-commit gate alone reproduced the `slot_run` race 4 of 4 (f15), where the test alone did not.
-- Release coordination when several sessions release greengate at once. A version claim might avoid the 5.6.0/6.0.0 collisions seen this wave.
+- Release coordination when several sessions release greengate at once. A version claim might avoid the 5.6.0/6.0.0 collisions seen this wave. t42 avoided one with 6.15.2 by a cross-session message and tagging only after the other Release run concluded.
+
+- relais's worker launch no longer charges time inside `gate.admit` before
+  the first `Queued`, so a coordinator that never answers has no bound there
+  (t40's residual, low).
 
 ## Out of scope
 
