@@ -1,7 +1,7 @@
 //! `amont slot run` and `amont slots` (ADR-0014): the host slots for any
 //! command, and who holds them.
 //!
-//! `amont slot run [--weight N] [--max-wait S | --now] -- <cmd…>` waits for a
+//! `amont slot run [--weight N] [--max-wait S | --now | --detach] -- <cmd…>` waits for a
 //! slot, runs the command with `GREENHARNESS_HOST_SLOT=held:<lease>` (a nested
 //! one passes the inherited marker through), passes its exit
 //! status through and frees the slot when the command exits. The wrapper
@@ -203,6 +203,10 @@ pub const QUEUE_FAILED_EXIT: i32 = 74;
 /// wrapped command is never killed while it is still queued.
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
+/// Set in a detached worker's environment: its log is read later, so it does
+/// not advise the reader to detach.
+const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
+
 /// The `--max-wait` of a detached worker: it is not under the Bash tool's
 /// 120 s, so it waits as long as a full line plausibly takes (t08: a long wait
 /// in a full line, p95 under half an hour).
@@ -212,7 +216,7 @@ pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(1800);
 /// `"$@"`, never spliced into the script), forwards TERM to it, and writes the
 /// exit marker on a line of its own for every end.
 #[cfg(unix)]
-const DETACH_SCRIPT: &str = r#"printf 'slot run queued\n'
+const DETACH_SCRIPT: &str = r#"printf 'slot run queued, pid %s\n' "$$"
 "$@" &
 c=$!
 trap 'kill -TERM "$c" 2>/dev/null' TERM
@@ -226,7 +230,7 @@ exit "$rc""#;
 /// its parent watch stays off, and return at once. The log path is the only
 /// thing on stdout.
 #[cfg(unix)]
-fn detach(weight: u32, max_wait: u64, program: &OsString, rest: &[OsString]) -> i32 {
+fn detach(weight: u32, max_wait: Duration, program: &OsString, rest: &[OsString]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let dir = greenharness_slots::dir().join("detached");
@@ -269,7 +273,8 @@ fn detach(weight: u32, max_wait: u64, program: &OsString, rest: &[OsString]) -> 
         .arg("sh")
         .arg(exe)
         .args(["slot", "run", "--weight", &weight.to_string()])
-        .args(["--max-wait", &max_wait.to_string(), "--"])
+        .args(["--max-wait", &max_wait.as_secs().to_string(), "--"])
+        .env(DETACHED_ENV, "1")
         .arg(program)
         .args(rest)
         .stdin(std::process::Stdio::null())
@@ -279,7 +284,8 @@ fn detach(weight: u32, max_wait: u64, program: &OsString, rest: &[OsString]) -> 
         .spawn();
     match child {
         Ok(child) => {
-            println!("{}", log.display());
+            // Best-effort: a closed stdout must not panic after the worker started.
+            let _ = writeln!(std::io::stdout(), "{}", log.display());
             eprintln!(
                 "{BIN}: detached, pid {}; follow: tail -f {}",
                 child.id(),
@@ -296,7 +302,7 @@ fn detach(weight: u32, max_wait: u64, program: &OsString, rest: &[OsString]) -> 
 }
 
 #[cfg(not(unix))]
-fn detach(_: u32, _: u64, _: &OsString, _: &[OsString]) -> i32 {
+fn detach(_: u32, _: Duration, _: &OsString, _: &[OsString]) -> i32 {
     eprintln!("{BIN}: --detach is for Unix hosts");
     2
 }
@@ -316,7 +322,7 @@ fn prune_logs(dir: &std::path::Path) {
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > week);
         if old && entry.path().extension().is_some_and(|e| e == "log") {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = std::fs::remove_file(entry.path()); // best-effort: a stale log is pruned next time
         }
     }
 }
@@ -331,7 +337,7 @@ pub fn slot_command(args: &[OsString]) -> i32 {
         Some("promote") => promote(&own[1..], cmd),
         _ => {
             eprintln!(
-                "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now] -- <command…>"
+                "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now | --detach] -- <command…>"
             );
             eprintln!("       {BIN} slot promote <id> --reason <text> [--to N]");
             2
@@ -675,8 +681,8 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         }
     };
     let max_wait = match value(own, "--max-wait").map(str::parse::<u64>) {
-        None => DEFAULT_MAX_WAIT,
-        Some(Ok(s)) => Duration::from_secs(s),
+        None => None,
+        Some(Ok(s)) => Some(Duration::from_secs(s)),
         Some(Err(_)) => {
             eprintln!("{BIN}: --max-wait is a whole number of seconds");
             return 2;
@@ -701,19 +707,18 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
     }
     let now = value(own, "--now").is_some();
     if now && value(own, "--detach").is_some() {
-        eprintln!("{BIN}: --detach cannot be used with --now: --now never queues; drop --detach");
+        eprintln!("{BIN}: --detach cannot be used with --now");
+        eprintln!("  --now never queues: drop --detach, or drop --now to keep your place");
         return 2;
     }
     if value(own, "--detach").is_some() {
-        let max = value(own, "--max-wait")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(DETACHED_MAX_WAIT.as_secs());
-        return detach(weight, max, program, rest);
+        return detach(weight, max_wait.unwrap_or(DETACHED_MAX_WAIT), program, rest);
     }
     if now && value(own, "--max-wait").is_some() {
         eprintln!("{BIN}: --now skips the queue, so --max-wait has nothing to bound");
         return 2;
     }
+    let max_wait = max_wait.unwrap_or(DEFAULT_MAX_WAIT);
     let label: String = std::iter::once(program)
         .chain(rest.iter().take(2))
         .map(|a| a.to_string_lossy().into_owned())
@@ -864,9 +869,9 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                     say_err(&format!(
                         "  `{label}` did not run (exit {BUSY_EXIT}); retry later, or pass --now to skip the queue"
                     ));
-                    say_err(&format!(
-                        "  or keep your place without waiting here: {BIN} slot run --detach -- <cmd>"
-                    ));
+                    if std::env::var_os(DETACHED_ENV).is_none() {
+                        say_err(&format!("  rerun with: {BIN} slot run --detach -- <cmd>"));
+                    }
                     BUSY_EXIT
                 }
             };

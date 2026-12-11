@@ -58,7 +58,7 @@ exited <code>` for every exit (the 75 timeout included); the line is absent
 while the run is live and after SIGKILL (`kill -0 <pid>` tells which). An
 explicit `--max-wait` beats the 1800 s default given to a detached worker
 (the t08 p95 of a full line's wait is under that). The worker keeps its place:
-it is a normal waiter. A foreground timeout's message adds `rerun with: slot
+it is a normal waiter. A foreground timeout's message adds `rerun with: greengate slot
 run --detach -- <cmd>`. A `timeout` row of `slot run` carries `"why"`, the last
 poll's `WaitReason::describe` (`slots full 3/3`, `load …`, `ramp`, `2 ahead`),
 absent when no poll decided one (`--max-wait 0`). Rows are additive and only
@@ -81,6 +81,6 @@ the 1800 s default.
 - 2026-12-11 — chosen: a detached wait (the ticket's first option). A stall rule or a longer default cannot help a foreground tool call killed at 120 s; a detached worker is not bound by it.
 ## Observed
 
-- `cargo test --test it detached`: 4 tests ok (log + argv with a quote + exit 3; timeout `exited 75` with `why` `slots full 1/1`; `--now` refused with exit 2; three queued workers admitted in order, `kill -TERM <pid>` ends `exited 143`). `slot_run` suite 28 ok before the order test.
+- Run by name, the three new `slot_run` tests pass: `a_detached_run_logs_the_command_and_its_exit` (log: `queued, pid`, the argument `a b'c`, `exited 3`), `a_detached_timeout_logs_75_and_the_row_carries_why` (`exited 75`, row `why` `slots full 1/1`, no hint in a worker's log, `--now` and `--on-timeout run` exit 2), `detached_runs_keep_their_order_and_a_kill_leaves_the_line` (two queued workers run in order, a third killed with TERM ends `exited 143`). The foreground timeout test asserts the `rerun with:` hint. The whole `slot_run` file: 98 tests with the detach filter, ok.
 
 <!-- panel: repos=greengate reviewers=backend,language,tui,unix body-sha=7372f13a8e5d -->

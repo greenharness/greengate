@@ -249,6 +249,11 @@ fn a_timed_out_wait_exits_75_without_running_anything() {
         text(&out)
     );
     assert!(
+        text(&out).contains("rerun with: greengate slot run --detach -- <cmd>"),
+        "{}",
+        text(&out)
+    );
+    assert!(
         text(&out).contains("pass --now to skip the queue"),
         "{}",
         text(&out)
@@ -1318,7 +1323,7 @@ fn detached_log(path: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let log = std::fs::read_to_string(path).unwrap_or_default();
-        if log.contains("\nslot run exited ") {
+        if log.contains("\nslot run exited ") && log.ends_with('\n') {
             return log;
         }
         assert!(Instant::now() < deadline, "no exit line in {path}: {log}");
@@ -1354,7 +1359,7 @@ fn a_detached_run_logs_the_command_and_its_exit() {
         "{path}"
     );
     let log = detached_log(&path);
-    assert!(log.starts_with("slot run queued\n"), "{log}");
+    assert!(log.starts_with("slot run queued, pid "), "{log}");
     assert!(log.contains("a b'c\n"), "{log}");
     assert!(log.ends_with("\nslot run exited 3\n"), "{log}");
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
@@ -1378,6 +1383,10 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
     let log = detached_log(&path);
     assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
     assert!(log.contains("no host slot within --max-wait 1s"), "{log}");
+    assert!(
+        !log.contains("rerun with"),
+        "a worker's log advises nothing: {log}"
+    );
     let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
     assert!(waits.contains("\"why\":\"slots full 1/1\""), "{waits}");
     let both = amont(&slots, &["slot", "run", "--detach", "--now", "--", "true"])
@@ -1385,6 +1394,21 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
         .expect("both");
     assert_eq!(both.status.code(), Some(2), "{}", text(&both));
     assert!(text(&both).contains("--detach cannot be used with --now"));
+    let flag = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--detach",
+            "--on-timeout",
+            "run",
+            "--",
+            "true",
+        ],
+    )
+    .output()
+    .expect("flag");
+    assert_eq!(flag.status.code(), Some(2), "{}", text(&flag));
     let _ = holder.kill(); // best-effort: the holder is not under test
     let _ = holder.wait(); // best-effort: reap the killed holder
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
@@ -1396,7 +1420,7 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
 fn detached_runs_keep_their_order_and_a_kill_leaves_the_line() {
     let slots = slot_dir("detach-order");
     let order = slots.join("order");
-    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "4"]);
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "8"]);
     until_held(&slots);
     let mut logs = Vec::new();
     for (n, word) in ["one", "two"].iter().enumerate() {

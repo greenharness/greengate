@@ -48,7 +48,7 @@ small `sh` wrapper in its own process group (stdin `/dev/null`, SIGHUP ignored
 so the parent watch is off), prints the log path alone on stdout and exits 0.
 The log starts `slot run queued` and ends `slot run exited <code>` (75 on a
 timeout, 143 after `kill <pid>`, which leaves the line); logs older than 7 days
-are pruned. A foreground timeout now says `rerun with --detach`. The worker's
+are pruned. A foreground timeout now says `rerun with: greengate slot run --detach -- <cmd>`. The worker's
 `--max-wait` defaults to 1800 s.
 
 The refusal reason: a `slot run` `timeout` row carries `"why"` (the last poll's
@@ -57,8 +57,8 @@ Hook rows (`host_slots.rs`) do not carry it yet.
 
 Plan: [slot-run-detach](../../plans/2026-12-11-slot-run-detach.md). Release and
 the workday recount (target: 0 foreground ceilings with a grant in the wait,
-once callers use `--detach`) follow: the recount belongs to the release's
-measure, not to this ticket.
+once callers use `--detach`) follow: the recount is
+[t41](t41-count-slot-run-after-detach.md).
 
 Follow-ups: callers (agents, greenbelay's advice) must learn to pass
 `--detach`; the 1800 s default is a plan estimate, recheck against a detached
