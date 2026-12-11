@@ -100,6 +100,7 @@ lint:
 	@python3 -I scripts/test_release_manifest.py
 	@python3 -I scripts/test_release_order.py
 	@sh scripts/test_publish_crates.sh
+	@sh scripts/test_publish_npm.sh
 
 # Clippy for the platforms this machine does not build: the CPU sampler
 # (src/proctree.rs) has a Linux module, a macOS module and a stub for the
