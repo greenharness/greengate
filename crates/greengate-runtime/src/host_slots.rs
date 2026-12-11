@@ -964,6 +964,7 @@ fn record_acquisition(
             end,
             repo: source.as_deref(),
             waited_by,
+            why: None,
         },
         1,
         jobs,

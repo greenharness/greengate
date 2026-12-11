@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 +++
@@ -34,3 +34,32 @@ inferred?
 
 One chosen change with its reason, built and released, then a recount of a
 workday: `slot run` timeouts with a grant during the wait, target 0.
+
+## Resolution
+
+gist: `slot run --detach` queues a worker that keeps its place (max wait 1800 s) and logs to a file; a timeout row carries `why`.
+
+Chosen: the detached wait. A stall rule or a longer default cannot help a
+caller the Bash tool kills at 120 s, and the 15 timeouts of 2026-12-10 were all
+that caller re-queueing at the back after exit 75. `greengate slot run --detach
+[--weight N] [--max-wait S] -- cmd` (Unix) creates
+`<slots dir>/detached/<ts>-<pid>.log` (mode 0600), starts the same run under a
+small `sh` wrapper in its own process group (stdin `/dev/null`, SIGHUP ignored
+so the parent watch is off), prints the log path alone on stdout and exits 0.
+The log starts `slot run queued` and ends `slot run exited <code>` (75 on a
+timeout, 143 after `kill <pid>`, which leaves the line); logs older than 7 days
+are pruned. A foreground timeout now says `rerun with: greengate slot run --detach -- <cmd>`. The worker's
+`--max-wait` defaults to 1800 s.
+
+The refusal reason: a `slot run` `timeout` row carries `"why"` (the last poll's
+`slots full 3/3`, `load …`, `ramp`, `N ahead`), absent when no poll decided one.
+Hook rows (`host_slots.rs`) do not carry it yet.
+
+Plan: [slot-run-detach](../../plans/2026-12-11-slot-run-detach.md). Release and
+the workday recount (target: 0 foreground ceilings with a grant in the wait,
+once callers use `--detach`) follow: the recount is
+[t41](t41-count-slot-run-after-detach.md).
+
+Follow-ups: callers (agents, greenbelay's advice) must learn to pass
+`--detach`; the 1800 s default is a plan estimate, recheck against a detached
+workday's wait times.

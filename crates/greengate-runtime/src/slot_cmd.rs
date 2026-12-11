@@ -1,7 +1,7 @@
 //! `amont slot run` and `amont slots` (ADR-0014): the host slots for any
 //! command, and who holds them.
 //!
-//! `amont slot run [--weight N] [--max-wait S | --now] -- <cmd…>` waits for a
+//! `amont slot run [--weight N] [--max-wait S | --now | --detach] -- <cmd…>` waits for a
 //! slot, runs the command with `GREENHARNESS_HOST_SLOT=held:<lease>` (a nested
 //! one passes the inherited marker through), passes its exit
 //! status through and frees the slot when the command exits. The wrapper
@@ -10,7 +10,8 @@
 //! run, when `--max-wait` runs out (default 90 s, under Claude Code's 120 s
 //! Bash timeout); a wait has no stall window (ADR-0022). `--now`
 //! skips the queue up front: the command runs at once, unqueued, journalled
-//! `now`.
+//! `now`. `--detach` queues the same run as a worker (its own process group,
+//! SIGHUP ignored, `--max-wait` 1800) and returns 0 with its log path (t39).
 //!
 //! The run ends with its parent. It reads its parent's pid at the top of
 //! [`slot_command`] and, while it waits and while the command runs, notices
@@ -202,6 +203,130 @@ pub const QUEUE_FAILED_EXIT: i32 = 74;
 /// wrapped command is never killed while it is still queued.
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
+/// Set in a detached worker's environment: its log is read later, so it does
+/// not advise the reader to detach. The wrapped command and any nested
+/// `slot run` inherit it.
+const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
+
+/// The `--max-wait` of a detached worker: it is not under the Bash tool's
+/// 120 s, so it waits as long as a full line plausibly takes (t08: a long wait
+/// in a full line, p95 under half an hour).
+pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(1800);
+
+/// The detached worker's shell: runs the whole `slot run` (its argv as
+/// `"$@"`, never spliced into the script), forwards TERM to it, and writes the
+/// exit marker on a line of its own for every end.
+#[cfg(unix)]
+const DETACH_SCRIPT: &str = r#"printf 'slot run queued, pid %s\n' "$$"
+"$@" &
+c=$!
+trap 'kill -TERM "$c" 2>/dev/null' TERM
+wait "$c"; rc=$?
+while kill -0 "$c" 2>/dev/null; do wait "$c"; rc=$?; done
+printf '\nslot run exited %s\n' "$rc"
+exit "$rc""#;
+
+/// `slot run --detach`: start the same run as a worker in its own process
+/// group, stdin on /dev/null and stdout and stderr on a log, SIGHUP ignored so
+/// its parent watch stays off, and return at once. The log path is the only
+/// thing on stdout.
+#[cfg(unix)]
+fn detach(weight: u32, max_wait: Duration, program: &OsString, rest: &[OsString]) -> i32 {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    let dir = greenharness_slots::dir().join("detached");
+    let failed = |what: &str, e: &dyn std::fmt::Display| {
+        eprintln!("{BIN}: --detach: {what}: {e}");
+        QUEUE_FAILED_EXIT
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return failed("cannot create the log directory", &e);
+    }
+    prune_logs(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let log = dir.join(format!("{ts}-{}.log", std::process::id()));
+    let file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&log)
+    {
+        Ok(f) => f,
+        Err(e) => return failed("cannot create the log", &e),
+    };
+    let (out, err) = match (file.try_clone(), file.try_clone()) {
+        (Ok(o), Ok(e)) => (o, e),
+        (Err(e), _) | (_, Err(e)) => return failed("cannot open the log", &e),
+    };
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return failed("cannot find this program", &e),
+    };
+    // The worker (and its command) inherit the ignore, as under `nohup`: it
+    // is what turns the worker's parent watch off.
+    // SAFETY: setting a disposition; this process is about to return.
+    unsafe { libc_signal(SIGHUP, SIG_IGN) };
+    let child = Command::new("sh")
+        .arg("-c")
+        .arg(DETACH_SCRIPT)
+        .arg("sh")
+        .arg(exe)
+        .args(["slot", "run", "--weight", &weight.to_string()])
+        .args(["--max-wait", &max_wait.as_secs().to_string(), "--"])
+        .env(DETACHED_ENV, "1")
+        .arg(program)
+        .args(rest)
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .process_group(0)
+        .spawn();
+    match child {
+        Ok(child) => {
+            let _ = writeln!(std::io::stdout(), "{}", log.display()); // best-effort: a closed stdout must not panic after the worker started
+            eprintln!(
+                "{BIN}: detached, pid {}; follow: tail -f {}",
+                child.id(),
+                log.display()
+            );
+            eprintln!(
+                "  done when the log ends `slot run exited <code>`; cancel: kill {}",
+                child.id()
+            );
+            0
+        }
+        Err(e) => failed("cannot start the worker", &e),
+    }
+}
+
+#[cfg(not(unix))]
+fn detach(_: u32, _: Duration, _: &OsString, _: &[OsString]) -> i32 {
+    eprintln!("{BIN}: --detach is for Unix hosts");
+    2
+}
+
+/// Remove detached logs untouched for a week; every failure is ignored.
+#[cfg(unix)]
+fn prune_logs(dir: &std::path::Path) {
+    let week = Duration::from_secs(7 * 24 * 3600);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > week);
+        if old && entry.path().extension().is_some_and(|e| e == "log") {
+            let _ = std::fs::remove_file(entry.path()); // best-effort: a stale log is pruned next time
+        }
+    }
+}
+
 /// `amont slot <args>`.
 pub fn slot_command(args: &[OsString]) -> i32 {
     // Before any other work: the baseline the parent watch compares against.
@@ -212,7 +337,7 @@ pub fn slot_command(args: &[OsString]) -> i32 {
         Some("promote") => promote(&own[1..], cmd),
         _ => {
             eprintln!(
-                "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now] -- <command…>"
+                "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now | --detach] -- <command…>"
             );
             eprintln!("       {BIN} slot promote <id> --reason <text> [--to N]");
             2
@@ -447,7 +572,7 @@ pub fn split_at_dashes(args: &[OsString]) -> (&[OsString], &[OsString]) {
 const RUN_VALUED: &[&str] = &["--weight", "--max-wait", "--on-timeout"];
 
 /// The flags `slot run` takes alone; given, their value is `"true"`.
-const RUN_SWITCHES: &[&str] = &["--now"];
+const RUN_SWITCHES: &[&str] = &["--now", "--detach"];
 
 /// The flags `slot promote` takes, each with a value.
 const PROMOTE_VALUED: &[&str] = &["--reason", "--to"];
@@ -556,8 +681,8 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         }
     };
     let max_wait = match value(own, "--max-wait").map(str::parse::<u64>) {
-        None => DEFAULT_MAX_WAIT,
-        Some(Ok(s)) => Duration::from_secs(s),
+        None => None,
+        Some(Ok(s)) => Some(Duration::from_secs(s)),
         Some(Err(_)) => {
             eprintln!("{BIN}: --max-wait is a whole number of seconds");
             return 2;
@@ -581,10 +706,19 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         }
     }
     let now = value(own, "--now").is_some();
+    if now && value(own, "--detach").is_some() {
+        eprintln!("{BIN}: --detach cannot be used with --now");
+        eprintln!("  --now never queues: drop --detach, or drop --now to keep your place");
+        return 2;
+    }
+    if value(own, "--detach").is_some() {
+        return detach(weight, max_wait.unwrap_or(DETACHED_MAX_WAIT), program, rest);
+    }
     if now && value(own, "--max-wait").is_some() {
         eprintln!("{BIN}: --now skips the queue, so --max-wait has nothing to bound");
         return 2;
     }
+    let max_wait = max_wait.unwrap_or(DEFAULT_MAX_WAIT);
     let label: String = std::iter::once(program)
         .chain(rest.iter().take(2))
         .map(|a| a.to_string_lossy().into_owned())
@@ -616,7 +750,8 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
     let record = |waited: u128,
                   outcome: &str,
                   end: Option<greenharness_slots::WaitEnd>,
-                  waited_by: Option<greenharness_slots::WaitedBy>| {
+                  waited_by: Option<greenharness_slots::WaitedBy>,
+                  why: Option<&str>| {
         greenharness_slots::record_wait_named(
             &dir,
             SLOT_RUN_HOLDER,
@@ -625,6 +760,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                 cores: Some(machine.cores),
                 end,
                 waited_by,
+                why,
                 ..greenharness_slots::WaitContext::default()
             },
             weight,
@@ -634,7 +770,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         );
     };
     if now {
-        record(0, "now", None, None);
+        record(0, "now", None, None, None);
         return spawn_and_say(program, rest, Launch::Unqueued, Some(jobs), &label, watch);
     }
     // A marker that names no live lease queues like none, said once.
@@ -664,11 +800,14 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         ceiling: max_wait,
     };
     let mut last_said: Option<Instant> = None;
+    // What the last poll said held this wait, for the row of a wait that ends.
+    let mut last_why: Option<String> = None;
     let id = waiter.id().to_string();
     let ended = greenharness_slots::wait_in_line_paced(
         waiter,
         bounds,
         |queue| {
+            last_why = queue.reason.map(|r| r.describe());
             let due = last_said.map_or(true, |t| t.elapsed() >= Duration::from_secs(30));
             if due && (!queue.holders.is_empty() || queue.unknown > 0) {
                 say_err(&format!("{BIN}: {}", crate::host_slots::behind(queue)));
@@ -699,7 +838,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             lease
         }
         Err(greenharness_slots::Ended::Caller(stop)) => {
-            record(waited, "orphaned", None, None);
+            record(waited, "orphaned", None, None, None);
             say_err(&format!(
                 "{BIN}: {}; left the line for '{label}', nothing ran",
                 stop.cause()
@@ -707,7 +846,13 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             return stop.exit_code();
         }
         Err(greenharness_slots::Ended::Line(end)) => {
-            record(waited, "timeout", Some(end.end()), None);
+            record(
+                waited,
+                "timeout",
+                Some(end.end()),
+                None,
+                last_why.as_deref(),
+            );
             say_err(&format!("{BIN}: {}", end_message(&end, max_wait)));
             return match end {
                 // A broken queue is not a busy host: retrying the same
@@ -724,12 +869,15 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                     say_err(&format!(
                         "  `{label}` did not run (exit {BUSY_EXIT}); retry later, or pass --now to skip the queue"
                     ));
+                    if std::env::var_os(DETACHED_ENV).is_none() {
+                        say_err(&format!("  rerun with: {BIN} slot run --detach -- <cmd>"));
+                    }
                     BUSY_EXIT
                 }
             };
         }
     };
-    record(waited, "admitted", None, Some(lease.waited_by()));
+    record(waited, "admitted", None, Some(lease.waited_by()), None);
     if let Some(stop) = watch.check() {
         drop(lease);
         say_err(&format!(

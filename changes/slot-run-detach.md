@@ -1,0 +1,1 @@
+`greengate slot run --detach -- <cmd>` queues the command as a worker that keeps its place in line (max wait 1800 s), prints its log path and exits 0; the log ends `slot run exited <code>`. A `slot run` wait that ends now journals `why` (`slots full 3/3`, `load …`, `ramp`, `N ahead`). The readers of `waits.jsonl` (`greengate slots`, the relais journal reader) take unknown keys.

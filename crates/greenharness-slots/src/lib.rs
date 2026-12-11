@@ -1618,6 +1618,10 @@ pub struct WaitContext<'a> {
     /// `"reason"` (the dominant one) and the four `"*_ms"` fields; `None`
     /// writes none of them.
     pub waited_by: Option<WaitedBy>,
+    /// What the last poll said held a wait that did not admit
+    /// ([`WaitReason::describe`], e.g. `slots full 3/3`), written as `"why"`;
+    /// `None` writes nothing (t39).
+    pub why: Option<&'a str>,
 }
 
 /// Why a wait ended without a slot: the line stalled, the caller's hard
@@ -1718,8 +1722,11 @@ pub fn record_wait_named(
     let end = context
         .end
         .map_or(String::new(), |e| format!(",\"end\":\"{}\"", e.as_str()));
+    let why = context
+        .why
+        .map_or(String::new(), |w| format!(",\"why\":\"{}\"", escape(w)));
     let line = format!(
-        "{{\"at_ms\":{},\"tool\":\"{}\"{name},\"pid\":{}{session}{repo},\"weight\":{weight}{jobs}{cap}{reason},\"cores\":{line_cores}{held},\"waited_ms\":{waited_ms},\"load1\":{load},\"outcome\":\"{}\"{end}{rehearsal}{prestage}}}\n",
+        "{{\"at_ms\":{},\"tool\":\"{}\"{name},\"pid\":{}{session}{repo},\"weight\":{weight}{jobs}{cap}{reason},\"cores\":{line_cores}{held},\"waited_ms\":{waited_ms},\"load1\":{load},\"outcome\":\"{}\"{end}{why}{rehearsal}{prestage}}}\n",
         now_ms(),
         escape(tool),
         std::process::id(),
@@ -3129,6 +3136,7 @@ mod tests {
             &dir,
             "amont",
             WaitContext {
+                why: None,
                 name: Some("cargo-test"),
                 place: WaitPlace::Prestage,
                 cap: Some(3),
@@ -3543,6 +3551,7 @@ mod tests {
             &dir,
             "t",
             WaitContext {
+                why: None,
                 end: Some(WaitEnd::Stalled),
                 ..WaitContext::default()
             },
@@ -4081,6 +4090,7 @@ mod tests {
             &dir,
             "t",
             WaitContext {
+                why: None,
                 name: Some(&name),
                 ..WaitContext::default()
             },
@@ -4144,6 +4154,7 @@ mod tests {
             &dir,
             "t",
             WaitContext {
+                why: None,
                 repo: Some("/w/snap \"q\"\nnext"),
                 ..WaitContext::default()
             },
@@ -4196,6 +4207,7 @@ mod tests {
                             &dir,
                             "t",
                             WaitContext {
+                                why: None,
                                 repo: Some(&long),
                                 ..WaitContext::default()
                             },
