@@ -9,7 +9,8 @@ due = "2026-12-18"
 
 ## Question
 
-A week after the greengate release that carries `slot run --detach` (t39),
+A week after the greengate release that carries `slot run --detach` (t39:
+greengate 6.16.0, installed here 2026-12-11 14:16 +0100, t42),
 count one workday (08:00 to 20:00 CET) of `~/.local/state/greenharness-slots/waits.jsonl`:
 foreground `slot run` rows with `end: ceiling` and a grant between `at_ms -
 waited_ms` and `at_ms` (t08's test; 15 on 2026-12-10, target 0 for callers that
