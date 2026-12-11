@@ -515,9 +515,9 @@ mod tests {
         );
     }
 
-    fn built_linux(size: PodSize) -> (String, Value, Pending) {
+    fn built_sized(size: Option<PodSize>) -> (String, Value, Pending) {
         let mut record = sample(&workflow_name("7-00000000000000aa-0"));
-        record.gates[0].size = Some(size);
+        record.gates[0].size = size;
         record.tree = "a".repeat(40);
         let plan = Plan {
             config: &config(),
@@ -528,6 +528,10 @@ mod tests {
         let json = workflow_json(&plan);
         let doc = crate::json_read::parse(&json).expect("the Workflow is JSON");
         (json, doc, record)
+    }
+
+    fn built_linux(size: PodSize) -> (String, Value, Pending) {
+        built_sized(Some(size))
     }
 
     /// A linux gate's pod totals what it asked: `main` the memory less the
@@ -580,7 +584,7 @@ mod tests {
     #[test]
     fn the_signer_reads_a_linux_workflow_like_any_other() {
         let (_, linux, record) = built_linux(PodSize { cpu: 4, mem_gib: 8 });
-        let (_, small, _) = built_linux(PodSize::DEFAULT);
+        let (_, plain, _) = built_sized(None);
         let read = |wf: &Value| {
             let (tree, gates) = super::super::sign::submitted(wf).expect("a submitted Workflow");
             (
@@ -591,7 +595,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
-        assert_eq!(read(&linux), read(&small));
+        assert_eq!(read(&linux), read(&plain));
         assert_eq!(read(&linux).0, record.tree);
     }
 
@@ -600,11 +604,11 @@ mod tests {
     #[test]
     fn main_plus_wait_is_the_declared_memory() {
         for gib in 1..=PodSize::MAX_MEM_GIB {
-            let r = work_resources(Some(PodSize {
+            let resources = work_resources(Some(PodSize {
                 cpu: 1,
                 mem_gib: gib,
             }));
-            let mib: u32 = r
+            let mib: u32 = resources
                 .split("\"memory\":\"")
                 .nth(1)
                 .and_then(|t| t.split("Mi").next())

@@ -3686,18 +3686,24 @@ mod tests {
     /// bad size a parse error that says what to write.
     #[test]
     fn platform_linux_takes_a_pod_size() {
-        let d = usable(&one(
+        let declared = usable(&one(
             "pre-push linux-suite * block platform=x86_64-linux cargo test",
         ))
         .clone();
-        assert_eq!(d.runs_on, RunsOn::Linux(PodSize::DEFAULT));
-        assert_eq!((d.program.as_str(), d.args.len()), ("cargo", 1));
+        assert_eq!(declared.runs_on, RunsOn::Linux(PodSize::DEFAULT));
+        assert_eq!(
+            (declared.program.as_str(), declared.args.len()),
+            ("cargo", 1)
+        );
         let line = one(
             "pre-push linux-suite * block platform=x86_64-linux cpu=4 memory=8Gi heavy cargo test",
         );
-        let d = usable(&line);
-        assert_eq!(d.runs_on, RunsOn::Linux(PodSize { cpu: 4, mem_gib: 8 }));
-        assert!(d.heavy && d.program == "cargo");
+        let declared = usable(&line);
+        assert_eq!(
+            declared.runs_on,
+            RunsOn::Linux(PodSize { cpu: 4, mem_gib: 8 })
+        );
+        assert!(declared.heavy && declared.program == "cargo");
         let bad = |l: &str| match why(&one(l)) {
             ParseError::BadPodSize(w) => w,
             other => panic!("{l}: {other:?}"),
