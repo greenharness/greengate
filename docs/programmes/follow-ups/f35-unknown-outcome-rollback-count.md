@@ -24,25 +24,50 @@ Three numbers (lands with owed gates, lands that printed `did not pass`, the `un
 
 ## Resolution
 
-gist: keep — 0 of 33 non-refused lands that printed `did not pass` said `unknown` (0%, under the 5% bar); the only real `unknown` lines were on 2 refused lands.
+gist: keep — 0 of 34 non-refused lands that printed `did not pass` said `unknown` (0%, under the 5% bar); the only real `unknown` lines were on 2 refused lands.
 
-Counted on 2026-12-11 at about 23:00 +01:00 (lands were still running, so a rerun reads more), from 6.11.0's tag (2026-12-04 07:47 +01:00) on.
+Counted on 2026-12-11 at about 23:15 +01:00, from 6.11.0's tag (2026-12-04 07:47 +01:00) on. Lands were still running, so a rerun reads more.
 
-| | receipts | transcripts |
+| | receipts (2026-12-10 to 2026-12-11) | transcripts (2026-12-04 to 2026-12-11) |
 |---|---|---|
-| lands with owed gates (non-refused) | 38 | not visible |
-| non-refused lands that printed `did not pass` | 6 | 33 |
+| non-refused lands with owed gates | 38 | not visible |
+| non-refused lands that printed `did not pass` | 6 | 34 |
 | of those, any `unknown` | 0 (0%) | 0 (0%) |
 | refused lands with `did not pass` / with `unknown` | 0 / 0 | 7 / 2 |
 
-The outcomes among the 33: `pre-push-greenspotter-size-tree` `failed` (23), `pre-push-audit-js` `warned` (6, one land also had `pre-push-audit-rust` `warned`), `pre-push-audit-rust` `warned` (2) and `pre-push-audit-go` `warned` (2). The two refused lands with `unknown` match the backend review of #611: greenrack `v7.14.0` (2026-12-04, `audit-js` failed, `audit-rust` unknown) and sre-agent `fix/an-t104-drop-eval-key-fallback` (2026-12-10, `pytest` failed, three greenspotter gates unknown). In both, a blocking failure stopped the rehearsal before the other gates ran.
+The plan sets the bar at 5% of lands that had owed gates. The ticket measures it among the lands that printed `did not pass`. The second set is a subset of the first, so a count of zero is 0% under either denominator.
 
+The outcomes among the 34 transcript lands, as disjoint sets:
+- 22 with `pre-push-greenspotter-size-tree` `failed`;
+- 7 with `pre-push-audit-js` `warned`, 2 of them also with `pre-push-audit-rust` `warned`;
+- 3 with `pre-push-audit-rust` `warned` alone;
+- 2 with `pre-push-audit-go` `warned`.
+
+The two refused lands with `unknown` match the backend review of #611:
+- greenrack `v7.14.0` (2026-12-04): `audit-js` failed, `audit-rust` `unknown`;
+- sre-agent `fix/an-t104-drop-eval-key-fallback` (2026-12-10): `pytest` failed, three greenspotter gates `unknown`.
+
+In both, a blocking failure stopped the rehearsal before the other gates ran.
 
 Verdict: keep. No `unknown` showed up outside refused lands, so this measure names no broken side, writer or reader.
 
-Why there are two sources. Receipts (`<git-dir>/greengate/land/*.json`) live in each worktree's git dir, so a removed worktree takes its receipts with it. Receipts from 2026-12-04 to 2026-12-09 have no `gates.unpassed` field, so a writer older than 6.11.0 wrote them. Only 42 receipts carry the field, all from 2026-12-10 and 2026-12-11. So the receipts give the denominator for the lands they cover. The land output that agent sessions captured in their Claude Code transcripts covers the whole week, and it gives the `did not pass` count.
+### Why there are three sources
 
-Recipe (rerun cold). Receipts, with the field, started in the window:
+- **Receipts** (`<git-dir>/greengate/land/*.json`) live in each worktree's git dir, so a removed worktree takes its receipts with it. Receipts from 2026-12-04 to 2026-12-09 have no `gates.unpassed` field. 6.11.0 output does show in a transcript on 2026-12-04, so the lands without the field ran a greengate that did not write it, such as a repository's own older copy. Only 42 receipts carry the field, all from 2026-12-10 and 2026-12-11. They give the owed-gate denominator for the lands they cover.
+- **Transcripts.** The land output that agent sessions captured in their Claude Code transcripts gives the `did not pass` count for the whole week. It covers foreground lands only.
+- **Land logs.** A detached land writes its output to `<receipt>.log` beside its receipt. No `*/greengate/land/*.log` on this machine holds a `did not pass (` line. Detached lands whose worktree was removed are in no source.
+
+### f26's carried check
+
+f26 asked this count to read `waits.jsonl` for `marker_refused` rows with reason `bare` after the vendored greengate bump. `~/.local/state/greenharness-slots/waits.jsonl` holds 7007 rows from 2026-12-03 08:06 on, and none has outcome `marker_refused`, from any repository:
+
+```bash
+rg --no-config -c '"outcome":"marker_refused"' ~/.local/state/greenharness-slots/waits.jsonl || echo 0
+```
+
+### Recipe (rerun cold)
+
+Receipts that have the field, started in the window, without `running` ones (detached, still in flight). The bounds are local time on a +01:00 clock:
 
 ```bash
 find ~/Developer -maxdepth 10 -type d -path '*/greengate/land' | python3 -I -c '
@@ -52,18 +77,24 @@ c=collections.Counter()
 for d in sys.stdin:
   for f in glob.glob(os.path.join(d.strip(),"*.json")):
     r=json.load(open(f)); g=r.get("gates",{}); st=r.get("started",0)/1e9
-    if "unpassed" not in g or not lo<=st<hi: continue
+    if "unpassed" not in g or not lo<=st<hi or r.get("status")=="running": continue
     o=[u["outcome"] for u in g["unpassed"]]
     c[(r["status"], bool(g.get("owed")), bool(o), "unknown" in o)]+=1
 for k,v in sorted(c.items()): print(v,"status,owed,unpassed,unknown =",k)'
 ```
 
-Transcripts: save the script below as `count_transcripts.py`, then
+Land logs:
+
+```bash
+find ~/Developer -maxdepth 10 -path '*/greengate/land/*.log' -print0 | xargs -0 rg --no-config -n -F 'did not pass ('
+```
+
+Transcripts: save the script below as `~/count_transcripts.py`. It takes the file list on stdin, so one process dedupes and counts the whole list:
 
 ```bash
 cd ~/.claude/projects && find . -name '*.jsonl' -newermt 2026-12-04 -print0 \
   | xargs -0 rg --no-config -l -F 'did not pass (' \
-  | xargs python3 -I /path/to/count_transcripts.py
+  | python3 -I ~/count_transcripts.py
 ```
 
 ```python
@@ -72,7 +103,7 @@ import sys, re, json, collections, hashlib
 blk = re.compile(r'((?:gates? [^\n]{1,200} did not pass \([a-z]+\)\n)+)((?:landed|refused|unreachable|[a-z-]+) [^\n]{0,200})')
 fixture = re.compile(r'^gates? (a|b|x|X|pre-push-gate|pre-push-suite)[ ,]')
 seen = {}
-for path in sys.argv[1:]:
+for path in (l.strip() for l in sys.stdin if l.strip()):  # file list on stdin: one dedup, one count
     with open(path, errors='replace') as fh:
         for line in fh:
             if 'did not pass (' not in line: continue
@@ -103,6 +134,11 @@ for ts, verdict, gates, vline in sorted(seen.values()):
 print(dict(c))
 ```
 
-It reads tool output only (no `assistant` text), from 6.11.0's tag time on. It drops blocks that name a fixture gate from the f34 tests (`a`, `b`, `x`, `X`, `pre-push-gate`, `pre-push-suite`). It keys one land by its gate lines plus its verdict line (`landed <old>..<new> <ref>`).
+The script:
+- reads tool output only, never `assistant` text, from 6.11.0's tag time on;
+- drops blocks that name a fixture gate from the f34 tests (`a`, `b`, `x`, `X`, `pre-push-gate`, `pre-push-suite`), none of which is declared in any `greengate.conf` under `~/Developer/Perso`;
+- keys one land by its gate lines plus its verdict line (`landed <old>..<new> <ref>`).
 
-Seen in passing, not this ticket's measure: `pre-push-greenspotter-size-tree` reads `failed` on 23 lands that still landed. It is declared `warn` in `greengate.conf` in relais and in sre-agent, where those lands ran, so `landed` is right. It is a warn gate that fails on nearly every land, which deserves its own look.
+### Seen in passing
+
+Not this ticket's measure: `pre-push-greenspotter-size-tree` reads `failed` on 22 lands that still landed. It is declared `warn` in `greengate.conf` in relais and in sre-agent, where those lands ran, so `landed` is right. It is a warn gate that fails on nearly every land, which deserves its own look.
