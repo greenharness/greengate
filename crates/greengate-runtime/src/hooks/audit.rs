@@ -27,6 +27,7 @@ use crate::pushrefs::PushRef;
 use crate::ui::printable;
 
 use super::common;
+use crate::git;
 
 /// What an audit's output said, before the push's stakes are applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +54,51 @@ fn releasing(refs: &[PushRef]) -> bool {
     })
 }
 
+/// The commit a `v*` tag in this push points at, when this repository holds
+/// it: the tag object is peeled to its commit. `None` for a push with no
+/// release tag, or one whose object is not here (a rehearsal snapshot).
+fn release_commits(refs: &[PushRef]) -> Vec<String> {
+    let resolved: Vec<Option<String>> = refs
+        .iter()
+        .filter(|r| releasing(std::slice::from_ref(r)))
+        .map(|r| {
+            git::stdout(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", r.local_oid),
+            ])
+            .filter(|c| !c.is_empty())
+        })
+        .collect();
+    if resolved.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    // A ref that does not resolve beside one that does waives nothing: the
+    // null object holds no file, so the intersection is empty.
+    let mut commits: Vec<String> = resolved
+        .into_iter()
+        .map(|c| c.unwrap_or_else(|| "0".repeat(40)))
+        .collect();
+    commits.sort();
+    commits.dedup();
+    commits
+}
+
+/// Where the waivers a release was judged on came from, for the refusal.
+fn waiver_source(tagged: &[String]) -> String {
+    if tagged.is_empty() {
+        format!("the working tree (the tagged commit is not in this repository): {WAIVERS_FILE}")
+    } else {
+        let short: Vec<&str> = tagged.iter().map(|c| &c[..c.len().min(10)]).collect();
+        format!(
+            "tag commit {} ({WAIVERS_FILE}); the working tree's copy is not read for a tag — \
+             commit the file and re-tag",
+            short.join(", ")
+        )
+    }
+}
+
 /// Apply the push's stakes to the tool's report. `full` is the captured
 /// output, reprinted only when the verdict blocks — that is the moment the
 /// reader needs the table, and the only moment worth the scrollback.
@@ -67,6 +113,7 @@ fn conclude_waivable(
     releasing: bool,
     full: &str,
     waivable: bool,
+    tagged: &[String],
 ) -> Outcome {
     match report {
         Report::Clean => {
@@ -81,7 +128,14 @@ fn conclude_waivable(
             Outcome::Warned
         }
         Report::Vulnerabilities(what) => {
-            let waivers = Waivers::load(&common::repo_root(), today());
+            // A release is judged on the tagged commit's own waiver file, so
+            // the verdict does not depend on which checkout the push starts
+            // from; without a resolvable commit, the working tree answers.
+            let waivers = if tagged.is_empty() {
+                Waivers::load(&common::repo_root(), today())
+            } else {
+                Waivers::load_all(tagged, today())
+            };
             // The ids the verdict names first; the tool's report when the
             // verdict is a summary line (npm, pnpm).
             let mut ids = advisory_ids(&what.join(" "));
@@ -109,6 +163,10 @@ fn conclude_waivable(
                 for note in waivers.problems() {
                     common::warn(&format!("{tool}: {note}"));
                 }
+                common::warn(&format!(
+                    "{tool}: waivers read from {}",
+                    waiver_source(tagged)
+                ));
                 common::fail(&format!(
                     "{tool}: known vulnerabilities in the dependency tree — a v* tag \
                      does not ship with these: {}{}",
@@ -130,7 +188,7 @@ fn conclude_waivable(
             } else if all_waived {
                 common::warn(&format!(
                     "{tool}: known vulnerabilities ({}) — covered by a reviewed waiver \
-                     ({}), so a v* tag push will pass while it holds: {}",
+                     ({}), so a v* tag push will pass while it holds, provided the tagged commit contains the waiver file: {}",
                     what.join(", "),
                     waivers.file.unwrap_or(WAIVERS_FILE),
                     ids.iter()
@@ -206,11 +264,49 @@ struct Waivers {
 impl Waivers {
     fn load(root: &str, today: i64) -> Self {
         let root = std::path::Path::new(root);
-        let read = |file: &'static str| (file, std::fs::read_to_string(root.join(file)));
-        let (mut file, mut got) = read(WAIVERS_FILE);
+        Self::load_with(|file| std::fs::read_to_string(root.join(file)), today)
+    }
+
+    /// The waivers every commit holds: an id is covered only when each
+    /// tagged commit's own file waives it, so one tag never rides on another's.
+    fn load_all(commits: &[String], today: i64) -> Self {
+        let mut all = commits.iter().map(|c| Self::load_at(c, today));
+        let mut merged = all.next().unwrap_or_default();
+        for other in all {
+            for w in &mut merged.entries {
+                if w.valid && !other.covers(&w.id) {
+                    w.valid = false;
+                }
+            }
+            merged.problems.extend(other.problems);
+        }
+        merged
+    }
+
+    /// The waivers `commit` itself holds, whatever the working tree says.
+    fn load_at(commit: &str, today: i64) -> Self {
+        Self::load_with(
+            |file| {
+                let spec = format!("{commit}:{file}");
+                if !crate::git::succeeds(&["cat-file", "-e", &spec]) {
+                    return Err(std::io::ErrorKind::NotFound.into());
+                }
+                let bytes = crate::git::stdout_raw(&["show", &spec])
+                    .ok_or_else(|| std::io::Error::other("git show failed"))?;
+                String::from_utf8(bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            },
+            today,
+        )
+    }
+
+    fn load_with(read: impl Fn(&str) -> std::io::Result<String>, today: i64) -> Self {
+        let read_named = |file: &'static str| (file, read(file));
+        let (mut file, mut got) = read_named(WAIVERS_FILE);
         if matches!(&got, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            (file, got) = read(OLD_WAIVERS_FILE);
-        } else if root.join(OLD_WAIVERS_FILE).exists() {
+            (file, got) = read_named(OLD_WAIVERS_FILE);
+        } else if !matches!(read(OLD_WAIVERS_FILE), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             common::warn(&format!(
                 "{OLD_WAIVERS_FILE} is ignored: {WAIVERS_FILE} exists — \
                  delete the old file"
@@ -4196,6 +4292,12 @@ fn recorded(
     let (settings, refs) = (ctx.settings, ctx.push.get());
     let mode = AuditMode::of(refs);
     let releasing = mode == AuditMode::Release;
+    let tagged = if releasing {
+        release_commits(refs)
+    } else {
+        Vec::new()
+    };
+    let tagged = tagged.as_slice();
     if let Some(record) = fresh_for_refs(settings, ctx.audits, check, refs) {
         common::ok(
             settings,
@@ -4208,6 +4310,7 @@ fn recorded(
             releasing,
             &record.full,
             record.waivable,
+            tagged,
         );
     }
     let (outcome, concluded) = match run(ctx) {
@@ -4219,6 +4322,7 @@ fn recorded(
                 releasing,
                 &concluded.full,
                 concluded.waivable,
+                tagged,
             ),
             Some(concluded),
         ),

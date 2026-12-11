@@ -62,7 +62,7 @@ commit contains the waiver file.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-tagged-waivers.md`
+- [x] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-tagged-waivers.md`
 
 ## Decision log
 
