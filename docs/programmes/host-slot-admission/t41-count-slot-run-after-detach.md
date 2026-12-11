@@ -2,7 +2,7 @@
 type = "task"
 mode = "afk"
 status = "open"
-blocked_by = []
+blocked_by = ["t42-release-slot-run-detach"]
 due = "2026-12-18"
 +++
 # Count `slot run` ceilings and detached runs after the detach release
