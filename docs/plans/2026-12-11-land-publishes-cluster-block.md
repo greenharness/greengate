@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 plan-id: p-01M9J7AJEZE8N0DZ3EWYYZS4P7
 branch: fix/land-publishes-cluster-block
 repos: [greengate]
@@ -79,6 +79,11 @@ exit untouched, since CI then runs the suite. The summary stays the existing
 ## Phases
 
 - [x] Phase 1 — publish filed blocks regardless of local passes: `crates/greengate-runtime/src/attest.rs`, `crates/greengate-runtime/src/dispatch.rs`, `changes/fix-land-publishes-cluster-block.md`
+
+## Implementation review
+
+- implementation-review: round 1 approve-with-changes (stale comment, key warning on no-gate pushes, plan ticks) fixed; delta approve. Kept: deletion-only push on an in-cluster machine can still warn (`deliberate: pre-existing path`).
+- backend, lang:rust, unix, tui: round 1 approve or approve-with-changes (key warning, redundant chain, holds-until wording) fixed; delta approve. Negative test strengthening `deliberate: the early return carries it`.
 
 ## Decision log
 
