@@ -1,0 +1,15 @@
+greensummit-v2
+tree 531cac840539f9beb8b29710c021211e2bbfcf93
+gates ci-hooks-macos ci-load-macos
+platform aarch64-macos
+input ci-hooks-macos 27479aecded18668d2db88d5689215f545b1b4d3
+input ci-load-macos 27479aecded18668d2db88d5689215f545b1b4d3
+canon 7aa54605238ea9c2519dd57e52205752e7a5ec16
+greengate attest-sign-macos
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgUpKx1QTdCdwZEjcw/MK/JGWqft
+YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
+LWVkMjU1MTkAAABA5dihVbCmBHxug42ztw4o5lqkduJ52mBZMuaUo2Q9Xc/bEalIUQUXdy
+WSodHab6KdIO3AcwhiMTXnDGOg3AL8CA==
+-----END SSH SIGNATURE-----
