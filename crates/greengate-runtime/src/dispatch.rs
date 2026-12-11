@@ -2164,7 +2164,12 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
             " — CI will lint",
         ));
     }
-    if (!passed.is_empty() || !tree_proven.is_empty()) && crate::attest::enabled(settings) {
+    // Also with nothing passed here: a signer block a collect filed for a
+    // gate this machine skips (`platform=x86_64-linux`) is still published.
+    // holds-until: a dispatch-level test drives a push where a block is filed
+    // and no gate passed; until a fixture can make a linux-bound gate pass
+    // nothing here, `attest.rs`'s unit tests carry the behaviour.
+    if crate::attest::enabled(settings) {
         let remote = ctx
             .args
             .first()

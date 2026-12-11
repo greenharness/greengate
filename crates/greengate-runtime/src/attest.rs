@@ -218,7 +218,11 @@ pub fn attest_push_per_tip(
             continue; // deleting a ref pushes no code
         }
         let gates = gates_for(&r.local_oid);
-        if gates.is_empty() && cluster_gates.is_empty() {
+        // A tip the laptop vouches for nothing on may still have a signer
+        // block a collect filed (a gate the laptop skips, `platform=
+        // x86_64-linux`): it is published for CI all the same.
+        let signer_on = *in_cluster.get_or_init(|| crate::cluster::in_cluster_signer().is_some());
+        if gates.is_empty() && cluster_gates.is_empty() && !signer_on {
             continue;
         }
         let gates_line = gates.join(" ");
@@ -234,18 +238,18 @@ pub fn attest_push_per_tip(
         // `greengate.cluster.signer in-cluster`: a gate a filed signer block
         // already covers on this tree is published as that block, not signed
         // again here; every other gate is signed here as before, at once.
-        if !proved_here.is_empty()
-            && *in_cluster.get_or_init(|| crate::cluster::in_cluster_signer().is_some())
-        {
+        // Every block filed on this tree is published, whether or not this
+        // push ran a cluster gate in this process: a linux-bound gate the
+        // laptop skips has only the filed block to show CI. The block says
+        // `x86_64-linux`, so it never satisfies the laptop's own gate
+        // (ADR-0015).
+        if signer_on {
             for signed in filed_signer_blocks(&tree) {
                 let (covered, rest): (Vec<String>, Vec<String>) = proved_here
                     .into_iter()
                     .partition(|g| signed.gates.contains(g));
                 proved_here = rest;
-                if covered.is_empty() {
-                    continue;
-                }
-                for name in covered {
+                for name in covered.into_iter().chain(signed.gates.iter().cloned()) {
                     if !linux_signed.contains(&name) {
                         linux_signed.push(name);
                     }
@@ -2204,6 +2208,53 @@ pub(crate) mod tests {
             assert_eq!(kept.len(), 1, "{kept:?}");
             assert!(kept[0].body.starts_with(SUMMIT.format), "{}", kept[0].body);
         });
+        scratch_cleanup(&work);
+    }
+
+    /// A gate the laptop skips (`platform=x86_64-linux`) has no pass in this
+    /// push, only the block a collect filed: the push publishes that block,
+    /// byte for byte, and signs nothing of its own.
+    #[test]
+    fn a_push_with_no_local_gate_publishes_the_filed_signer_block() {
+        use greensummit::format::SUMMIT;
+        let (_d, work, remote, _) = remote_and_work("filed-publish");
+        let (key, signers) = both_names_signer(&work);
+        std::fs::create_dir_all(work.join(".forgejo")).unwrap();
+        std::fs::copy(&signers, work.join(".forgejo/allowed_signers")).unwrap();
+        git(&work, &["config", "greengate.cluster.signer", "in-cluster"]);
+        let tree = git(&work, &["rev-parse", "HEAD^{tree}"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        let body = block_with(SUMMIT.format, SUMMIT.namespace, &tree, &key);
+        in_repo(&work, || {
+            file_signer_block(&body, &[&tree]).expect("file the block");
+            attest_push(&test_settings(), "origin", &[push_ref_for(&work)], &[], &[]);
+        });
+        for key in [&tree, &head] {
+            let note = git(&remote, &["notes", "--ref", NOTES_REF, "show", key]);
+            assert_eq!(note.trim(), body.trim(), "the filed block on {key}");
+        }
+        scratch_cleanup(&work);
+    }
+
+    /// Without `in-cluster` the same filed block is not published: the
+    /// machine did not ask for the signer's blocks.
+    #[test]
+    fn a_filed_signer_block_is_not_published_without_in_cluster() {
+        use greensummit::format::SUMMIT;
+        let (_d, work, remote, _) = remote_and_work("filed-laptop");
+        let (key, signers) = both_names_signer(&work);
+        std::fs::create_dir_all(work.join(".forgejo")).unwrap();
+        std::fs::copy(&signers, work.join(".forgejo/allowed_signers")).unwrap();
+        let tree = git(&work, &["rev-parse", "HEAD^{tree}"]);
+        let body = block_with(SUMMIT.format, SUMMIT.namespace, &tree, &key);
+        in_repo(&work, || {
+            file_signer_block(&body, &[&tree]).expect("file the block");
+            attest_push(&test_settings(), "origin", &[push_ref_for(&work)], &[], &[]);
+        });
+        assert!(
+            git(&remote, &["notes", "--ref", NOTES_REF, "list"]).is_empty(),
+            "a laptop-signer machine published a filed block"
+        );
         scratch_cleanup(&work);
     }
 
