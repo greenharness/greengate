@@ -77,13 +77,12 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 ## Handoff
 
 2026-12-11 CET, hand drive (the map has no front matter, so the tick skips it).
-Closed t15, t16, t22 and t34 (#679, evidence only) and t08 (the workday
-measure): the Destination holds except `slot run` timeouts in a moving line.
-Filed t39 (those timeouts, formerly the detached-wait fog item) and t40
-(relais's cumulative 1800 s admission budget, seen in t16/t34). Next: t39, then
-t40. `waits.jsonl` lives under `~/.local/state/greenharness-slots/` now; the
-tickets that still name `/tmp/greenharness-slots-501/waits.jsonl` mean that
-file.
+t39 closed (#684: `slot run --detach`, `why` on timeout rows), unreleased:
+filed t42 (the release), and t41 (the recount, due 12-18) now waits on it.
+t40 (relais's cumulative admission budget) is running in its own session.
+Next: t42, then t41 on its due date. `waits.jsonl` lives under
+`~/.local/state/greenharness-slots/` now; the tickets that still name
+`/tmp/greenharness-slots-501/waits.jsonl` mean that file.
 
 Steps left to the person: none.
 
