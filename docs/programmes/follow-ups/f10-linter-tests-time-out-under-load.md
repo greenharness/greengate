@@ -30,3 +30,16 @@ load exceeds), or something else?
 A red run under load, with its panic text, names the bound that breaks. That
 bound is then scaled to the load, or removed when the test does not need it.
 20 runs at load 40 or more pass.
+
+## Handoff
+
+held: not reproduced, twice. 2026-12-05: green at load 40–600. 2026-12-11:
+20 green runs of both tests, 26–32 s each, at load 80–327 (44 busy-loop
+processes). Neither test sets a deadline (`tests/common/mod.rs` waits on a
+plain `output()`). The gate's bounds are `greengate.idleTimeout` 120 s and
+`greengate.timeout` 3600 s, with `GREENGATE_IDLE_LOAD_SCALE=1` pinned in tests,
+so nothing sits at 60 s. The "more than 60 s" is probably cargo's "has been
+running for over 60 seconds" notice, not the cause. Untested suspects: a
+parallel `cargo test` (fork and I/O pressure, shared `uvx` cache) and `uvx`
+fetching over the network. A session can act only once a real failing land's
+full output, with its panic text, is on record.
