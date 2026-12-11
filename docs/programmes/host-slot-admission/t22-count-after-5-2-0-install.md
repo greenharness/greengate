@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 due = "2026-12-03"
 blocked_by = []
 repos = ["amont"]
@@ -35,3 +35,18 @@ Counts by session and by refusal limit, the p95 beside t14's, and a verdict:
 the limits stay, or a named new value with its reason. Above 1.5× of t14's
 p95, promotion is turned off: through [t23](t23-promote-off-switch.md)'s switch
 when it has shipped, else by reinstalling greengate 5.1.1.
+
+## Resolution
+
+gist: no promote use in the readable window; limits stay; promotion stays on.
+
+Counted 2026-12-11 on `waits.jsonl`, which now starts 2026-12-03 08:06 CET
+(older rows rotated away), so 11-26 to 12-03 is unreadable and this covers 8
+days after it. `promoted` rows: 0. `promote_refused`: 6, all `not-queued`, one
+session (1c5206dc), id `1-0`, a probe. By limit (`budget`, `limit`): 0.
+p95 `waited_ms` over admitted rows: 592,846 ms (n 2900) against t14's
+3,121,563 ms: 0.19x, far under the 1.5x trigger, so promotion stays on.
+Zero moves reads as agents not finding or not needing the command (p50 wait
+17 s), not as a limit that is wrong: t06's limit (3 a day, never past a
+20-minute waiter) never bound, so it stays. Gap accepted: the first week is
+unreadable.

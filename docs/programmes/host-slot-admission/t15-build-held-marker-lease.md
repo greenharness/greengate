@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 due = "2026-12-01"
 blocked_by = ["t10-held-marker-is-trusted"]
 repos = ["amont", "relais"]
@@ -42,6 +42,17 @@ machine. Then a check on the installed binaries:
   (an outcome whose pid descends from a holder).
 
 ## Resolution
+
+gist: held-marker refusals count 0 in the readable window; closed.
+
+Counted 2026-12-11. `waits.jsonl` now starts 2026-12-03 08:06 CET (rotated), so
+the day after the 12-01 06:31 install (12-01 to 12-03 08:06) cannot be read.
+From 12-03 08:06 to 12-11 09:52 CET: 0 `marker_refused` rows and 0
+`marker_bare` rows in 6415 rows (2900 admitted). Gap accepted: the first two
+days are unreadable; nothing since shows a legitimate child refused.
+
+Earlier notes:
+
 
 In progress. All three phases are built, merged, released and installed.
 What is left is the one-day count of legitimate-child refusals (`dead_pid`

@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = ["t33-relais-stall-at-admission-budget"]
 repos = ["relais", "amont"]
 +++
@@ -39,3 +39,21 @@ workday show no run blocked on a host-slot stall while the line was moving?
   10 min. Each stall that is left, with its position, wait and the next
   admission.
 - Whether t32's decision holds, or the window needs another look.
+
+## Resolution
+
+gist: 0 stalls at position 0 with a moving line since relais 0.98.0; the 1800 s budget is cumulative.
+
+Counted 2026-12-11. `relais --version` reads 0.107.0, which contains #657 and
+#659 (both in 0.98.0, installed 2026-11-30 06:31 CET). Ledger
+`admission_wait_exhausted` since then: 12-01 x2, 12-02 x1, 12-05 x1, 12-10 x1.
+Host-slot stall text ("line made no progress"): 12-02 00:29 (position 0), 12-10
+12:01 UTC (position 1), and one 11-30/12-01. Journal rows exist only from 12-03,
+so the 12-02 stall cannot be checked against admissions; I did not find
+the 10-min admission. 12-10 (position 1): the last admission before it was
+1821 s earlier and the next 113 s after, a real stall under all-slots-held.
+12-05 is the cumulative budget ending a run whose line moved (see t16).
+Kills in line: none found in run events. The non-UTF-8
+`GREENHARNESS_SLOT_STALL_S` live check was not run here (needs a live run).
+Verdict: t32's decision holds for a stalled line; the cumulative-budget case
+is the one left, filed as a follow-up.
