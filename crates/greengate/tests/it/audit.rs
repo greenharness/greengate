@@ -57,7 +57,21 @@ fn push_check_at(
     envs: &[(&str, &str)],
     oid: &str,
 ) -> (i32, String) {
-    let line = format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40));
+    push_check_refs(r, check, scratch_dir, envs, &[(remote_ref, oid)])
+}
+
+/// As [`push_check_at`], for a push of several `(remote ref, oid)` pairs.
+fn push_check_refs(
+    r: &Repo,
+    check: &str,
+    scratch_dir: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+    refs: &[(&str, &str)],
+) -> (i32, String) {
+    let line: String = refs
+        .iter()
+        .map(|(remote_ref, oid)| format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40)))
+        .collect();
     let path = format!(
         "{}:{}",
         r.path(".git/toolshims").display(),
@@ -2381,6 +2395,23 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         tag_oid.trim(),
     );
     assert_eq!(code, 0, "the peeled commit's waiver holds: {out}");
+
+    // Two tags: an id passes only when every tagged commit waives it.
+    let refs = [
+        ("refs/tags/v1.0.0", waived_sha),
+        ("refs/tags/v1.0.1", bare_sha),
+    ];
+    let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
+    assert_ne!(
+        code, 0,
+        "one tag without the waiver refuses the push: {out}"
+    );
+    let refs = [
+        ("refs/tags/v1.0.0", waived_sha),
+        ("refs/tags/v1.0.1", waived_sha),
+    ];
+    let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
+    assert_eq!(code, 0, "both tags waived: {out}");
 
     // The checkout holds the waiver; the tagged commit does not.
     repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
