@@ -15,6 +15,7 @@ use super::super::{
     RUN_LABEL_KEY, SECURITY,
 };
 use super::pending::{Gate, Pending};
+use crate::manifest::PodSize;
 
 pub(super) const PRIORITY_CLASS: &str = "gate-detached";
 /// The Workflow annotation naming the tree its gates judge: what `fetch`
@@ -89,8 +90,55 @@ fn fetch_resources() -> String {
 
 /// The gate's and `prepare`'s: `main` 3840Mi plus Argo's `wait` 256Mi is the
 /// 4Gi the `gate-detached` quota allows. `prepare` runs alone, before `main`.
-fn work_resources() -> String {
-    sized("3840Mi", "500m", "2", "1Gi", "4Gi")
+fn work_resources(size: Option<PodSize>) -> String {
+    match size {
+        None => sized("3840Mi", "500m", "2", "1Gi", "4Gi"),
+        // The pod totals what the gate asked: `main` is its memory less
+        // Argo's 256Mi `wait`.
+        Some(size) => sized(
+            &format!("{}Mi", size.mem_gib * 1024 - WAIT_MIB),
+            "500m",
+            &size.cpu.to_string(),
+            "1Gi",
+            "4Gi",
+        ),
+    }
+}
+
+/// Argo's `wait` container's memory (the controller's `executor.resources`).
+const WAIT_MIB: u32 = 256;
+
+/// Where a linux gate's temporary files go: on the volume `target/` is on
+/// (t35: a test hard-links between the two and needs one mount).
+const LINUX_TMPDIR: &str = "/cache/tmp";
+
+/// The gate's argv. A linux gate creates its `TMPDIR` and then replaces the
+/// shell with the gate (`exec`), so the gate runs in the foreground under
+/// tini; a directory that cannot be made says so and exits 125, never
+/// reading as the gate's failure.
+fn gate_command(size: Option<PodSize>, argv: &[String]) -> Vec<String> {
+    if size.is_none() {
+        return argv.to_vec();
+    }
+    let mut wrapped = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        "mkdir -p -- \"$TMPDIR\" || { echo \"greengate: cannot create $TMPDIR\" >&2; exit 125; }; exec \"$@\"".to_string(),
+        "sh".to_string(),
+    ];
+    wrapped.extend(argv.iter().cloned());
+    wrapped
+}
+
+/// The container `env` of a linux gate.
+fn gate_env(size: Option<PodSize>) -> String {
+    match size {
+        None => String::new(),
+        Some(_) => format!(
+            "\"env\":[{{\"name\":\"TMPDIR\",\"value\":{}}}],",
+            json_string(LINUX_TMPDIR)
+        ),
+    }
 }
 
 fn user_container(name: &str, image: &str, argv: &[String], extra: &str) -> String {
@@ -135,7 +183,7 @@ fn template(plan: &Plan, gate: &Gate) -> String {
         "\"workingDir\":\"/checkout\",\"volumeMounts\":[{},{}],{}",
         mount_sub("cache", "/cache", plan.repo_dir),
         mount("checkout", "/checkout"),
-        work_resources(),
+        work_resources(gate.size),
     );
     let mut inits = vec![fetch];
     if let Some(prepare) = &gate.prepare {
@@ -151,14 +199,15 @@ fn template(plan: &Plan, gate: &Gate) -> String {
         "{{\"name\":{name},\"activeDeadlineSeconds\":{deadline},\
          \"metadata\":{{\"annotations\":{{{gate_key}:{gate_id}}}}},\
          \"initContainers\":[{inits}],\
-         \"container\":{{\"image\":{image},\"command\":{command},\"securityContext\":{SECURITY},{work_mounts}}}}}",
+         \"container\":{{\"image\":{image},\"command\":{command},\"securityContext\":{SECURITY},{env}{work_mounts}}}}}",
         name = json_string(&template_name(&gate.task)),
         deadline = config.timeout_secs + GATE_SLACK_SECS,
         gate_key = json_string(GATE_ANNOTATION),
         gate_id = json_string(&gate.id),
         inits = inits.join(","),
         image = json_string(&config.image),
-        command = args_json(&gate.argv),
+        command = args_json(&gate_command(gate.size, &gate.argv)),
+        env = gate_env(gate.size),
     )
 }
 
@@ -311,7 +360,7 @@ fn check_containers(
         (None, Some(_)) => return Err("a prepare step that was not submitted".into()),
         (Some(_), None) => return Err("the submitted prepare step is missing".into()),
     }
-    if main_argv(main) != gate.argv {
+    if main_argv(main) != gate_command(gate.size, &gate.argv) {
         return Err("main runs another command than the submitted one".into());
     }
     Ok(())
@@ -464,6 +513,150 @@ mod tests {
             json.contains("\"command\":[\"scripts/gate.sh\",\"--a b\"]"),
             "{json}"
         );
+    }
+
+    fn built_sized(size: Option<PodSize>) -> (String, Value, Pending) {
+        let mut record = sample(&workflow_name("7-00000000000000aa-0"));
+        record.gates[0].size = size;
+        record.tree = "a".repeat(40);
+        let plan = Plan {
+            config: &config(),
+            record: &record,
+            repo_dir: "relais",
+            url: "http://forgejo/x.git",
+        };
+        let json = workflow_json(&plan);
+        let doc = crate::json_read::parse(&json).expect("the Workflow is JSON");
+        (json, doc, record)
+    }
+
+    fn built_linux(size: PodSize) -> (String, Value, Pending) {
+        built_sized(Some(size))
+    }
+
+    /// A linux gate's pod totals what it asked: `main` the memory less the
+    /// 256Mi `wait`, the CPU as declared, `TMPDIR` beside `target/`, and the
+    /// gate run through the `exec` wrapper. A default gate's template carries
+    /// none of it.
+    #[test]
+    fn a_linux_gate_is_sized_as_declared_and_wrapped() {
+        let (json, doc, record) = built_linux(PodSize { cpu: 4, mem_gib: 8 });
+        assert!(json.contains("\"memory\":\"7936Mi\""), "{json}");
+        assert!(
+            json.contains("\"limits\":{\"cpu\":\"4\",\"memory\":\"7936Mi\""),
+            "{json}"
+        );
+        assert!(
+            json.contains("{\"name\":\"TMPDIR\",\"value\":\"/cache/tmp\"}"),
+            "{json}"
+        );
+        let template =
+            named(doc.get("spec").and_then(|s| s.get("templates")), "gate-g0").expect("template");
+        let command = template.get("container").map(|c| strings(c.get("command")));
+        let command = command.expect("main command");
+        assert_eq!(command[..2], ["sh", "-c"]);
+        assert_eq!(command[3..], ["sh", "scripts/gate.sh", "--a b"]);
+        assert!(
+            command[2].ends_with("exit 125; }; exec \"$@\""),
+            "{command:?}"
+        );
+        // TMPDIR is on main only: `prepare` and `fetch` see the image's own.
+        let inits = template.get("initContainers");
+        for init in ["fetch", "prepare"] {
+            let container = named(inits, init).expect(init);
+            assert!(!format!("{container:?}").contains("TMPDIR"), "{init}");
+        }
+        assert_eq!(check_workflow(&doc, &record), Ok(()));
+        // a Workflow built for another gate command is refused
+        let mut other = record.clone();
+        other.gates[0].size = None;
+        assert!(check_workflow(&doc, &other).is_err());
+        // the default pod: no env, no wrapper
+        let (plain, _, _) = built();
+        assert!(
+            !plain.contains("TMPDIR") && !plain.contains("exec \\\"$@"),
+            "{plain}"
+        );
+    }
+
+    /// The signer reads a linux gate's Workflow as it reads any other: its
+    /// tree, its gate id and its task, nothing of the size or the wrapper.
+    #[test]
+    fn the_signer_reads_a_linux_workflow_like_any_other() {
+        let (_, linux, record) = built_linux(PodSize { cpu: 4, mem_gib: 8 });
+        let (_, plain, _) = built_sized(None);
+        let read = |wf: &Value| {
+            let (tree, gates) = super::super::sign::submitted(wf).expect("a submitted Workflow");
+            (
+                tree,
+                gates
+                    .into_iter()
+                    .map(|g| (g.task, g.id, g.prepare))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(read(&linux), read(&plain));
+        assert_eq!(read(&linux).0, record.tree);
+    }
+
+    /// The pod never asks for more than the `LimitRange`'s 4 CPU and 8Gi, and
+    /// `main` plus `wait` totals the declared memory at every size.
+    #[test]
+    fn main_plus_wait_is_the_declared_memory() {
+        for gib in 1..=PodSize::MAX_MEM_GIB {
+            let resources = work_resources(Some(PodSize {
+                cpu: 1,
+                mem_gib: gib,
+            }));
+            let mib: u32 = resources
+                .split("\"memory\":\"")
+                .nth(1)
+                .and_then(|t| t.split("Mi").next())
+                .and_then(|n| n.parse().ok())
+                .expect("memory");
+            assert_eq!(mib + WAIT_MIB, gib * 1024);
+        }
+    }
+
+    /// The wrapper, run by a real shell: it execs the gate with its argv
+    /// intact, and a `TMPDIR` that cannot be made exits 125 before the gate.
+    #[cfg(unix)]
+    #[test]
+    fn the_wrapper_execs_the_gate_or_exits_125() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("greengate-wrap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let argv: Vec<String> = ["sh", "-c", "printf %s \"$0|$1|$TMPDIR\"", "a b", "c'd"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let wrapped = gate_command(Some(PodSize::DEFAULT), &argv);
+        let ok = Command::new(&wrapped[0])
+            .args(&wrapped[1..])
+            .env("TMPDIR", dir.join("tmp"))
+            .output()
+            .expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&ok.stdout),
+            format!("a b|c'd|{}", dir.join("tmp").display())
+        );
+        assert!(dir.join("tmp").is_dir());
+        // under a regular file, mkdir fails
+        let file = dir.join("file");
+        std::fs::write(&file, b"x").expect("file");
+        let bad_tmp = file.join("tmp");
+        let marker = dir.join("ran");
+        let argv = vec!["touch".to_string(), marker.display().to_string()];
+        let wrapped = gate_command(Some(PodSize::DEFAULT), &argv);
+        let bad = Command::new(&wrapped[0])
+            .args(&wrapped[1..])
+            .env("TMPDIR", &bad_tmp)
+            .output()
+            .expect("run");
+        assert_eq!(bad.status.code(), Some(125));
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("greengate: cannot create"));
+        assert!(!marker.exists(), "the gate never ran");
+        std::fs::remove_dir_all(&dir).ok(); // best effort: a scratch directory
     }
 
     /// The token is mounted on `fetch` and nowhere else: not on `prepare`, not

@@ -236,6 +236,30 @@ fails there, and runs here: in `greengate land` (or in the push itself under
 the off switches are in
 [configuration](configuration.md#greengaterehearsecluster--a-rehearsal-that-outlives-the-laptop).
 
+### A `platform=x86_64-linux` gate rides the lane and is signed for Linux
+
+A gate whose verdict is only meaningful on Linux (relais's `cargo test` is
+CI's `x86_64-linux` leg) is declared `platform=x86_64-linux`, with an optional
+pod size: `pre-push cargo-test * block heavy platform=x86_64-linux cpu=4
+memory=8Gi cargo test`. `cpu=` is whole CPUs from 1 to 4 and `memory=` whole
+GiB from `1Gi` to `8Gi` (the cluster's `LimitRange` maximum); the defaults are
+the pod every gate had, 2 CPUs and 4Gi. `cpu=` and `memory=` mean nothing
+beside any other platform and are a parse error there. `fix`, `files` and
+`index` are refused as for `platform=any`.
+
+- **The lane runs it** like a `platform=any` gate (above), with `TMPDIR` set to
+  `/cache/tmp`, on the volume `target/` is on, and the command started in the
+  foreground under the pod's init. The pod's memory is the declared figure, of
+  which Argo's `wait` container takes 256Mi.
+- **The signer signs it `x86_64-linux`**, the platform CI's Linux leg checks
+  (ADR-0104). A cluster token never stands for this machine's own run of it,
+  as it does for `platform=any` (ADR-0015): only the signed attestation does,
+  where CI reads it.
+- **A host that is not Linux does not run it.** It prints one line on stderr,
+  `greengate: <id> skipped: needs x86_64-linux (host: macos)`, once the gate's
+  scope says it would have run, and the check is skipped (inert), never passed:
+  nothing is stamped, and the cluster lane or CI runs it.
+
 ## There is no shell
 
 No pipes, no redirection, no globbing, no quoting. `make smoke` works; `find . |

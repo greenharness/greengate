@@ -175,6 +175,10 @@ pub(super) struct Gate {
     pub(super) contract: String,
     /// The cluster token a pass is recorded under.
     pub(super) token: String,
+    /// The pod a `platform=x86_64-linux` gate asked for; `None` for a
+    /// `platform=any` gate, which runs in the default pod. Optional on disk:
+    /// a record written before sizes existed reads as `None`.
+    pub(super) size: Option<crate::manifest::PodSize>,
     pub(super) state: GateState,
 }
 
@@ -230,6 +234,8 @@ impl Pending {
                     string_field("digest", &g.digest),
                     string_field("contract", &g.contract),
                     string_field("token", &g.token),
+                    crate::json::opt_int_field("cpu", g.size.map(|s| i64::from(s.cpu))),
+                    crate::json::opt_int_field("memGib", g.size.map(|s| i64::from(s.mem_gib))),
                     string_field("state", g.state.as_str()),
                 ])
             })
@@ -300,6 +306,15 @@ impl Pending {
     }
 }
 
+/// The size a record names, when it names a whole one.
+fn parse_size(record: &Value) -> Option<crate::manifest::PodSize> {
+    let whole = |key: &str| match record.get(key) {
+        Some(Value::Num(n)) => n.parse::<u32>().ok(),
+        _ => None,
+    };
+    crate::manifest::PodSize::new(whole("cpu")?, whole("memGib")?)
+}
+
 fn parse_gate(v: &Value) -> Option<Gate> {
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Some(Gate {
@@ -316,6 +331,7 @@ fn parse_gate(v: &Value) -> Option<Gate> {
         digest: text("digest")?,
         contract: text("contract")?,
         token: text("token")?,
+        size: parse_size(v),
         state: GateState::parse(v.get("state")?.as_str()?)?,
     })
 }
@@ -532,6 +548,7 @@ pub(in crate::cluster::detached) mod tests {
                 digest: format!("sha256:{}", "a".repeat(64)),
                 contract: crate::gate_identity::CLUSTER_CONTRACT.into(),
                 token: "pre-push-lint@abc".into(),
+                size: None,
                 state: GateState::Waiting,
             }],
             awaiting_signer: false,
@@ -545,6 +562,7 @@ pub(in crate::cluster::detached) mod tests {
         second.source.snapshot_ref = None;
         second.gates[0].prepare = None;
         second.gates[0].state = GateState::Passed;
+        second.gates[0].size = Some(crate::manifest::PodSize { cpu: 4, mem_gib: 8 });
         let records = vec![sample("wf-1"), second];
         assert_eq!(parse_file(&render_file(&records)), Ok(records));
     }
@@ -563,6 +581,10 @@ pub(in crate::cluster::detached) mod tests {
         let records = parse_file(old).expect("an old file reads");
         assert_eq!(records.len(), 1);
         assert!(!records[0].awaiting_signer);
+        assert_eq!(
+            records[0].gates[0].size, None,
+            "no size keys: the default pod"
+        );
         assert!(
             !render_file(&records).contains("\"signer\""),
             "nothing awaits, nothing is written"

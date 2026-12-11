@@ -180,7 +180,7 @@ fn eligible<'a>(
                 .iter()
                 .find(|e| e.stage == Stage::PrePush && e.id == *name)
         })
-        .filter(|e| super::is_platform_any(e))
+        .filter(|e| super::rides_cluster(e))
         .collect()
 }
 
@@ -392,6 +392,7 @@ fn freeze(
                 program,
                 args,
                 scope,
+                runs_on,
                 ..
             } = &ext.kind
             else {
@@ -411,6 +412,12 @@ fn freeze(
                 digest: machine.base.digest.clone(),
                 contract: crate::gate_identity::CLUSTER_CONTRACT.to_string(),
                 token,
+                size: match runs_on {
+                    crate::manifest::RunsOn::Linux(size) => Some(*size),
+                    crate::manifest::RunsOn::AnyPlatform | crate::manifest::RunsOn::Here { .. } => {
+                        None
+                    }
+                },
                 state: GateState::Waiting,
             })
         })
