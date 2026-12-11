@@ -44,8 +44,34 @@ fn push_check_with(
     scratch_dir: Option<&std::path::Path>,
     envs: &[(&str, &str)],
 ) -> (i32, String) {
-    let oid = "a".repeat(40);
-    let line = format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40));
+    push_check_at(r, check, remote_ref, scratch_dir, envs, &"a".repeat(40))
+}
+
+/// As [`push_check_with`], the ref pointing at `oid` (a real object, for a
+/// check that reads the pushed commit).
+fn push_check_at(
+    r: &Repo,
+    check: &str,
+    remote_ref: &str,
+    scratch_dir: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+    oid: &str,
+) -> (i32, String) {
+    push_check_refs(r, check, scratch_dir, envs, &[(remote_ref, oid)])
+}
+
+/// As [`push_check_at`], for a push of several `(remote ref, oid)` pairs.
+fn push_check_refs(
+    r: &Repo,
+    check: &str,
+    scratch_dir: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+    refs: &[(&str, &str)],
+) -> (i32, String) {
+    let line: String = refs
+        .iter()
+        .map(|(remote_ref, oid)| format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40)))
+        .collect();
     let path = format!(
         "{}:{}",
         r.path(".git/toolshims").display(),
@@ -2311,4 +2337,99 @@ fn a_venv_of_only_private_names_runs_no_audit() {
     assert!(out.contains("did NOT run"), "{out}");
     assert!(!out.contains("must not run"), "{out}");
     assert!(out.contains("Next: nothing to fix here"), "{out}");
+}
+
+/// A tag is judged on the tagged commit's own waiver file, not on the
+/// checkout the push starts from (decisions f41): a worktree whose files
+/// lack the waiver does not refuse a tag that commits it, and one that has
+/// it does not excuse a tag that does not.
+#[test]
+fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm project");
+    shim(
+        &repo,
+        "pnpm",
+        "echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
+         echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1",
+    );
+    let bare_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let bare_sha = bare_sha.trim();
+    repo.stage(
+        ".greengate-audit-waivers",
+        &format!("GHSA-3gc7-fjrx-p6mg {} braces; no patch\n", date_in(30)),
+    );
+    repo.commit("chore: waive braces");
+    let waived_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let waived_sha = waived_sha.trim();
+
+    // The checkout lacks the waiver; the tagged commit commits it.
+    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
+    assert!(!repo.path(".greengate-audit-waivers").exists());
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        waived_sha,
+    );
+    assert_eq!(code, 0, "the tagged commit's waiver holds: {out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
+
+    // An annotated tag is peeled to its commit.
+    repo.git(&["tag", "-a", "-m", "release", "v1.0.0", waived_sha]);
+    let tag_oid = String::from_utf8(repo.git(&["rev-parse", "v1.0.0"]).stdout).expect("utf8");
+    assert_ne!(
+        tag_oid.trim(),
+        waived_sha,
+        "an annotated tag is its own object"
+    );
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        tag_oid.trim(),
+    );
+    assert_eq!(code, 0, "the peeled commit's waiver holds: {out}");
+
+    // Two tags: an id passes only when every tagged commit waives it.
+    let refs = [
+        ("refs/tags/v1.0.0", waived_sha),
+        ("refs/tags/v1.0.1", bare_sha),
+    ];
+    let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
+    assert_ne!(
+        code, 0,
+        "one tag without the waiver refuses the push: {out}"
+    );
+    let refs = [
+        ("refs/tags/v1.0.0", waived_sha),
+        ("refs/tags/v1.0.1", waived_sha),
+    ];
+    let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
+    assert_eq!(code, 0, "both tags waived: {out}");
+
+    // The checkout holds the waiver; the tagged commit does not.
+    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        bare_sha,
+    );
+    assert_ne!(
+        code, 0,
+        "the working tree's waiver does not excuse it: {out}"
+    );
+    assert!(
+        out.contains("tag commit"),
+        "the refusal names its source: {out}"
+    );
+    assert!(out.contains("commit the file and re-tag"), "{out}");
 }
