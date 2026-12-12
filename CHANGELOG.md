@@ -8,6 +8,16 @@ missing here.
 
 ## Unreleased
 
+## v6.17.0
+
+A `v*` tag push reads `.greengate-audit-waivers` from the tagged commit, not the checkout it starts from, so a tag lands from any clean worktree as the rehearsal judged it; without the commit in the repository the working tree is read as before.
+
+`tree-parity` also compares a CI step skipped on a built-in test gate with the blocking `pre-commit` declaration of the same name, whose stamps the gate defers to, and warns when the two commands differ (a step matching only the built-in no longer hides a declaration that runs other tests).
+
+`pre-push-run-tests-js` now says when dependencies are not installed: a package that declares `dependencies` or `devDependencies` with no `node_modules` or `.pnp.cjs` in it or any parent up to the repo root is refused before any script runs, with a line naming the install command its lockfile points at (a typecheck failing with "Cannot find module" no longer reads as a code error).
+
+Added `greengate ship [<pr>] [--wait SECONDS] [--json]`, which waits for a pull request's checks, merges it pinned to the judged head through `gh` or `curl`, verifies the merge and fast-forwards the live checkout; see `docs/ship.md` for its exit codes and `greengate.ship.*` keys.
+
 ## v6.16.0
 
 `greengate slot run --detach -- <cmd>` queues the command as a worker that keeps its place in line (max wait 1800 s), prints its log path and exits 0; the log ends `slot run exited <code>`. A `slot run` wait that ends now journals `why` (`slots full 3/3`, `load …`, `ramp`, `N ahead`). The readers of `waits.jsonl` (`greengate slots`, the relais journal reader) take unknown keys.

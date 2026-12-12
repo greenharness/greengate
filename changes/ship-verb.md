@@ -1,1 +1,0 @@
-Added `greengate ship [<pr>] [--wait SECONDS] [--json]`, which waits for a pull request's checks, merges it pinned to the judged head through `gh` or `curl`, verifies the merge and fast-forwards the live checkout; see `docs/ship.md` for its exit codes and `greengate.ship.*` keys.
