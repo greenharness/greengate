@@ -19,11 +19,13 @@ use crate::json::escape;
 use crate::json_read::{self, Value};
 use crate::live_ff;
 use crate::names::BIN;
+use crate::posix_signal::{libc_signal, SIGINT, SIGTERM};
 use crate::ship::{self, Decision, Outcome, Report, Settled};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SWITCHES: &[&str] = &["--json"];
@@ -36,6 +38,9 @@ pub const EXIT_RED: i32 = 10;
 pub const EXIT_PENDING: i32 = 11;
 pub const EXIT_REFUSED: i32 = 12;
 pub const EXIT_UNKNOWN: i32 = 13;
+/// The exit of a process ended by signal `n` is `128 + n`: 130 for SIGINT,
+/// 143 for SIGTERM.
+const EXIT_SIGNAL_BASE: i32 = 128;
 
 const DEFAULT_WAIT_SECONDS: u64 = 3600;
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -83,6 +88,20 @@ pub trait Gateway {
     fn pause(&self, how_long: Duration);
     /// One progress line, for stderr.
     fn note(&self, line: &str);
+    /// The number of a SIGINT or SIGTERM received since the flow began.
+    fn signal(&self) -> Option<i32>;
+}
+
+fn interrupted(gw: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
+    let sig = gw.signal()?;
+    Some(ended(
+        EXIT_SIGNAL_BASE + sig,
+        "interrupted",
+        head,
+        checks,
+        format!("signal {sig} received before the merge request; nothing was merged"),
+        vec!["greengate ship".to_string()],
+    ))
 }
 
 /// How `flow` ended.
@@ -263,6 +282,9 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     let mut last_said = Duration::ZERO;
     let mut settled: Vec<Settled> = Vec::new();
     loop {
+        if let Some(stopped) = interrupted(gw, &head, &settled) {
+            return stopped;
+        }
         match gw.checks(&head) {
             Err(e) => {
                 failed_rounds += 1;
@@ -366,12 +388,21 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             )
         }
     }
+    if let Some(stopped) = interrupted(gw, &head, &settled) {
+        return stopped;
+    }
     gw.note(&format!(
         "merging {} pinned to the judged head",
         short(&head)
     ));
     let reply = gw.merge(&head);
-    verify(gw, &head, &settled, reply)
+    let result = verify(gw, &head, &settled, reply);
+    if let Some(sig) = gw.signal() {
+        gw.note(&format!(
+            "signal {sig} arrived after the merge request; verification finished first"
+        ));
+    }
+    result
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -637,11 +668,42 @@ impl Gateway for CliGateway {
     }
 
     fn pause(&self, how_long: Duration) {
-        std::thread::sleep(how_long);
+        let until = Instant::now() + how_long;
+        while self.signal().is_none() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(SIGNAL_SLICE));
+        }
     }
 
     fn note(&self, line: &str) {
         say(line);
+    }
+
+    fn signal(&self) -> Option<i32> {
+        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
+            0 => None,
+            sig => Some(sig),
+        }
+    }
+}
+
+const SIGNAL_SLICE: Duration = Duration::from_millis(200);
+
+/// Set by [`on_signal`], read between poll rounds; 0 when none arrived.
+static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// Async-signal-safe: one atomic store, no allocation, no lock, no wait.
+extern "C" fn on_signal(sig: i32) {
+    RECEIVED_SIGNAL.store(sig, Ordering::SeqCst);
+}
+
+fn install_signal_handlers() {
+    for sig in [SIGINT, SIGTERM] {
+        // SAFETY: `on_signal` only stores to an atomic.
+        unsafe { libc_signal(sig, on_signal as *const () as usize) };
     }
 }
 
@@ -900,6 +962,7 @@ pub fn command(args: &[OsString]) -> i32 {
         client_cert,
         started: Instant::now(),
     };
+    install_signal_handlers();
     let result = flow(&gateway, wait, POLL_INTERVAL);
     conclude(&options, pr, &result)
 }
@@ -942,6 +1005,8 @@ mod tests {
         reply: MergeReply,
         merges: RefCell<u32>,
         clock: RefCell<Duration>,
+        signal: RefCell<Option<i32>>,
+        signal_on_merge: Option<i32>,
     }
 
     impl Script {
@@ -955,6 +1020,8 @@ mod tests {
                 reply: MergeReply::Accepted,
                 merges: RefCell::new(0),
                 clock: RefCell::new(Duration::ZERO),
+                signal: RefCell::new(None),
+                signal_on_merge: None,
             }
         }
     }
@@ -978,6 +1045,9 @@ mod tests {
         }
         fn merge(&self, _: &str) -> MergeReply {
             *self.merges.borrow_mut() += 1;
+            if let Some(sig) = self.signal_on_merge {
+                *self.signal.borrow_mut() = Some(sig);
+            }
             self.reply.clone()
         }
         fn elapsed(&self) -> Duration {
@@ -987,6 +1057,9 @@ mod tests {
             *self.clock.borrow_mut() += how_long;
         }
         fn note(&self, _: &str) {}
+        fn signal(&self) -> Option<i32> {
+            *self.signal.borrow()
+        }
     }
 
     fn open(sha: &str) -> Result<PrView, String> {
@@ -1123,6 +1196,52 @@ mod tests {
         );
         script.reply = MergeReply::Rejected("policy".into());
         assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+    }
+
+    #[test]
+    fn a_signal_before_the_merge_request_exits_143_without_merging() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![open(SHA)],
+        );
+        *script.signal.borrow_mut() = Some(SIGTERM);
+        let result = run_script(&script, 3600);
+        assert_eq!(result.exit, 143);
+        assert_eq!(*script.merges.borrow(), 0);
+        assert_eq!(result.next, vec!["greengate ship".to_string()]);
+    }
+
+    #[test]
+    fn a_sigint_before_the_merge_request_exits_130() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", CheckState::Pending)])],
+            vec![open(SHA)],
+        );
+        *script.signal.borrow_mut() = Some(SIGINT);
+        assert_eq!(run_script(&script, 3600).exit, 130);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_signal_after_the_merge_request_still_verifies() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![open(SHA), open(SHA), merged_at(SHA)],
+        );
+        script.signal_on_merge = Some(SIGINT);
+        let result = run_script(&script, 3600);
+        assert_eq!(result.exit, EXIT_MERGED);
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn a_signal_after_an_unreadable_merge_outcome_exits_13() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![open(SHA), open(SHA), Err("down".into())],
+        );
+        script.signal_on_merge = Some(SIGTERM);
+        assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
     }
 
     #[test]
