@@ -110,3 +110,18 @@ Per-task worktree from `origin/main` (`worktree-task`); the live checkout holds 
 
 - Step 0, forge split (audit /tmp/detaudit, 2026-12-11): 868 `gh pr merge` calls (GitHub) and 402 curl `/pulls/N/merge` calls (Forgejo) of the 1,270 hand merges, so Forgejo is 32%, under half: the Forgejo merge stays behind `greengate.ship.forgejo-merge`, as the plan says. The audit has no docs-only count, so step 2's exemption stays cut from the first release.
 - Implementation review round 1 (six seats): two rework, four approve-with-changes. Fixed in 0e6c8e09, 381eb3fc, 9216a8d0, 407237e8. deliberate: the time-unit knob is read under `cfg(debug_assertions)`, not `cfg(test)`, because the integration tests drive the compiled binary; a release build never reads it. deliberate: typed error enums, a `ShipStatus` enum and splitting `ship_run.rs` (lang:rust 1-3, architect 2-4) are a behaviour-neutral refactor, filed as a follow-up.
+
+## Implementation review
+
+- Round 1 (six seats, tree b18e89f5): implementation-review rework, backend rework, architect, lang:rust, unix and platform approve-with-changes. Three blocking and six high findings fixed in 0e6c8e09, 381eb3fc, 9216a8d0, 407237e8.
+- Delta (tree c48737f0): platform approve; architect, backend, lang:rust, unix and implementation-review approve-with-changes. Fixed in 4344dbe0 (`--help`, `--`, one JSON builder) and 00187179 (Forgejo gate after the checks, no output parameter, argv and status names, refusal enum, missing timestamp blocks, hostile-netrc test).
+- deliberate: typed errors, a `ShipStatus` enum and splitting `ship_run.rs`; holds-until: before bot mode (`greengate.ship.mode`) adds a second `fast_forward` caller; filed as an inbox follow-up.
+- deliberate: `GREENGATE_SHIP_TIME_UNIT_MS` is read under `cfg(debug_assertions)`, not `cfg(test)`; the integration tests drive the compiled binary and a release build never reads it.
+- Manual after release, not automated here: an ssh remote with an unknown host key under `setsid`, and a signal at each step of the live fast-forward; both need a real ssh host or terminal.
+
+## Verification results
+
+- `cargo test --workspace`: 947 passed in the `greengate` binary, 1,093 in `greengate-runtime`, 0 failed (the two `test t ... FAILED` lines are the suite's own fixture crates).
+- `cargo test -p greengate ship`: 29 integration cases with fake `gh` and `curl` (pinned merge, red, pending, `--wait 0` and 5, moved head, foreign merge, 4xx rejection, DIRTY with no checks, already merged, closed stdout, SIGINT 130, SIGTERM 143, hanging `gh`, over 64 KB output, netrc and hostile netrc, Forgejo gate off and on, stale `AGENTS.md`); `cargo test -p greengate-runtime ship`: 43 unit cases.
+- `cargo clippy --all-targets -- -D warnings` clean; `cargo check --target x86_64-pc-windows-msvc` passes; `make attest-inputs` ok.
+- Not yet observed: one real `greengate ship` on a GitHub PR and one read-only run on a Forgejo PR; both follow the release, so this plan stays `active`.
