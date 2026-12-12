@@ -361,7 +361,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     }
 
     if !gateway.merge_enabled() {
-        // Said initial_view, so a caller who only wants the verdict learns now that no
+        // Said first, so a caller who only wants the verdict learns now that no
         // merge will follow, instead of after the whole wait.
         gateway.note(&format!(
             "merging on Forgejo is off ({FORGEJO_MERGE_KEY}): the checks are read and judged, nothing is merged"
@@ -541,7 +541,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     let verdict = verify(gateway, &head, &settled, reply);
     if let Some(signal_number) = gateway.signal() {
         gateway.note(&format!(
-            "signal {signal_number} arrived after the merge request; verification finished initial_view"
+            "signal {signal_number} arrived after the merge request; verification finished first"
         ));
     }
     verdict
@@ -1047,8 +1047,10 @@ fn json_object(
 
 fn live_checkout() -> Option<String> {
     let worktree_listing = git_output(&["worktree", "list", "--porcelain"])?;
-    let first = worktree_listing.lines().next()?;
-    first.strip_prefix("worktree ").map(str::to_string)
+    let main_worktree_line = worktree_listing.lines().next()?;
+    main_worktree_line
+        .strip_prefix("worktree ")
+        .map(str::to_string)
 }
 
 fn shell_quote(text: &str) -> String {
@@ -1473,6 +1475,7 @@ mod tests {
     }
 
     const SHA: &str = "0123456789abcdef";
+    const OTHER_SHA: &str = "fedcba9876543210";
 
     fn run_script(script: &Script, wait: u64) -> Flow {
         flow(script, Duration::from_secs(wait), Duration::from_secs(15))
@@ -1593,6 +1596,16 @@ mod tests {
         );
         script.reply = MergeReply::Rejected("policy".into());
         assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+    }
+
+    #[test]
+    fn a_rejected_merge_that_landed_at_another_head_exits_12() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), open(SHA), merged_at(OTHER_SHA)],
+        );
+        script.reply = MergeReply::Rejected("policy".into());
+        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
     }
 
     #[test]
