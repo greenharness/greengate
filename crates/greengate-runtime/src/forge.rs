@@ -143,29 +143,29 @@ const CHECK_RUNS_PER_PAGE: usize = 100;
 
 /// `gh pr view <n> --repo <repo> --json ...`
 pub fn gh_pr_view_argv(repo: &str, pr: u64) -> Vec<String> {
-    let mut v = strings(&["pr", "view"]);
-    v.push(pr.to_string());
-    v.extend(strings(&[
+    let mut argv = strings(&["pr", "view"]);
+    argv.push(pr.to_string());
+    argv.extend(strings(&[
         "--repo",
         repo,
         "--json",
         "state,headRefOid,mergeable,mergeStateStatus",
     ]));
-    v
+    argv
 }
 
 /// `gh api --method PUT repos/<repo>/pulls/<n>/merge -f sha=<sha> -f merge_method=merge`
 pub fn gh_merge_argv(repo: &str, pr: u64, head_sha: &str) -> Vec<String> {
-    let mut v = strings(&["api", "--method", "PUT"]);
-    v.push(format!("repos/{repo}/pulls/{pr}/merge"));
-    v.extend(strings(&["-f"]));
-    v.push(format!("sha={head_sha}"));
-    v.extend(strings(&["-f", "merge_method=merge"]));
-    v
+    let mut argv = strings(&["api", "--method", "PUT"]);
+    argv.push(format!("repos/{repo}/pulls/{pr}/merge"));
+    argv.extend(strings(&["-f"]));
+    argv.push(format!("sha={head_sha}"));
+    argv.extend(strings(&["-f", "merge_method=merge"]));
+    argv
 }
 
 fn curl_base(netrc_file: &str) -> Vec<String> {
-    let mut v = strings(&[
+    let mut argv = strings(&[
         "--silent",
         "--show-error",
         "--fail-with-body",
@@ -173,8 +173,8 @@ fn curl_base(netrc_file: &str) -> Vec<String> {
         "30",
         "--netrc-file",
     ]);
-    v.push(netrc_file.to_string());
-    v
+    argv.push(netrc_file.to_string());
+    argv
 }
 
 fn api_url(host: &str, repo: &str, tail: &str) -> String {
@@ -183,22 +183,22 @@ fn api_url(host: &str, repo: &str, tail: &str) -> String {
 
 /// Combined commit status of `sha` on Forgejo.
 pub fn forgejo_status_argv(host: &str, repo: &str, sha: &str, netrc_file: &str) -> Vec<String> {
-    let mut v = curl_base(netrc_file);
-    v.push(api_url(host, repo, &format!("commits/{sha}/status")));
-    v
+    let mut argv = curl_base(netrc_file);
+    argv.push(api_url(host, repo, &format!("commits/{sha}/status")));
+    argv
 }
 
 /// One pull request on Forgejo.
 pub fn forgejo_pr_view_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -> Vec<String> {
-    let mut v = curl_base(netrc_file);
-    v.push(api_url(host, repo, &format!("pulls/{pr}")));
-    v
+    let mut argv = curl_base(netrc_file);
+    argv.push(api_url(host, repo, &format!("pulls/{pr}")));
+    argv
 }
 
 /// Merge on Forgejo; the body comes from stdin, see [`forgejo_merge_body`].
 pub fn forgejo_merge_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -> Vec<String> {
-    let mut v = curl_base(netrc_file);
-    v.extend(strings(&[
+    let mut argv = curl_base(netrc_file);
+    argv.extend(strings(&[
         "--request",
         "POST",
         "--header",
@@ -206,8 +206,8 @@ pub fn forgejo_merge_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -> 
         "--data",
         "@-",
     ]));
-    v.push(api_url(host, repo, &format!("pulls/{pr}/merge")));
-    v
+    argv.push(api_url(host, repo, &format!("pulls/{pr}/merge")));
+    argv
 }
 
 /// The JSON for curl's stdin: merge exactly `head_sha`, with a merge commit.
@@ -227,22 +227,24 @@ pub struct CheckRecord {
     /// GitHub's run `conclusion`; absent while running and on Forgejo.
     pub conclusion: Option<String>,
     /// Seconds since the epoch of the report; only the ordering matters.
-    pub at: u64,
+    /// Absent when the forge sent none that can be read.
+    pub at: Option<u64>,
 }
 
 fn field<'a>(
-    item: &'a Value,
+    report_json: &'a Value,
     what: &'static str,
     name: &'static str,
 ) -> Result<&'a str, ForgeError> {
-    item.get(name)
+    report_json
+        .get(name)
         .and_then(Value::as_str)
         .ok_or(ForgeError::MissingField { what, field: name })
 }
 
 /// The first of `names` that holds a readable timestamp.
 fn timestamp(
-    item: &Value,
+    report_json: &Value,
     what: &'static str,
     context: &str,
     names: &[&str],
@@ -250,7 +252,8 @@ fn timestamp(
     names
         .iter()
         .find_map(|name| {
-            item.get(name)
+            report_json
+                .get(name)
                 .and_then(Value::as_str)
                 .and_then(parse_timestamp)
         })
@@ -336,14 +339,15 @@ pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 context,
-                at,
+                at: Some(at),
             })
         })
         .collect()
 }
 
 /// Forgejo's combined status: `{"statuses":[{"context","status",...},...]}`,
-/// each reported at `updated_at`, else `created_at`.
+/// each reported at `updated_at`, else `created_at`; a status with neither
+/// comes back with no timestamp, for the caller to block on.
 pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
     const WHAT: &str = "forgejo commit status";
     let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
@@ -357,7 +361,7 @@ pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckRecord>, ForgeError> 
         .iter()
         .map(|status| {
             let context = field(status, WHAT, "context")?.to_string();
-            let at = timestamp(status, WHAT, &context, &["updated_at", "created_at"])?;
+            let at = timestamp(status, WHAT, &context, &["updated_at", "created_at"]).ok();
             Ok(CheckRecord {
                 status: field(status, WHAT, "status")?.to_string(),
                 conclusion: None,
@@ -534,7 +538,7 @@ mod tests {
         assert_eq!(got[0].status, "completed");
         assert_eq!(got[0].conclusion.as_deref(), Some("success"));
         assert_eq!(got[1].conclusion, None);
-        assert_eq!(got[0].at, got[1].at + 30);
+        assert_eq!(got[0].at, got[1].at.map(|at| at + 30));
         assert!(parse_gh_checks(r#"{"check_runs":[{"name":"a","status":"queued"}]}"#).is_err());
         assert!(
             parse_gh_checks(r#"{"total_count":101,"check_runs":[]}"#).is_err(),
@@ -553,10 +557,10 @@ mod tests {
         assert_eq!(got[0].context, "ci");
         assert_eq!(got[0].status, "success");
         assert_eq!(got[1].status, "weird");
-        assert_eq!(got[1].at, got[0].at + 1);
-        assert!(
-            parse_forgejo_status(r#"{"statuses":[{"context":"x","status":"success"}]}"#).is_err()
-        );
+        assert_eq!(got[1].at, got[0].at.map(|at| at + 1));
+        let undated =
+            parse_forgejo_status(r#"{"statuses":[{"context":"x","status":"success"}]}"#).unwrap();
+        assert_eq!(undated[0].at, None);
     }
 
     #[test]

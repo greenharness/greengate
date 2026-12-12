@@ -20,7 +20,7 @@ use crate::json_read::{self, Value};
 use crate::live_ff;
 use crate::names::BIN;
 use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
-use crate::ship::{self, Change, Decision, Outcome, Report, Settled};
+use crate::ship::{self, Change, Decision, Outcome, RefuseKind, Report, Settled};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -112,6 +112,8 @@ pub trait Gateway {
     /// The reports of the judged head, normalized through `ship`'s outcome
     /// functions, each with the forge's own timestamp.
     fn checks(&self, head_sha: &str) -> Result<Vec<Report>, String>;
+    /// Whether this forge may be asked to merge at all.
+    fn merge_enabled(&self) -> bool;
     fn merge(&self, head_sha: &str) -> MergeReply;
     /// Time since the flow began.
     fn elapsed(&self) -> Duration;
@@ -196,7 +198,7 @@ fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
         .map(|record| Report {
             context: record.context.clone(),
             outcome: ship::github_outcome(&record.status, record.conclusion.as_deref()),
-            at: record.at,
+            at: record.at.unwrap_or(0),
         })
         .collect()
 }
@@ -205,11 +207,7 @@ fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
 fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
     records
         .iter()
-        .map(|record| Report {
-            context: record.context.clone(),
-            outcome: ship::forgejo_outcome(&record.status),
-            at: record.at,
-        })
+        .map(|record| ship::forgejo_report(&record.context, &record.status, record.at))
         .collect()
 }
 
@@ -297,20 +295,8 @@ fn announce(gw: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) 
 }
 
 /// With no checks reported, a conflicting pull request will never get any:
-/// end it as not mergeable. An UNKNOWN merge state is read once more after a
-/// pause. A failed read says nothing and the poll goes on.
-fn merge_state_verdict(
-    gw: &dyn Gateway,
-    head: &str,
-    wait: Duration,
-    reread_spent: &mut bool,
-) -> Option<Flow> {
-    let mut view = gw.view().ok()?;
-    if view.merge_state == MergeState::Unknown && !*reread_spent {
-        *reread_spent = true;
-        gw.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gw.elapsed())));
-        view = gw.view().ok()?;
-    }
+/// end it as not mergeable.
+fn conflict_verdict(view: &PrView, head: &str) -> Option<Flow> {
     (view.conflicting || view.merge_state == MergeState::Conflicted).then(|| {
         ended(
             EXIT_REFUSED,
@@ -401,14 +387,29 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                     announce(gw, &head, Some(reports.len()), wait);
                 }
                 if reports.is_empty() {
-                    if let Some(stopped) = merge_state_verdict(gw, &head, wait, &mut reread_spent) {
+                    // A failed read says nothing and the poll goes on. An UNKNOWN
+                    // merge state is read once more after a pause.
+                    let mut view = gw.view().ok();
+                    if !reread_spent
+                        && view
+                            .as_ref()
+                            .is_some_and(|v| v.merge_state == MergeState::Unknown)
+                    {
+                        reread_spent = true;
+                        gw.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gw.elapsed())));
+                        view = gw.view().ok();
+                    }
+                    if let Some(stopped) = view.and_then(|v| conflict_verdict(&v, &head)) {
                         return stopped;
                     }
                 }
                 settled = ship::dedupe(&reports);
                 match ship::decide(&settled, Change::Code) {
                     Decision::Proceed => break,
-                    Decision::Refuse { code, .. } if code == ship::EXIT_RED => {
+                    Decision::Refuse {
+                        kind: RefuseKind::Red,
+                        ..
+                    } => {
                         let failing = names_where(&settled, Outcome::Red).join(", ");
                         return ended(
                             EXIT_RED,
@@ -420,15 +421,25 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                         );
                     }
                     // No check has reported yet: one may still start.
-                    Decision::Refuse { code, .. }
-                        if code == ship::EXIT_BLOCKED && settled.is_empty() => {}
-                    Decision::Refuse { reason, .. } => {
+                    Decision::Refuse {
+                        kind: RefuseKind::Blocked,
+                        ..
+                    } if settled.is_empty() => {}
+                    Decision::Refuse {
+                        kind: RefuseKind::Blocked,
+                        reason,
+                    } => {
+                        let unreadable = names_where(&settled, Outcome::Blocked).join(", ");
                         return ended(
                             EXIT_PENDING,
                             "blocked",
                             &head,
                             &settled,
-                            reason,
+                            if unreadable.is_empty() {
+                                reason.to_string()
+                            } else {
+                                format!("{reason}: {unreadable}")
+                            },
                             vec!["greengate ship".to_string()],
                         );
                     }
@@ -495,6 +506,16 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     }
     if let Some(stopped) = interrupted(gw, &head, &settled) {
         return stopped;
+    }
+    if !gw.merge_enabled() {
+        return ended(
+            EXIT_ENVIRONMENT,
+            "environment",
+            &head,
+            &settled,
+            "merging on Forgejo is off",
+            vec![format!("git config {FORGEJO_MERGE_KEY} on")],
+        );
     }
     gw.note(&format!(
         "merging {} pinned to the judged head",
@@ -628,6 +649,7 @@ pub struct CliGateway {
     remote: Remote,
     pr: u64,
     netrc: String,
+    merge_enabled: bool,
     client_cert: Option<(String, Option<String>)>,
     started: Instant,
 }
@@ -752,6 +774,10 @@ impl Gateway for CliGateway {
                     .map_err(|e| e.to_string())
             }
         }
+    }
+
+    fn merge_enabled(&self) -> bool {
+        self.merge_enabled
     }
 
     fn merge(&self, head_sha: &str) -> MergeReply {
@@ -1171,20 +1197,13 @@ pub fn command(args: &[OsString]) -> i32 {
         }
     };
 
+    let merge_enabled = remote.kind == ForgeKind::Github
+        || config(FORGEJO_MERGE_KEY)
+            .is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1" | "yes"));
     let mut netrc = String::new();
     let mut cert_argv: Vec<String> = Vec::new();
     let mut client_cert = None;
     if remote.kind == ForgeKind::Forgejo {
-        let enabled = config(FORGEJO_MERGE_KEY)
-            .is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1" | "yes"));
-        if !enabled {
-            return fail(
-                &options,
-                "merging on Forgejo is off",
-                &format!("git config {FORGEJO_MERGE_KEY} on"),
-                EXIT_ENVIRONMENT,
-            );
-        }
         netrc = match netrc_path().and_then(|p| check_netrc(&p).map(|()| p)) {
             Ok(path) => path,
             Err(why) => return fail(&options, &why, "chmod 600 ~/.netrc", EXIT_ENVIRONMENT),
@@ -1225,6 +1244,7 @@ pub fn command(args: &[OsString]) -> i32 {
         remote,
         pr,
         netrc,
+        merge_enabled,
         client_cert,
         started: Instant::now(),
     };
@@ -1272,6 +1292,7 @@ mod tests {
         clock: RefCell<Duration>,
         signal: RefCell<Option<i32>>,
         signal_on_merge: Option<i32>,
+        merge_allowed: bool,
     }
 
     impl Script {
@@ -1288,6 +1309,7 @@ mod tests {
                 clock: RefCell::new(Duration::ZERO),
                 signal: RefCell::new(None),
                 signal_on_merge: None,
+                merge_allowed: true,
             }
         }
     }
@@ -1308,6 +1330,9 @@ mod tests {
             } else {
                 rounds[0].clone()
             }
+        }
+        fn merge_enabled(&self) -> bool {
+            self.merge_allowed
         }
         fn merge(&self, _: &str) -> MergeReply {
             *self.merges.borrow_mut() += 1;
@@ -1354,6 +1379,45 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_forgejo_status_with_no_timestamp_blocks_as_exit_11_naming_the_context() {
+        let reports = forgejo_reports(&[
+            record("ci", "success", None, 5),
+            CheckRecord {
+                context: "lint".into(),
+                status: "success".into(),
+                conclusion: None,
+                at: None,
+            },
+        ]);
+        let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
+        let result = run_script(&script, 3600);
+        assert_eq!((result.exit, result.status), (EXIT_PENDING, "blocked"));
+        assert!(result.why.unwrap().contains("lint"));
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn the_merge_gate_off_refuses_only_the_merge_after_the_checks_are_judged() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA)],
+        );
+        script.merge_allowed = false;
+        let result = run_script(&script, 3600);
+        assert_eq!(
+            (result.exit, result.status),
+            (EXIT_ENVIRONMENT, "environment")
+        );
+        assert_eq!(*script.merges.borrow(), 0);
+        let mut red = Script::new(
+            vec![Ok(vec![check("build", Outcome::Red)])],
+            vec![open(SHA)],
+        );
+        red.merge_allowed = false;
+        assert_eq!(run_script(&red, 3600).exit, EXIT_RED);
+    }
+
     fn check(name: &str, outcome: Outcome) -> Report {
         Report {
             context: name.into(),
@@ -1367,7 +1431,7 @@ mod tests {
             context: name.into(),
             status: status.into(),
             conclusion: conclusion.map(str::to_string),
-            at,
+            at: Some(at),
         }
     }
 

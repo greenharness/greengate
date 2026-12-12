@@ -5,12 +5,6 @@
 
 use std::collections::BTreeMap;
 
-/// Exit code when a check is red.
-pub const EXIT_RED: i32 = 1;
-/// Exit code when the evidence cannot be trusted: an ambiguous ordering, an
-/// unknown conclusion, or no checks at all for a change that is not docs-only.
-pub const EXIT_BLOCKED: i32 = 3;
-
 /// What one check, or the whole merge state, comes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -103,6 +97,23 @@ pub fn forgejo_outcome(state: &str) -> Outcome {
     }
 }
 
+/// A Forgejo commit status as a report. One with no readable timestamp cannot
+/// be ordered against its context's other reports, so it blocks.
+pub fn forgejo_report(context: &str, state: &str, at: Option<u64>) -> Report {
+    match at {
+        Some(at) => Report {
+            context: context.to_string(),
+            outcome: forgejo_outcome(state),
+            at,
+        },
+        None => Report {
+            context: context.to_string(),
+            outcome: Outcome::Blocked,
+            at: 0,
+        },
+    }
+}
+
 /// Whether every changed path is under `docs/` or is a root `*.md` file.
 /// An empty change set is not docs-only.
 pub fn docs_only<S: AsRef<str>>(paths: &[S]) -> bool {
@@ -124,7 +135,20 @@ fn docs_path(path: &str) -> bool {
 pub enum Decision {
     Proceed,
     Pending,
-    Refuse { code: i32, reason: &'static str },
+    Refuse {
+        kind: RefuseKind,
+        reason: &'static str,
+    },
+}
+
+/// Why `ship` refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefuseKind {
+    /// A check is red.
+    Red,
+    /// The evidence cannot be trusted: an ambiguous ordering, an unknown
+    /// conclusion, or no checks at all for a change that is not docs-only.
+    Blocked,
 }
 
 /// What kind of change the pull request carries, for the no-checks rule.
@@ -141,19 +165,19 @@ pub fn decide(settled: &[Settled], change: Change) -> Decision {
     let any = |wanted: Outcome| settled.iter().any(|s| s.outcome == wanted);
     if any(Outcome::Red) {
         Decision::Refuse {
-            code: EXIT_RED,
+            kind: RefuseKind::Red,
             reason: "a check is red",
         }
     } else if any(Outcome::Blocked) {
         Decision::Refuse {
-            code: EXIT_BLOCKED,
+            kind: RefuseKind::Blocked,
             reason: "a check cannot be read as pass or fail",
         }
     } else if any(Outcome::Pending) {
         Decision::Pending
     } else if settled.is_empty() && change == Change::Code {
         Decision::Refuse {
-            code: EXIT_BLOCKED,
+            kind: RefuseKind::Blocked,
             reason: "no checks reported",
         }
     } else {
@@ -186,7 +210,7 @@ mod tests {
         assert_eq!(
             d,
             Decision::Refuse {
-                code: EXIT_RED,
+                kind: RefuseKind::Red,
                 reason: "a check is red"
             }
         );
@@ -219,7 +243,7 @@ mod tests {
         assert!(matches!(
             d,
             Decision::Refuse {
-                code: EXIT_BLOCKED,
+                kind: RefuseKind::Blocked,
                 ..
             }
         ));
@@ -257,7 +281,7 @@ mod tests {
         assert!(matches!(
             d,
             Decision::Refuse {
-                code: EXIT_BLOCKED,
+                kind: RefuseKind::Blocked,
                 ..
             }
         ));

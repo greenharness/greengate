@@ -430,7 +430,7 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
 }
 
 #[test]
-fn a_forgejo_remote_with_the_gate_unset_exits_1_naming_the_config_key_and_asks_nothing() {
+fn a_forgejo_remote_with_the_gate_unset_reads_the_checks_then_refuses_only_the_merge() {
     let (fx, home) = forgejo();
     let mut cmd = fx.command(&["7"]);
     cmd.env("HOME", &home);
@@ -442,7 +442,58 @@ fn a_forgejo_remote_with_the_gate_unset_exits_1_naming_the_config_key_and_asks_n
         .lines()
         .find(|l| l.contains("next:") && l.contains("greengate.ship.forgejo-merge"));
     assert!(next.is_some(), "{stderr}");
-    assert!(fx.calls().is_empty(), "{:?}", fx.calls());
+    assert!(
+        stderr.contains("why: merging on Forgejo is off"),
+        "{stderr}"
+    );
+    let calls = fx.calls();
+    assert!(calls.iter().any(|c| c.ends_with("/status")), "{calls:?}");
+    assert!(fx.merge_calls().is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_forgejo_red_pr_with_the_gate_unset_exits_10_not_1() {
+    let (fx, home) = forgejo();
+    fx.state(
+        "checks",
+        "{\"state\":\"failure\",\"statuses\":[{\"context\":\"ci\",\"status\":\"failure\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}",
+    );
+    let mut cmd = fx.command(&["7"]);
+    cmd.env("HOME", &home);
+    let out = cmd.output().expect("run");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(10), "{stderr}");
+    assert!(fx.merge_calls().is_empty());
+}
+
+#[test]
+fn a_hostile_netrc_never_puts_the_token_in_argv_stdout_or_stderr() {
+    use std::os::unix::fs::PermissionsExt;
+    let (fx, home) = forgejo();
+    let hostile = format!(
+        "# machine forge.example.test login bot password {TOKEN}\n\
+         machine other.example.test login eve password {TOKEN}-other\n\
+         machine forge.example.test\n  login bot\n  password \"{TOKEN} with 'spaces' and quotes\"\n"
+    );
+    let netrc = home.join(".netrc");
+    std::fs::write(&netrc, hostile).expect("netrc");
+    std::fs::set_permissions(&netrc, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    assert!(fx
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    let mut cmd = fx.command(&["7"]);
+    cmd.env("HOME", &home);
+    let out = cmd.output().expect("run");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    let calls = fx.calls().join("\n");
+    assert!(calls.contains("netrc"), "{calls}");
+    for (what, text) in [("argv", &calls), ("stdout", &stdout), ("stderr", &stderr)] {
+        assert!(!text.contains(TOKEN), "token in {what}");
+        assert!(!text.contains("with 'spaces'"), "password in {what}");
+    }
 }
 
 fn wait_for(path: &Path, needle: &str) {
