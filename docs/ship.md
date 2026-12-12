@@ -51,7 +51,7 @@ Standard output carries the result only. Without `--json`, a merge prints one
 line of at most 79 characters, `merged #<pr> <sha7>; live: <state>` (or
 `already merged ...`), and nothing else; every other exit prints nothing there.
 With `--json`, exactly one JSON object is printed, on every exit that reaches
-a result:
+a result (`--help` is exempt: it prints the usage line and exits 0):
 
 ```
 {"status":"merged","exit":0,"pr":12,"sha":"...","checks":[{"name":"build","outcome":"pass"}],"live":"fast-forwarded to abc1234"}

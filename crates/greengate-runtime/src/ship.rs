@@ -87,6 +87,28 @@ pub fn github_outcome(status: &str, conclusion: Option<&str>) -> Outcome {
     }
 }
 
+/// A GitHub check run as a report. One with no readable timestamp cannot be
+/// ordered against its context's other reports, so it blocks, as on Forgejo.
+pub fn github_report(
+    context: &str,
+    status: &str,
+    conclusion: Option<&str>,
+    at: Option<u64>,
+) -> Report {
+    match at {
+        Some(at) => Report {
+            context: context.to_string(),
+            outcome: github_outcome(status, conclusion),
+            at,
+        },
+        None => Report {
+            context: context.to_string(),
+            outcome: Outcome::Blocked,
+            at: u64::MAX,
+        },
+    }
+}
+
 /// A Forgejo commit status state.
 pub fn forgejo_outcome(state: &str) -> Outcome {
     match state {
@@ -98,7 +120,9 @@ pub fn forgejo_outcome(state: &str) -> Outcome {
 }
 
 /// A Forgejo commit status as a report. One with no readable timestamp cannot
-/// be ordered against its context's other reports, so it blocks.
+/// be ordered against its context's other reports, so it blocks: it is stamped
+/// `u64::MAX`, newer than any dated report, so `dedupe` never lets an older
+/// dated `success` replace it.
 pub fn forgejo_report(context: &str, state: &str, at: Option<u64>) -> Report {
     match at {
         Some(at) => Report {
@@ -109,7 +133,7 @@ pub fn forgejo_report(context: &str, state: &str, at: Option<u64>) -> Report {
         None => Report {
             context: context.to_string(),
             outcome: Outcome::Blocked,
-            at: 0,
+            at: u64::MAX,
         },
     }
 }
@@ -199,6 +223,33 @@ mod tests {
 
     fn decide_reports(reports: &[Report]) -> Decision {
         decide(&dedupe(reports), Change::Code)
+    }
+
+    #[test]
+    fn an_undated_status_blocks_even_beside_an_older_dated_success() {
+        // A dated success must not replace the undated report, whichever order
+        // the forge lists them in.
+        for reports in [
+            [
+                forgejo_report("ci", "success", Some(5)),
+                forgejo_report("ci", "failure", None),
+            ],
+            [
+                forgejo_report("ci", "failure", None),
+                forgejo_report("ci", "success", Some(5)),
+            ],
+        ] {
+            assert_eq!(
+                decide_reports(&reports),
+                Decision::Refuse {
+                    kind: RefuseKind::Blocked,
+                    reason: "a check cannot be read as pass or fail"
+                }
+            );
+        }
+        let github = github_report("build", "completed", Some("success"), None);
+        assert_eq!(github.outcome, Outcome::Blocked);
+        assert_eq!(github.at, u64::MAX);
     }
 
     #[test]

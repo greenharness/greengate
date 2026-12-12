@@ -195,10 +195,13 @@ fn merged(sha: &str, checks: &[Settled], by: MergedBy) -> Flow {
 fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
     records
         .iter()
-        .map(|record| Report {
-            context: record.context.clone(),
-            outcome: ship::github_outcome(&record.status, record.conclusion.as_deref()),
-            at: record.at.unwrap_or(0),
+        .map(|record| {
+            ship::github_report(
+                &record.context,
+                &record.status,
+                record.conclusion.as_deref(),
+                record.at,
+            )
         })
         .collect()
 }
@@ -351,6 +354,13 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         PrState::Open => {}
     }
 
+    if !gw.merge_enabled() {
+        // Said first, so a caller who only wants the verdict learns now that no
+        // merge will follow, instead of after the whole wait.
+        gw.note(&format!(
+            "merging on Forgejo is off ({FORGEJO_MERGE_KEY}): the checks are read and judged, nothing is merged"
+        ));
+    }
     let mut announced = false;
     let mut reread_spent = false;
     let mut failed_rounds = 0u32;
@@ -393,13 +403,13 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                     if !reread_spent
                         && view
                             .as_ref()
-                            .is_some_and(|v| v.merge_state == MergeState::Unknown)
+                            .is_some_and(|view| view.merge_state == MergeState::Unknown)
                     {
                         reread_spent = true;
                         gw.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gw.elapsed())));
                         view = gw.view().ok();
                     }
-                    if let Some(stopped) = view.and_then(|v| conflict_verdict(&v, &head)) {
+                    if let Some(stopped) = view.and_then(|view| conflict_verdict(&view, &head)) {
                         return stopped;
                     }
                 }
@@ -514,7 +524,7 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             &head,
             &settled,
             "merging on Forgejo is off",
-            vec![format!("git config {FORGEJO_MERGE_KEY} on")],
+            vec![format!("git config {FORGEJO_MERGE_KEY} true")],
         );
     }
     gw.note(&format!(
@@ -1105,7 +1115,7 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, Stri
                 return Err(format!("no pull request found for branch {branch}"));
             };
             json_read::parse(&stdout)
-                .and_then(|v| num(v.get("number")))
+                .and_then(|listing| num(listing.get("number")))
                 .ok_or_else(|| format!("no pull request found for branch {branch}"))
         }
         ForgeKind::Forgejo => {
@@ -1184,7 +1194,8 @@ pub fn command(args: &[OsString]) -> i32 {
             EXIT_ENVIRONMENT,
         );
     };
-    let kind_override = config("greengate.ship.forge").and_then(|v| ForgeKind::from_config(&v));
+    let kind_override =
+        config("greengate.ship.forge").and_then(|setting| ForgeKind::from_config(&setting));
     let remote = match forge::parse_remote(&url, kind_override) {
         Ok(remote) => remote,
         Err(e) => {
@@ -1199,7 +1210,7 @@ pub fn command(args: &[OsString]) -> i32 {
 
     let merge_enabled = remote.kind == ForgeKind::Github
         || config(FORGEJO_MERGE_KEY)
-            .is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1" | "yes"));
+            .is_some_and(|setting| matches!(setting.as_str(), "on" | "true" | "1" | "yes"));
     let mut netrc = String::new();
     let mut cert_argv: Vec<String> = Vec::new();
     let mut client_cert = None;
@@ -1805,10 +1816,10 @@ mod tests {
 
     #[test]
     fn every_json_exit_shares_one_escaped_object() {
-        let object = json_object("environment", 1, 4, "", &[], "say \"hi\"\n\u{1}");
+        let object = json_object("environment", 1, 4, "ab\"c\\d", &[], "say \"hi\"\n\u{1}");
         assert_eq!(
             object,
-            "{\"status\":\"environment\",\"exit\":1,\"pr\":4,\"sha\":\"\",\"checks\":[],\"live\":\"say \\\"hi\\\"\\n\\u0001\"}"
+            "{\"status\":\"environment\",\"exit\":1,\"pr\":4,\"sha\":\"ab\\\"c\\\\d\",\"checks\":[],\"live\":\"say \\\"hi\\\"\\n\\u0001\"}"
         );
     }
 }

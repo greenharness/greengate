@@ -310,20 +310,24 @@ mod tests {
         never_prompt(&mut command);
         let envs: std::collections::HashMap<_, _> = command
             .get_envs()
-            .map(|(k, v)| {
+            .map(|(name, setting)| {
                 (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
+                    name.to_string_lossy().into_owned(),
+                    setting.map(|text| text.to_string_lossy().into_owned()),
                 )
             })
             .collect();
-        for (key, value) in [
+        for (variable, expected) in [
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_ASKPASS", "true"),
             ("SSH_ASKPASS_REQUIRE", "never"),
             ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
         ] {
-            assert_eq!(envs.get(key), Some(&Some(value.to_string())), "{key}");
+            assert_eq!(
+                envs.get(variable),
+                Some(&Some(expected.to_string())),
+                "{variable}"
+            );
         }
     }
 
