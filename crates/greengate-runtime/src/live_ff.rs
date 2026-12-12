@@ -85,6 +85,16 @@ pub fn decide(seen: &Observed) -> Decision {
     Decision::FastForward
 }
 
+/// Make a child that may run git unable to ask a person anything: no
+/// terminal, askpass or ssh password prompt can hang it.
+pub(crate) fn never_prompt(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "true")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+}
+
 struct GitOut {
     success: bool,
     stdout: String,
@@ -93,11 +103,8 @@ struct GitOut {
 
 fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOut, String> {
     let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0");
+    command.arg("-C").arg(dir).args(args);
+    never_prompt(&mut command);
     let limits = Limits {
         deadline,
         max_stream_bytes: MAX_STREAM_BYTES,
@@ -298,6 +305,29 @@ mod tests {
     }
 
     #[test]
+    fn a_git_child_cannot_prompt() {
+        let mut command = Command::new("git");
+        never_prompt(&mut command);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for (key, value) in [
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_ASKPASS", "true"),
+            ("SSH_ASKPASS_REQUIRE", "never"),
+            ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+        ] {
+            assert_eq!(envs.get(key), Some(&Some(value.to_string())), "{key}");
+        }
+    }
+
+    #[test]
     fn a_clean_default_branch_fast_forwards() {
         assert_eq!(decide(&clean()), Decision::FastForward);
     }
@@ -372,7 +402,7 @@ mod tests {
     fn fixture(name: &str) -> (PathBuf, PathBuf) {
         let root =
             std::env::temp_dir().join(format!("greengate-live-ff-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root); // best-effort: a stale scratch dir may not exist
         let origin = root.join("origin");
         let live = root.join("live");
         std::fs::create_dir_all(&origin).unwrap();
@@ -407,7 +437,7 @@ mod tests {
             sh(&live, &["rev-parse", "HEAD"]),
             sh(&origin, &["rev-parse", "HEAD"])
         );
-        let _ = std::fs::remove_dir_all(live.parent().unwrap());
+        let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }
 
     #[test]
@@ -427,7 +457,7 @@ mod tests {
             std::fs::read_to_string(live.join("AGENTS.md.greengate-bak")).unwrap(),
             "old"
         );
-        let _ = std::fs::remove_dir_all(live.parent().unwrap());
+        let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }
 
     #[test]
@@ -438,6 +468,6 @@ mod tests {
             sh(&live, &["rev-parse", "HEAD"]),
             sh(&origin, &["rev-parse", "HEAD"])
         );
-        let _ = std::fs::remove_dir_all(live.parent().unwrap());
+        let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }
 }

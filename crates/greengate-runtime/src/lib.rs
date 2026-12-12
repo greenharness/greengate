@@ -194,6 +194,7 @@ pub(crate) mod land_detach;
 pub(crate) mod land_hook;
 pub(crate) mod land_outcomes;
 pub mod live;
+#[cfg(unix)]
 pub mod live_ff;
 pub mod load;
 pub mod manifest;
@@ -212,6 +213,7 @@ pub mod rehearsal;
 pub mod run_stamp;
 pub mod setup;
 pub mod ship;
+#[cfg(unix)]
 pub mod ship_run;
 pub mod skew;
 pub mod slot_cmd;

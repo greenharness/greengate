@@ -561,9 +561,9 @@ fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) ->
     let mut command = Command::new(program);
     command
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1");
+    live_ff::never_prompt(&mut command);
     if let Some(dir) = dir {
         command.current_dir(dir);
     }

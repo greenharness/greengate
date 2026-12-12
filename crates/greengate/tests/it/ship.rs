@@ -98,7 +98,7 @@ impl Fx {
             std::process::id(),
             next_id()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a stale scratch dir may not exist
         let repo = dir.join("repo");
         std::fs::create_dir_all(dir.join("bin/state")).expect("mkdir");
         std::fs::create_dir_all(&repo).expect("mkdir repo");
@@ -185,7 +185,7 @@ impl Fx {
 
 impl Drop for Fx {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.dir); // best-effort cleanup of a scratch dir
     }
 }
 
@@ -343,7 +343,7 @@ fn wait_exit(child: &mut Child) -> Option<i32> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let _ = child.kill();
+    let _ = child.kill(); // the child may already have exited; nothing is left to stop
     None
 }
 

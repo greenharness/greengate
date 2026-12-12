@@ -34,9 +34,9 @@ use std::path::{Path, PathBuf};
 
 use greengate_runtime::check::Stage;
 use greengate_runtime::names::BIN;
-use greengate_runtime::{
-    changelog, land, pushrefs, registry, ship_run, slot_cmd, test_select, ListOptions,
-};
+#[cfg(unix)]
+use greengate_runtime::ship_run;
+use greengate_runtime::{changelog, land, pushrefs, registry, slot_cmd, test_select, ListOptions};
 
 /// What `--help` prints, and what a usage error prints after saying why.
 ///
@@ -732,7 +732,10 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Doctor => (&[], &[]),
         Sub::Changelog => (changelog::SWITCHES, changelog::VALUED),
         Sub::TestSelected => (test_select::SWITCHES, &[]),
+        #[cfg(unix)]
         Sub::Ship => (ship_run::SWITCHES, ship_run::VALUED),
+        #[cfg(not(unix))]
+        Sub::Ship => (&[], &[]),
     }
 }
 
@@ -963,7 +966,13 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::Changelog => greengate_runtime::changelog::command(args),
         // Maintenance's test gate: the selection, the ask-back, the run.
         Sub::TestSelected => greengate_runtime::test_select::command(args),
+        #[cfg(unix)]
         Sub::Ship => greengate_runtime::ship_run::command(args),
+        #[cfg(not(unix))]
+        Sub::Ship => {
+            eprintln!("{BIN}: ship: why: ship is unix-only");
+            1
+        }
         // `amont rehearse` — the push gate on a snapshot of HEAD, in the
         // background. The verb the post-commit hook spawns (`--worker`) and
         // the one a person or agent types to start, follow or stop it.

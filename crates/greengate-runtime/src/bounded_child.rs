@@ -256,10 +256,10 @@ fn poll(
 /// reap the child.
 fn terminate(child: &mut Child, pgid: u32) {
     kill_process_group(pgid, SIGTERM);
-    let until = Instant::now() + GRACE;
-    while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
-        std::thread::sleep(POLL);
-    }
+    // The leader is not reaped during the grace: a reaped leader frees its pid,
+    // and with it the pgid, for reuse before SIGKILL is sent. An exited,
+    // unreaped leader keeps the group's id reserved.
+    std::thread::sleep(GRACE);
     // Descendants may have ignored SIGTERM even when the leader exited.
     kill_process_group(pgid, SIGKILL);
     // Reaps, or returns the status a `try_wait` already collected.
