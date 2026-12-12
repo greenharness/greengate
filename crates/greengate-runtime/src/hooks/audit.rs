@@ -3947,7 +3947,9 @@ pub fn is_audit(check: &str) -> bool {
 /// too, so its branch key names `package.json`.
 fn inputs_of(check: &str) -> &'static [&'static str] {
     match check {
-        "pre-push-audit-rust" => &["Cargo.lock"],
+        // `cargo audit` also reads `.cargo/audit.toml` (its ignores), so a
+        // change there must not replay a record made under the old one (f57).
+        "pre-push-audit-rust" => &["Cargo.lock", "audit.toml"],
         "pre-push-audit-js" => &[
             "package-lock.json",
             "pnpm-lock.yaml",
@@ -4104,24 +4106,30 @@ fn key_material(check: &str, mode: AuditMode, commit: &str) -> Option<String> {
             Some(format!("{AUDIT_FORMAT}\n{check}\n{split}release\n{tree}\n"))
         }
         AuditMode::Branch => {
-            let names = inputs_of(check);
             let listing = crate::git::stdout(&["ls-tree", "-r", "--full-tree", commit])?;
-            let mut lines: Vec<String> = listing
-                .lines()
-                .filter_map(|entry| {
-                    let (meta, path) = entry.split_once('\t')?;
-                    let blob = meta.split_whitespace().nth(2)?;
-                    let base = path.rsplit('/').next().unwrap_or(path);
-                    names.contains(&base).then(|| format!("{path} {blob}"))
-                })
-                .collect();
-            lines.sort();
+            let lines = branch_inputs(inputs_of(check), &listing);
             Some(format!(
                 "{AUDIT_FORMAT}\n{check}\n{split}branch\n{}\n",
                 lines.join("\n")
             ))
         }
     }
+}
+
+/// The `path blob` lines of `listing` (`git ls-tree -r` output) whose file
+/// name is one of `names`, sorted: what a branch record is keyed by.
+fn branch_inputs(names: &[&str], listing: &str) -> Vec<String> {
+    let mut lines: Vec<String> = listing
+        .lines()
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let blob = meta.split_whitespace().nth(2)?;
+            let base = path.rsplit('/').next().unwrap_or(path);
+            names.contains(&base).then(|| format!("{path} {blob}"))
+        })
+        .collect();
+    lines.sort();
+    lines
 }
 
 fn now_secs() -> i64 {
@@ -4390,6 +4398,33 @@ pub fn python(ctx: &crate::registry::Ctx) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// f57: `.cargo/audit.toml` holds `cargo audit`'s ignores, so a change
+    /// to it changes the branch key of `audit-rust`; an unrelated file does
+    /// not, and the other audits do not read it.
+    #[test]
+    fn audit_toml_is_part_of_the_rust_branch_key() {
+        let at = |blob: &str| {
+            format!(
+                "100644 blob aaa\tCargo.lock\n100644 blob {blob}\t.cargo/audit.toml\n\
+                 100644 blob ccc\tREADME.md\n"
+            )
+        };
+        let names = inputs_of("pre-push-audit-rust");
+        assert_ne!(
+            branch_inputs(names, &at("111")),
+            branch_inputs(names, &at("222")),
+            "an edited .cargo/audit.toml must give another key"
+        );
+        assert_eq!(
+            branch_inputs(names, &at("111")),
+            vec![".cargo/audit.toml 111", "Cargo.lock aaa"]
+        );
+        assert_eq!(
+            branch_inputs(inputs_of("pre-push-audit-go"), &at("111")),
+            Vec::<String>::new()
+        );
+    }
 
     /// uv projects have no `requirements.txt`, so the venv is the only thing
     /// left to audit — and before this, `audit-python` looked for nothing
