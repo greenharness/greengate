@@ -58,7 +58,12 @@ const UNKNOWN_REREAD: Duration = Duration::from_secs(10);
 const MAX_LINE_BYTES: usize = 79;
 const HEARTBEAT: Duration = Duration::from_secs(60);
 const MAX_FAILED_ROUNDS: u32 = 5;
-const CALL_DEADLINE: Duration = Duration::from_secs(45);
+/// One forge or git call is cut off after this many time units (45 seconds
+/// unless `GREENGATE_SHIP_TIME_UNIT_MS` shrinks the unit in a debug build),
+/// but never in under [`CALL_DEADLINE_FLOOR`], so a loaded machine does not
+/// time out an honest call.
+const CALL_DEADLINE_UNITS: u64 = 45;
+const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
 const MAX_STREAM_BYTES: usize = 4 << 20;
 const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
 
@@ -568,7 +573,8 @@ fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) ->
         command.current_dir(dir);
     }
     let limits = Limits {
-        deadline: CALL_DEADLINE,
+        deadline: Duration::from_millis(CALL_DEADLINE_UNITS * millis_per_unit())
+            .max(CALL_DEADLINE_FLOOR),
         max_stream_bytes: MAX_STREAM_BYTES,
     };
     match run(&mut command, stdin, limits) {

@@ -26,10 +26,24 @@ case "$1 $2" in
   elif [ -f "$D/view.$n" ]; then f="$D/view.$n"
   else f="$D/view.last"; fi
   cat "$f" ;;
-"api repos/"*) cat "$D/checks" ;;
-"api --method") touch "$D/merged"; echo '{"merged":true}' ;;
+"api repos/"*)
+  if [ -e "$D/hang" ]; then sleep 300 & echo $! > "$D/child.pid"; wait; fi
+  cat "$D/checks" ;;
+"api --method")
+  if [ -f "$D/merge.fail" ]; then cat "$D/merge.fail" >&2; exit 1; fi
+  touch "$D/merged"; echo '{"merged":true}' ;;
 *) echo "unexpected gh call" >&2; exit 9 ;;
 esac
+"#;
+
+/// Stands in for `git` only to answer `fetch origin` from a local repository
+/// named in `state/origin`; every other call reaches the real git.
+const FAKE_GIT: &str = r#"#!/bin/sh
+D="$(dirname "$0")/state"
+if [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
+  exec "__REAL_GIT__" -C "$2" fetch --quiet "$(cat "$D/origin")" '+refs/heads/*:refs/remotes/origin/*'
+fi
+exec "__REAL_GIT__" "$@"
 "#;
 
 const FAKE_CURL: &str = r#"#!/bin/sh
@@ -172,6 +186,57 @@ impl Fx {
         }
     }
 
+    /// A local origin one commit ahead of this repository, which the fake git
+    /// fetches from. The commit adds `tip_file`. Returns the origin's tip.
+    fn with_origin(&self, tip_file: &str) -> String {
+        let origin = self.dir.join("origin");
+        std::fs::create_dir_all(&origin).expect("mkdir origin");
+        let commit = |file: &str| {
+            std::fs::write(origin.join(file), file).expect("write");
+            git_at(&origin, &["add", file]);
+            git_at(
+                &origin,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    file,
+                ],
+            );
+        };
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        commit("base.txt");
+        let spec = "+refs/heads/*:refs/remotes/origin/*";
+        git_at(
+            &self.repo,
+            &["fetch", "-q", origin.to_str().expect("utf8"), spec],
+        );
+        git_at(&self.repo, &["checkout", "-q", "-B", "main", "origin/main"]);
+        git_at(
+            &self.repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        commit(tip_file);
+        let tip = git_at(&origin, &["rev-parse", "HEAD"]);
+        self.state("origin", origin.to_str().expect("utf8"));
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real = std::env::split_paths(&path)
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())
+            .expect("git on PATH");
+        let body = FAKE_GIT.replace("__REAL_GIT__", real.to_str().expect("utf8"));
+        common::fixture_exec(&self.bin().join("git"), &body);
+        tip
+    }
+
     /// GitHub, with the given check buckets; the view is open at HEAD until a
     /// merge, then merged at HEAD.
     fn github(buckets: &[(&str, &str)]) -> Self {
@@ -187,6 +252,16 @@ impl Drop for Fx {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir); // best-effort cleanup of a scratch dir
     }
+}
+
+fn git_at(dir: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(dir);
+    common::Repo::strip_git_env_impl(&mut cmd);
+    common::sandbox_env(&mut cmd);
+    let out = cmd.output().expect("git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 fn stdout_is_one_line(ran: &Ran) {
@@ -281,8 +356,9 @@ fn an_already_merged_pr_exits_0_without_a_second_merge() {
     assert!(fx.merge_calls().is_empty());
 }
 
-#[test]
-fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
+/// A Forgejo remote whose PR 7 is open at HEAD with one passing status, and a
+/// `HOME` with a private netrc holding [`TOKEN`].
+fn forgejo() -> (Fx, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let fx = Fx::new("https://forge.example.test/o/r.git");
     let forgejo_view = |merged: bool| {
@@ -305,6 +381,12 @@ fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
     )
     .expect("netrc");
     std::fs::set_permissions(&netrc, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    (fx, home)
+}
+
+#[test]
+fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
+    let (fx, home) = forgejo();
     let enabled = fx.git(&["config", "greengate.ship.forgejo-merge", "on"]);
     assert!(enabled.status.success());
     let mut cmd = fx.command(&["7"]);
@@ -322,6 +404,45 @@ fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
     for (what, text) in [("argv", &calls), ("stdout", &stdout), ("stderr", &stderr)] {
         assert!(!text.contains(TOKEN), "token in {what}");
     }
+}
+
+#[test]
+fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_judged_sha() {
+    let (fx, home) = forgejo();
+    assert!(fx
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    let mut cmd = fx.command(&["7"]);
+    cmd.env("HOME", &home);
+    let out = cmd.output().expect("run");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    let calls = fx.calls();
+    let merges = fx.merge_calls();
+    assert_eq!(merges.len(), 1, "{calls:?}");
+    assert!(merges[0].starts_with("curl"), "{merges:?}");
+    assert!(!calls.iter().any(|c| c.starts_with("gh ")), "{calls:?}");
+    let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
+    assert!(calls.contains(&body), "{calls:?}");
+    assert!(!calls.join("\n").contains(TOKEN));
+}
+
+#[test]
+fn a_forgejo_remote_with_the_gate_unset_exits_1_naming_the_config_key_and_asks_nothing() {
+    let (fx, home) = forgejo();
+    let mut cmd = fx.command(&["7"]);
+    cmd.env("HOME", &home);
+    let out = cmd.output().expect("run");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty());
+    let next = stderr
+        .lines()
+        .find(|l| l.contains("next:") && l.contains("greengate.ship.forgejo-merge"));
+    assert!(next.is_some(), "{stderr}");
+    assert!(fx.calls().is_empty(), "{:?}", fx.calls());
 }
 
 fn wait_for(path: &Path, needle: &str) {
@@ -365,4 +486,143 @@ fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
     let code = wait_exit(&mut child);
     assert_eq!(code, Some(143));
     assert!(fx.merge_calls().is_empty(), "{:?}", fx.calls());
+}
+
+#[test]
+fn sigint_during_a_poll_exits_130_and_records_no_merge() {
+    let fx = Fx::github(&[("build", "pending")]);
+    let mut child = fx
+        .command(&["7", "--wait", "100000"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    wait_for(&fx.bin().join("state/calls.log"), "gh api repos/");
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+    assert_eq!(wait_exit(&mut child), Some(130));
+    assert!(fx.merge_calls().is_empty(), "{:?}", fx.calls());
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[test]
+fn a_hanging_gh_ends_in_11_within_its_bound_and_leaves_no_child() {
+    let fx = Fx::github(&[("build", "pass")]);
+    fx.state("hang", "");
+    let started = Instant::now();
+    let ran = fx.ship(&["7", "--wait", "1"]);
+    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(ran.stdout.is_empty());
+    assert!(fx.merge_calls().is_empty());
+    let pid = std::fs::read_to_string(fx.bin().join("state/child.pid")).expect("child pid");
+    let pid = pid.trim();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(pid), "fake child {pid} survived");
+}
+
+#[test]
+fn a_fake_gh_printing_over_64_kb_of_valid_json_is_parsed_not_a_hang() {
+    let fx = Fx::github(&[("build", "pass")]);
+    let padded = gh_checks(&[("build", "pass")]).replacen(
+        "\"name\":\"build\"",
+        &format!(
+            "\"name\":\"build\",\"output\":\"{}\"",
+            "x".repeat(100 * 1024)
+        ),
+        1,
+    );
+    assert!(padded.len() > 64 * 1024);
+    fx.state("checks", &padded);
+    let ran = fx.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.starts_with("merged #7"), "{}", ran.stdout);
+    assert_eq!(fx.merge_calls().len(), 1);
+}
+
+#[test]
+fn a_foreign_merge_at_another_head_exits_12() {
+    let fx = Fx::github(&[("build", "pass")]);
+    fx.state("view.merged", &gh_view("MERGED", MOVED));
+    let ran = fx.ship(&["7"]);
+    assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
+    assert!(ran.stderr.contains("another head"), "{}", ran.stderr);
+}
+
+#[test]
+fn a_merge_rejected_with_a_4xx_exits_12_and_is_not_retried() {
+    let fx = Fx::github(&[("build", "pass")]);
+    fx.state(
+        "merge.fail",
+        "gh: Merge queue required for this branch (HTTP 405)\n",
+    );
+    let ran = fx.ship(&["7"]);
+    assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
+    assert_eq!(fx.merge_calls().len(), 1, "{:?}", fx.calls());
+}
+
+#[test]
+fn zero_checks_on_a_dirty_pull_request_exit_12() {
+    let fx = Fx::github(&[]);
+    fx.state(
+        "view.last",
+        &format!(
+            "{{\"state\":\"OPEN\",\"headRefOid\":\"{HEAD}\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"DIRTY\"}}"
+        ),
+    );
+    let ran = fx.ship(&["7", "--wait", "5"]);
+    assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.is_empty());
+    assert!(fx.merge_calls().is_empty());
+}
+
+#[test]
+fn a_closed_stdout_on_a_green_pr_still_merges_and_fast_forwards() {
+    let fx = Fx::github(&[("build", "pass")]);
+    let tip = fx.with_origin("next.txt");
+    let mut child = fx
+        .command(&["7"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    drop(child.stdout.take());
+    assert_eq!(wait_exit(&mut child), Some(0));
+    assert_eq!(fx.merge_calls().len(), 1, "{:?}", fx.calls());
+    assert_eq!(git_at(&fx.repo, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn a_stale_untracked_agents_md_is_moved_aside_and_the_checkout_fast_forwarded() {
+    let fx = Fx::github(&[("build", "pass")]);
+    let tip = fx.with_origin("AGENTS.md");
+    std::fs::write(fx.repo.join("AGENTS.md"), "stale local copy").expect("write");
+    let ran = fx.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.contains("fast-forwarded"), "{}", ran.stdout);
+    assert_eq!(git_at(&fx.repo, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("AGENTS.md")).expect("read"),
+        "AGENTS.md"
+    );
+    assert!(!fx.repo.join("AGENTS.md.greengate-bak").exists());
 }
