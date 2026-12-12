@@ -26,7 +26,7 @@ case "$1 $2" in
   elif [ -f "$D/view.$n" ]; then f="$D/view.$n"
   else f="$D/view.last"; fi
   cat "$f" ;;
-"pr checks") cat "$D/checks"; exit 1 ;;
+"api repos/"*) cat "$D/checks" ;;
 "api --method") touch "$D/merged"; echo '{"merged":true}' ;;
 *) echo "unexpected gh call" >&2; exit 9 ;;
 esac
@@ -60,12 +60,28 @@ fn gh_view(state: &str, sha: &str) -> String {
     format!("{{\"state\":\"{state}\",\"headRefOid\":\"{sha}\",\"mergeable\":\"MERGEABLE\"}}")
 }
 
+/// Check runs as the GitHub check-runs API answers, from a short bucket word.
 fn gh_checks(buckets: &[(&str, &str)]) -> String {
     let items: Vec<String> = buckets
         .iter()
-        .map(|(name, bucket)| format!("{{\"name\":\"{name}\",\"bucket\":\"{bucket}\"}}"))
+        .map(|(name, bucket)| {
+            let (status, conclusion) = match *bucket {
+                "pass" => ("completed", "\"success\""),
+                "fail" => ("completed", "\"failure\""),
+                "skipping" => ("completed", "\"skipped\""),
+                _ => ("in_progress", "null"),
+            };
+            format!(
+                "{{\"name\":\"{name}\",\"status\":\"{status}\",\"conclusion\":{conclusion},\
+                 \"started_at\":\"2026-12-12T10:00:00Z\",\"completed_at\":\"2026-12-12T10:01:00Z\"}}"
+            )
+        })
         .collect();
-    format!("[{}]", items.join(","))
+    format!(
+        "{{\"total_count\":{},\"check_runs\":[{}]}}",
+        items.len(),
+        items.join(",")
+    )
 }
 
 fn next_id() -> usize {
@@ -232,7 +248,7 @@ fn wait_0_reads_once_and_exits_11_when_pending() {
     let reads = fx
         .calls()
         .iter()
-        .filter(|c| c.starts_with("gh pr checks"))
+        .filter(|c| c.starts_with("gh api repos/"))
         .count();
     assert_eq!(reads, 1, "{:?}", fx.calls());
     assert!(fx.merge_calls().is_empty());
@@ -278,9 +294,11 @@ fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
     fx.state("view.merged", &forgejo_view(true));
     fx.state(
         "checks",
-        "{\"state\":\"success\",\"statuses\":[{\"context\":\"ci\",\"status\":\"success\"}]}",
+        "{\"state\":\"success\",\"statuses\":[{\"context\":\"ci\",\"status\":\"success\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}",
     );
-    let netrc = fx.dir.join("netrc");
+    let home = fx.dir.join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    let netrc = home.join(".netrc");
     std::fs::write(
         &netrc,
         format!("machine forge.example.test login bot password {TOKEN}\n"),
@@ -290,7 +308,7 @@ fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
     let enabled = fx.git(&["config", "greengate.ship.forgejo-merge", "on"]);
     assert!(enabled.status.success());
     let mut cmd = fx.command(&["7"]);
-    cmd.env("NETRC", &netrc);
+    cmd.env("HOME", &home);
     let out = cmd.output().expect("run");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -338,7 +356,7 @@ fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn");
-    wait_for(&fx.bin().join("state/calls.log"), "gh pr checks");
+    wait_for(&fx.bin().join("state/calls.log"), "gh api repos/");
     let sent = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()

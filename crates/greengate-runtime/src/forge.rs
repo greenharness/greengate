@@ -1,6 +1,10 @@
 //! The pure half of the `ship` forge client: remote parsing, argument
 //! vectors, JSON-to-status parsing and the netrc mode check.
 //!
+//! Check records come back raw (context, status, conclusion, timestamp);
+//! turning them into outcomes is `ship::github_outcome` and
+//! `ship::forgejo_outcome`'s job, never this module's.
+//!
 //! Nothing here spawns a process, reads a file, the environment or git
 //! config: the caller passes every such value in, and runs the argv through
 //! `bounded_child`. No argv built here ever carries a token; Forgejo
@@ -17,8 +21,8 @@ pub enum ForgeKind {
 
 impl ForgeKind {
     /// The spelling a git config override uses: `github` or `forgejo`.
-    pub fn from_config(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
+    pub fn from_config(setting: &str) -> Option<Self> {
+        match setting.trim().to_ascii_lowercase().as_str() {
             "github" => Some(Self::Github),
             "forgejo" => Some(Self::Forgejo),
             _ => None,
@@ -47,6 +51,12 @@ pub enum ForgeError {
     NetrcTooOpen {
         mode: u32,
     },
+    /// A check carries no timestamp that can be read, so its order against
+    /// other reports for the same context cannot be known.
+    NoTimestamp {
+        what: &'static str,
+        context: String,
+    },
 }
 
 impl std::fmt::Display for ForgeError {
@@ -56,6 +66,9 @@ impl std::fmt::Display for ForgeError {
             Self::MalformedJson(what) => write!(f, "{what}: response is not valid JSON"),
             Self::MissingField { what, field } => {
                 write!(f, "{what}: response has no usable `{field}`")
+            }
+            Self::NoTimestamp { what, context } => {
+                write!(f, "{what}: check `{context}` has no readable timestamp")
             }
             Self::NetrcTooOpen { mode } => write!(
                 f,
@@ -115,13 +128,18 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_string()).collect()
 }
 
-/// `gh pr checks <n> --repo <repo> --json ...`
-pub fn gh_checks_argv(repo: &str, pr: u64) -> Vec<String> {
-    let mut v = strings(&["pr", "checks"]);
-    v.push(pr.to_string());
-    v.extend(strings(&["--repo", repo, "--json", "name,bucket"]));
-    v
+/// `gh api repos/<repo>/commits/<sha>/check-runs?per_page=100`: the check runs
+/// of the judged head, each with `status`, `conclusion` and timestamps.
+pub fn gh_checks_argv(repo: &str, head_sha: &str) -> Vec<String> {
+    let mut argv = strings(&["api"]);
+    argv.push(format!(
+        "repos/{repo}/commits/{head_sha}/check-runs?per_page={CHECK_RUNS_PER_PAGE}"
+    ));
+    argv
 }
+
+/// One page is read; more runs than this on a head are refused, not guessed.
+const CHECK_RUNS_PER_PAGE: usize = 100;
 
 /// `gh pr view <n> --repo <repo> --json ...`
 pub fn gh_pr_view_argv(repo: &str, pr: u64) -> Vec<String> {
@@ -131,7 +149,7 @@ pub fn gh_pr_view_argv(repo: &str, pr: u64) -> Vec<String> {
         "--repo",
         repo,
         "--json",
-        "state,headRefOid,mergeable",
+        "state,headRefOid,mergeable,mergeStateStatus",
     ]));
     v
 }
@@ -200,77 +218,151 @@ pub fn forgejo_merge_body(head_sha: &str) -> String {
     )
 }
 
-/// What one check or commit status concluded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckState {
-    Pass,
-    Fail,
-    Pending,
-    Skipped,
-}
-
+/// One check or commit status exactly as the forge reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckStatus {
-    pub name: String,
-    pub state: CheckState,
+pub struct CheckRecord {
+    pub context: String,
+    /// GitHub's run `status`, or Forgejo's commit status state.
+    pub status: String,
+    /// GitHub's run `conclusion`; absent while running and on Forgejo.
+    pub conclusion: Option<String>,
+    /// Seconds since the epoch of the report; only the ordering matters.
+    pub at: u64,
 }
 
-fn field<'a>(v: &'a Value, what: &'static str, name: &'static str) -> Result<&'a str, ForgeError> {
-    v.get(name)
+fn field<'a>(
+    item: &'a Value,
+    what: &'static str,
+    name: &'static str,
+) -> Result<&'a str, ForgeError> {
+    item.get(name)
         .and_then(Value::as_str)
         .ok_or(ForgeError::MissingField { what, field: name })
 }
 
-/// `gh pr checks --json name,bucket`: a JSON array. An unknown bucket is
-/// `Pending`, never a pass.
-pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckStatus>, ForgeError> {
-    const WHAT: &str = "gh pr checks";
-    let value = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
-    let Value::Arr(items) = &value else {
+/// The first of `names` that holds a readable timestamp.
+fn timestamp(
+    item: &Value,
+    what: &'static str,
+    context: &str,
+    names: &[&str],
+) -> Result<u64, ForgeError> {
+    names
+        .iter()
+        .find_map(|name| {
+            item.get(name)
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp)
+        })
+        .ok_or_else(|| ForgeError::NoTimestamp {
+            what,
+            context: context.to_string(),
+        })
+}
+
+/// An RFC 3339 timestamp (`2026-12-12T10:00:00Z`, `...+01:00`, optional
+/// fraction) as seconds since the epoch.
+pub fn parse_timestamp(text: &str) -> Option<u64> {
+    let (date, time) = text.split_once(['T', 't', ' '])?;
+    let mut ymd = date.split('-');
+    let year: i64 = ymd.next()?.parse().ok()?;
+    let month: i64 = ymd.next()?.parse().ok()?;
+    let day: i64 = ymd.next()?.parse().ok()?;
+    if ymd.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (clock, offset_seconds) = if let Some(clock) = time.strip_suffix(['Z', 'z']) {
+        (clock, 0)
+    } else {
+        let split = time.rfind(['+', '-'])?;
+        let (clock, zone) = time.split_at(split);
+        let sign = if zone.starts_with('-') { -1 } else { 1 };
+        let (hours, minutes) = zone[1..].split_once(':')?;
+        let hours: i64 = hours.parse().ok()?;
+        let minutes: i64 = minutes.parse().ok()?;
+        (clock, sign * (hours * 3600 + minutes * 60))
+    };
+    let clock = clock.split('.').next()?;
+    let mut hms = clock.split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let minute: i64 = hms.next()?.parse().ok()?;
+    let second: i64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let shifted = year - i64::from(month <= 2);
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset_seconds;
+    u64::try_from(seconds).ok()
+}
+
+/// `gh api .../check-runs`: `{"total_count":N,"check_runs":[...]}`. Each run is
+/// reported at `completed_at`, else `started_at`.
+pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
+    const WHAT: &str = "gh check runs";
+    let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
+    let Some(Value::Arr(runs)) = document.get("check_runs") else {
         return Err(ForgeError::MissingField {
             what: WHAT,
-            field: "[]",
+            field: "check_runs",
         });
     };
-    items
-        .iter()
-        .map(|item| {
-            let state = match field(item, WHAT, "bucket")? {
-                "pass" => CheckState::Pass,
-                "fail" | "cancel" => CheckState::Fail,
-                "skipping" => CheckState::Skipped,
-                _ => CheckState::Pending,
-            };
-            Ok(CheckStatus {
-                name: field(item, WHAT, "name")?.to_string(),
-                state,
+    let total = document
+        .get("total_count")
+        .and_then(|count| match count {
+            Value::Num(digits) => digits.parse::<usize>().ok(),
+            _ => None,
+        })
+        .unwrap_or(runs.len());
+    if total > runs.len() {
+        return Err(ForgeError::MissingField {
+            what: WHAT,
+            field: "check_runs (more than one page)",
+        });
+    }
+    runs.iter()
+        .map(|run| {
+            let context = field(run, WHAT, "name")?.to_string();
+            let at = timestamp(run, WHAT, &context, &["completed_at", "started_at"])?;
+            Ok(CheckRecord {
+                status: field(run, WHAT, "status")?.to_string(),
+                conclusion: run
+                    .get("conclusion")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                context,
+                at,
             })
         })
         .collect()
 }
 
-/// Forgejo's combined status: `{"statuses":[{"context","status"},...]}`. An
-/// unknown status is `Pending`, never a pass.
-pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckStatus>, ForgeError> {
+/// Forgejo's combined status: `{"statuses":[{"context","status",...},...]}`,
+/// each reported at `updated_at`, else `created_at`.
+pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
     const WHAT: &str = "forgejo commit status";
-    let value = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
-    let Some(Value::Arr(items)) = value.get("statuses") else {
+    let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
+    let Some(Value::Arr(statuses)) = document.get("statuses") else {
         return Err(ForgeError::MissingField {
             what: WHAT,
             field: "statuses",
         });
     };
-    items
+    statuses
         .iter()
-        .map(|item| {
-            let state = match field(item, WHAT, "status")? {
-                "success" => CheckState::Pass,
-                "failure" | "error" => CheckState::Fail,
-                _ => CheckState::Pending,
-            };
-            Ok(CheckStatus {
-                name: field(item, WHAT, "context")?.to_string(),
-                state,
+        .map(|status| {
+            let context = field(status, WHAT, "context")?.to_string();
+            let at = timestamp(status, WHAT, &context, &["updated_at", "created_at"])?;
+            Ok(CheckRecord {
+                status: field(status, WHAT, "status")?.to_string(),
+                conclusion: None,
+                context,
+                at,
             })
         })
         .collect()
@@ -366,7 +458,7 @@ mod tests {
         let token = "s3cr3t-t0ken-value";
         let netrc = "/home/u/.netrc";
         let all = [
-            gh_checks_argv("a/b", 7),
+            gh_checks_argv("a/b", "abc123"),
             gh_pr_view_argv("a/b", 7),
             gh_merge_argv("a/b", 7, "abc123"),
             forgejo_status_argv("git.example.org", "a/b", "abc123", netrc),
@@ -403,7 +495,7 @@ mod tests {
         for text in ["", "{", "[{\"name\":", "not json"] {
             assert_eq!(
                 parse_gh_checks(text),
-                Err(ForgeError::MalformedJson("gh pr checks")),
+                Err(ForgeError::MalformedJson("gh check runs")),
                 "{text:?}"
             );
             assert!(matches!(
@@ -412,48 +504,59 @@ mod tests {
             ));
         }
         assert!(parse_gh_checks("{}").is_err());
+        assert!(parse_gh_checks("[]").is_err());
         assert!(parse_forgejo_status("[]").is_err());
         assert!(parse_forgejo_status("{}").is_err());
     }
 
     #[test]
-    fn gh_checks_map_buckets() {
-        let got = parse_gh_checks(
-            r#"[{"name":"a","bucket":"pass"},{"name":"b","bucket":"fail"},
-                {"name":"c","bucket":"pending"},{"name":"d","bucket":"skipping"},
-                {"name":"e","bucket":"weird"}]"#,
-        )
-        .unwrap();
-        let states: Vec<_> = got.iter().map(|c| c.state).collect();
+    fn timestamps_parse_to_epoch_seconds() {
+        assert_eq!(parse_timestamp("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_timestamp("2000-03-01T00:00:00Z"), Some(951_868_800));
         assert_eq!(
-            states,
-            [
-                CheckState::Pass,
-                CheckState::Fail,
-                CheckState::Pending,
-                CheckState::Skipped,
-                CheckState::Pending
-            ]
+            parse_timestamp("2026-12-12T10:00:05.123+01:00"),
+            Some(1_797_066_005)
         );
-        assert!(parse_gh_checks(r#"[{"name":"a"}]"#).is_err());
+        assert_eq!(parse_timestamp("yesterday"), None);
+        assert_eq!(parse_timestamp("2026-13-01T00:00:00Z"), None);
     }
 
     #[test]
-    fn forgejo_statuses_map() {
-        let got = parse_forgejo_status(
-            r#"{"state":"success","statuses":[{"context":"ci","status":"success"},
-                {"context":"lint","status":"error"},{"context":"x","status":"pending"}]}"#,
+    fn gh_check_runs_are_kept_raw_with_their_timestamps() {
+        let got = parse_gh_checks(
+            r#"{"total_count":2,"check_runs":[
+                {"name":"a","status":"completed","conclusion":"success",
+                 "started_at":"2026-12-12T10:00:00Z","completed_at":"2026-12-12T10:01:00Z"},
+                {"name":"b","status":"in_progress","conclusion":null,
+                 "started_at":"2026-12-12T10:00:30Z","completed_at":null}]}"#,
         )
         .unwrap();
-        assert_eq!(
-            got[0],
-            CheckStatus {
-                name: "ci".into(),
-                state: CheckState::Pass
-            }
+        assert_eq!(got[0].status, "completed");
+        assert_eq!(got[0].conclusion.as_deref(), Some("success"));
+        assert_eq!(got[1].conclusion, None);
+        assert_eq!(got[0].at, got[1].at + 30);
+        assert!(parse_gh_checks(r#"{"check_runs":[{"name":"a","status":"queued"}]}"#).is_err());
+        assert!(
+            parse_gh_checks(r#"{"total_count":101,"check_runs":[]}"#).is_err(),
+            "a truncated page is refused"
         );
-        assert_eq!(got[1].state, CheckState::Fail);
-        assert_eq!(got[2].state, CheckState::Pending);
+    }
+
+    #[test]
+    fn forgejo_statuses_are_kept_raw() {
+        let got = parse_forgejo_status(
+            r#"{"state":"success","statuses":[
+                {"context":"ci","status":"success","updated_at":"2026-12-12T10:00:00Z"},
+                {"context":"lint","status":"weird","created_at":"2026-12-12T10:00:01Z"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(got[0].context, "ci");
+        assert_eq!(got[0].status, "success");
+        assert_eq!(got[1].status, "weird");
+        assert_eq!(got[1].at, got[0].at + 1);
+        assert!(
+            parse_forgejo_status(r#"{"statuses":[{"context":"x","status":"success"}]}"#).is_err()
+        );
     }
 
     #[test]

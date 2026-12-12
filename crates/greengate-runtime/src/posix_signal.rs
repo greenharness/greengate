@@ -9,11 +9,12 @@
 //! layout to get wrong by hand.
 
 // Numeric literals rather than a `libc` import: unlike `sigset_t`-based APIs
-// these four numbers are fixed by POSIX on every platform this runs on.
+// these numbers are fixed by POSIX on every platform this runs on.
 pub(crate) const SIGHUP: i32 = 1;
 pub(crate) const SIGINT: i32 = 2;
 pub(crate) const SIGQUIT: i32 = 3;
 pub(crate) const SIGKILL: i32 = 9;
+pub(crate) const SIGPIPE: i32 = 13;
 pub(crate) const SIGTERM: i32 = 15;
 /// `signal(2)`'s default action.
 pub(crate) const SIG_DFL: usize = 0;

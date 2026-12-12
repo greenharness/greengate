@@ -127,10 +127,17 @@ pub enum Decision {
     Refuse { code: i32, reason: &'static str },
 }
 
+/// What kind of change the pull request carries, for the no-checks rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    DocsOnly,
+    Code,
+}
+
 /// Map the settled checks to a decision. Red outranks blocked, blocked
 /// outranks pending. A docs-only change with no checks proceeds; any other
 /// change with no checks is refused as blocked.
-pub fn decide(settled: &[Settled], docs_only_change: bool) -> Decision {
+pub fn decide(settled: &[Settled], change: Change) -> Decision {
     let any = |wanted: Outcome| settled.iter().any(|s| s.outcome == wanted);
     if any(Outcome::Red) {
         Decision::Refuse {
@@ -144,7 +151,7 @@ pub fn decide(settled: &[Settled], docs_only_change: bool) -> Decision {
         }
     } else if any(Outcome::Pending) {
         Decision::Pending
-    } else if settled.is_empty() && !docs_only_change {
+    } else if settled.is_empty() && change == Change::Code {
         Decision::Refuse {
             code: EXIT_BLOCKED,
             reason: "no checks reported",
@@ -167,7 +174,7 @@ mod tests {
     }
 
     fn decide_reports(reports: &[Report]) -> Decision {
-        decide(&dedupe(reports), false)
+        decide(&dedupe(reports), Change::Code)
     }
 
     #[test]
@@ -281,7 +288,7 @@ mod tests {
             decide_reports(&[report("ci", Outcome::Pass, 1)]),
             Decision::Proceed
         );
-        assert!(matches!(decide(&[], false), Decision::Refuse { .. }));
-        assert_eq!(decide(&[], true), Decision::Proceed);
+        assert!(matches!(decide(&[], Change::Code), Decision::Refuse { .. }));
+        assert_eq!(decide(&[], Change::DocsOnly), Decision::Proceed);
     }
 }

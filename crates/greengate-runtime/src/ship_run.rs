@@ -14,15 +14,15 @@
 //! merge request, 1 environment or credential failure, 2 usage.
 
 use crate::bounded_child::{run, ChildRead, Limits, Stdin};
-use crate::forge::{self, CheckState, CheckStatus, ForgeKind, Remote};
+use crate::forge::{self, CheckRecord, ForgeKind, Remote};
 use crate::json::escape;
 use crate::json_read::{self, Value};
 use crate::live_ff;
 use crate::names::BIN;
-use crate::posix_signal::{libc_signal, SIGINT, SIGTERM};
-use crate::ship::{self, Decision, Outcome, Report, Settled};
+use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
+use crate::ship::{self, Change, Decision, Outcome, Report, Settled};
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -48,8 +48,14 @@ const POLL_INTERVAL_UNITS: u64 = 15;
 /// milliseconds, outside the test knob.
 const MILLIS_PER_UNIT: u64 = 1000;
 /// Names the milliseconds one "second" lasts, so a test that waits 5 s and
-/// polls every 15 s runs in a fraction of a second.
+/// polls every 15 s runs in a fraction of a second. Only a build with debug
+/// assertions reads it (see `millis_per_unit`).
+#[cfg(debug_assertions)]
 const TIME_UNIT_ENV: &str = "GREENGATE_SHIP_TIME_UNIT_MS";
+/// How long to wait before the one re-read of an UNKNOWN merge state.
+const UNKNOWN_REREAD: Duration = Duration::from_secs(10);
+/// The last stdout line is cut to fit this many bytes, on a character boundary.
+const MAX_LINE_BYTES: usize = 79;
 const HEARTBEAT: Duration = Duration::from_secs(60);
 const MAX_FAILED_ROUNDS: u32 = 5;
 const CALL_DEADLINE: Duration = Duration::from_secs(45);
@@ -64,6 +70,16 @@ pub enum PrState {
     ClosedUnmerged,
 }
 
+/// The forge's merge-state verdict, as far as `ship` acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeState {
+    /// GitHub `DIRTY`: the branch cannot merge cleanly.
+    Conflicted,
+    /// GitHub `UNKNOWN`: still being computed.
+    Unknown,
+    Other,
+}
+
 /// What the forge says about the pull request right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrView {
@@ -71,6 +87,7 @@ pub struct PrView {
     pub head_sha: String,
     /// The forge reports a merge conflict.
     pub conflicting: bool,
+    pub merge_state: MergeState,
 }
 
 /// How the forge answered the merge request.
@@ -87,11 +104,17 @@ pub enum MergeReply {
 /// implement it with a script.
 pub trait Gateway {
     fn view(&self) -> Result<PrView, String>;
-    fn checks(&self, head_sha: &str) -> Result<Vec<CheckStatus>, String>;
+    /// The reports of the judged head, normalized through `ship`'s outcome
+    /// functions, each with the forge's own timestamp.
+    fn checks(&self, head_sha: &str) -> Result<Vec<Report>, String>;
     fn merge(&self, head_sha: &str) -> MergeReply;
     /// Time since the flow began.
     fn elapsed(&self) -> Duration;
     fn pause(&self, how_long: Duration);
+    /// The wall-clock time `wait` from now, for the first progress line.
+    fn clock_deadline(&self, wait: Duration) -> String;
+    /// The command that re-runs this ship.
+    fn rerun_command(&self) -> String;
     /// One progress line, for stderr.
     fn note(&self, line: &str);
     /// The number of a SIGINT or SIGTERM received since the flow began.
@@ -142,7 +165,14 @@ fn ended(
     }
 }
 
-fn merged(sha: &str, checks: &[Settled], already_merged: bool) -> Flow {
+/// Whether this run merged the pull request or found it merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergedBy {
+    ThisRun,
+    Earlier,
+}
+
+fn merged(sha: &str, checks: &[Settled], by: MergedBy) -> Flow {
     Flow {
         exit: EXIT_MERGED,
         status: "merged",
@@ -150,21 +180,32 @@ fn merged(sha: &str, checks: &[Settled], already_merged: bool) -> Flow {
         checks: checks.to_vec(),
         why: None,
         next: Vec::new(),
-        already_merged,
+        already_merged: by == MergedBy::Earlier,
     }
 }
 
-fn to_report(status: &CheckStatus) -> Report {
-    let outcome = match status.state {
-        CheckState::Pass | CheckState::Skipped => Outcome::Pass,
-        CheckState::Fail => Outcome::Red,
-        CheckState::Pending => Outcome::Pending,
-    };
-    Report {
-        context: status.name.clone(),
-        outcome,
-        at: 0,
-    }
+/// GitHub check runs through `ship::github_outcome`.
+fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
+    records
+        .iter()
+        .map(|record| Report {
+            context: record.context.clone(),
+            outcome: ship::github_outcome(&record.status, record.conclusion.as_deref()),
+            at: record.at,
+        })
+        .collect()
+}
+
+/// Forgejo commit statuses through `ship::forgejo_outcome`.
+fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
+    records
+        .iter()
+        .map(|record| Report {
+            context: record.context.clone(),
+            outcome: ship::forgejo_outcome(&record.status),
+            at: record.at,
+        })
+        .collect()
 }
 
 fn names_where(settled: &[Settled], wanted: Outcome) -> Vec<&str> {
@@ -195,7 +236,7 @@ fn verify(gw: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -
     let view = gw.view();
     match (&reply, view) {
         (_, Ok(v)) if v.state == PrState::Merged && v.head_sha == head => {
-            merged(head, checks, false)
+            merged(head, checks, MergedBy::ThisRun)
         }
         (_, Ok(v)) if v.state == PrState::Merged => ended(
             EXIT_REFUSED,
@@ -236,6 +277,47 @@ fn verify(gw: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -
     }
 }
 
+fn announce(gw: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) {
+    let count = count.map_or_else(|| "?".to_string(), |n| n.to_string());
+    gw.note(&format!(
+        "waiting on {count} checks for {}, deadline {} ({}s left)",
+        short(head),
+        gw.clock_deadline(wait),
+        wait.as_secs()
+    ));
+    gw.note(&format!(
+        "next: if this call is cut off, re-run: {}",
+        gw.rerun_command()
+    ));
+}
+
+/// With no checks reported, a conflicting pull request will never get any:
+/// end it as not mergeable. An UNKNOWN merge state is read once more after a
+/// pause. A failed read says nothing and the poll goes on.
+fn merge_state_verdict(
+    gw: &dyn Gateway,
+    head: &str,
+    wait: Duration,
+    reread_spent: &mut bool,
+) -> Option<Flow> {
+    let mut view = gw.view().ok()?;
+    if view.merge_state == MergeState::Unknown && !*reread_spent {
+        *reread_spent = true;
+        gw.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gw.elapsed())));
+        view = gw.view().ok()?;
+    }
+    (view.conflicting || view.merge_state == MergeState::Conflicted).then(|| {
+        ended(
+            EXIT_REFUSED,
+            "conflicting",
+            head,
+            &[],
+            "no checks reported and the pull request has a merge conflict",
+            vec![],
+        )
+    })
+}
+
 /// Poll to the deadline, decide, merge pinned to the judged head and verify.
 /// Nothing is merged on any exit but 0, 12 after a rejection, and 13.
 pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
@@ -254,7 +336,7 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     };
     let head = first.head_sha.clone();
     match first.state {
-        PrState::Merged => return merged(&head, &[], true),
+        PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
         PrState::ClosedUnmerged => {
             return ended(
                 EXIT_REFUSED,
@@ -278,11 +360,8 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         PrState::Open => {}
     }
 
-    gw.note(&format!(
-        "waiting on checks for {}, deadline {}s",
-        short(&head),
-        wait.as_secs()
-    ));
+    let mut announced = false;
+    let mut reread_spent = false;
     let mut failed_rounds = 0u32;
     let mut last_line = String::new();
     let mut last_said = Duration::ZERO;
@@ -293,6 +372,9 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         }
         match gw.checks(&head) {
             Err(e) => {
+                if !std::mem::replace(&mut announced, true) {
+                    announce(gw, &head, None, wait);
+                }
                 failed_rounds += 1;
                 gw.note(&format!(
                     "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {e}"
@@ -308,11 +390,18 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                     );
                 }
             }
-            Ok(statuses) => {
+            Ok(reports) => {
                 failed_rounds = 0;
-                let reports: Vec<Report> = statuses.iter().map(to_report).collect();
+                if !std::mem::replace(&mut announced, true) {
+                    announce(gw, &head, Some(reports.len()), wait);
+                }
+                if reports.is_empty() {
+                    if let Some(stopped) = merge_state_verdict(gw, &head, wait, &mut reread_spent) {
+                        return stopped;
+                    }
+                }
                 settled = ship::dedupe(&reports);
-                match ship::decide(&settled, false) {
+                match ship::decide(&settled, Change::Code) {
                     Decision::Proceed => break,
                     Decision::Refuse { code, .. } if code == ship::EXIT_RED => {
                         let failing = names_where(&settled, Outcome::Red).join(", ");
@@ -351,13 +440,18 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         }
         let elapsed = gw.elapsed();
         if elapsed >= wait {
-            let pending = names_where(&settled, Outcome::Pending).join(", ");
+            let why = if settled.is_empty() {
+                "no checks reported at the deadline".to_string()
+            } else {
+                let pending = names_where(&settled, Outcome::Pending).join(", ");
+                format!("checks still pending at the deadline: {pending}")
+            };
             return ended(
                 EXIT_PENDING,
                 "pending",
                 &head,
                 &settled,
-                format!("checks still pending at the deadline: {pending}"),
+                why,
                 vec!["greengate ship --wait <seconds>".to_string()],
             );
         }
@@ -366,7 +460,7 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
 
     match gw.view() {
         Ok(v) if v.state == PrState::Merged && v.head_sha == head => {
-            return merged(&head, &settled, false)
+            return merged(&head, &settled, MergedBy::ThisRun)
         }
         Ok(v) if v.state == PrState::Open && v.head_sha == head && !v.conflicting => {}
         Ok(v) => {
@@ -454,6 +548,8 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
 enum Exec {
     Done {
         success: bool,
+        /// The exit code; absent when a signal ended the child.
+        code: Option<i32>,
         stdout: String,
         stderr: String,
     },
@@ -478,6 +574,7 @@ fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) ->
     match run(&mut command, stdin, limits) {
         Ok(ChildRead::Exited { status, captured }) => Exec::Done {
             success: status.success(),
+            code: status.code(),
             stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
             stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
         },
@@ -561,6 +658,11 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
                 state,
                 head_sha,
                 conflicting: value.get("mergeable").and_then(Value::as_str) == Some("CONFLICTING"),
+                merge_state: match value.get("mergeStateStatus").and_then(Value::as_str) {
+                    Some("DIRTY") => MergeState::Conflicted,
+                    Some("UNKNOWN") => MergeState::Unknown,
+                    _ => MergeState::Other,
+                },
             })
         }
         ForgeKind::Forgejo => {
@@ -581,6 +683,7 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
                 state,
                 head_sha,
                 conflicting: matches!(value.get("mergeable"), Some(Value::Bool(false))),
+                merge_state: MergeState::Other,
             })
         }
     }
@@ -605,22 +708,14 @@ impl Gateway for CliGateway {
         parse_view(self.remote.kind, &text)
     }
 
-    fn checks(&self, head_sha: &str) -> Result<Vec<CheckStatus>, String> {
+    fn checks(&self, head_sha: &str) -> Result<Vec<Report>, String> {
         match self.remote.kind {
             ForgeKind::Github => {
-                // `gh pr checks` exits non-zero for red and pending checks
-                // and still prints the JSON.
-                let argv = forge::gh_checks_argv(&self.remote.repo, self.pr);
-                match exec("gh", &argv, Stdin::Null, None) {
-                    Exec::Done { stdout, .. } if !stdout.is_empty() => {
-                        forge::parse_gh_checks(&stdout).map_err(|e| e.to_string())
-                    }
-                    Exec::Done { stderr, .. } if stderr.contains("no checks reported") => {
-                        Ok(Vec::new())
-                    }
-                    Exec::Done { stderr, .. } => Err(stderr),
-                    Exec::Lost(why) => Err(why),
-                }
+                let argv = forge::gh_checks_argv(&self.remote.repo, head_sha);
+                let text = self.read_ok("gh", &argv)?;
+                forge::parse_gh_checks(&text)
+                    .map(|records| github_reports(&records))
+                    .map_err(|e| e.to_string())
             }
             ForgeKind::Forgejo => {
                 let text = self.read_ok(
@@ -632,7 +727,9 @@ impl Gateway for CliGateway {
                         &self.netrc,
                     )),
                 )?;
-                forge::parse_forgejo_status(&text).map_err(|e| e.to_string())
+                forge::parse_forgejo_status(&text)
+                    .map(|records| forgejo_reports(&records))
+                    .map_err(|e| e.to_string())
             }
         }
     }
@@ -662,9 +759,12 @@ impl Gateway for CliGateway {
         };
         match exec(program, &argv, stdin, None) {
             Exec::Done { success: true, .. } => MergeReply::Accepted,
-            Exec::Done { stderr, stdout, .. } => {
-                MergeReply::Rejected(if stdout.is_empty() { stderr } else { stdout })
-            }
+            Exec::Done {
+                code,
+                stderr,
+                stdout,
+                ..
+            } => classify_merge_failure(self.remote.kind, code, &stderr, &stdout),
             Exec::Lost(why) => MergeReply::Unknown(why),
         }
     }
@@ -684,6 +784,24 @@ impl Gateway for CliGateway {
         }
     }
 
+    fn clock_deadline(&self, wait: Duration) -> String {
+        let at = std::time::SystemTime::now() + wait;
+        let seconds = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let day = seconds % 86_400;
+        format!(
+            "{:02}:{:02}:{:02}+00:00",
+            day / 3600,
+            day % 3600 / 60,
+            day % 60
+        )
+    }
+
+    fn rerun_command(&self) -> String {
+        format!("{BIN} ship {}", self.pr)
+    }
+
     fn note(&self, line: &str) {
         say(line);
     }
@@ -696,6 +814,45 @@ impl Gateway for CliGateway {
     }
 }
 
+/// Say what became of a merge request that did not succeed. Only an HTTP 4xx
+/// answer is a rejection: curl's exit 22 (a 5xx reads as unknown) or a 4xx
+/// in `gh`'s stderr. Anything else (a timeout, a lost connection, a 5xx, a
+/// signal) leaves the outcome unknown until the pull request is read again.
+fn classify_merge_failure(
+    kind: ForgeKind,
+    code: Option<i32>,
+    stderr: &str,
+    stdout: &str,
+) -> MergeReply {
+    let detail = if stdout.is_empty() { stderr } else { stdout };
+    let status = http_status(stderr);
+    let client_error = status.is_some_and(|s| (400..500).contains(&s));
+    let rejected = match kind {
+        ForgeKind::Forgejo => code == Some(CURL_HTTP_ERROR) && (client_error || status.is_none()),
+        ForgeKind::Github => client_error,
+    };
+    if rejected {
+        MergeReply::Rejected(detail.to_string())
+    } else {
+        MergeReply::Unknown(format!(
+            "the merge request failed without an answer: {detail}"
+        ))
+    }
+}
+
+/// curl's exit status for an HTTP error answer under `--fail`.
+const CURL_HTTP_ERROR: i32 = 22;
+
+/// The HTTP status a failed `gh api` (`(HTTP 422)`) or curl (`returned error:
+/// 502`) names in its stderr.
+fn http_status(stderr: &str) -> Option<u16> {
+    ["(HTTP ", "returned error: "].iter().find_map(|marker| {
+        let rest = &stderr[stderr.find(marker)? + marker.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (digits.len() == 3).then(|| digits.parse().ok())?
+    })
+}
+
 const SIGNAL_SLICE: Duration = Duration::from_millis(200);
 
 /// Set by [`on_signal`], read between poll rounds; 0 when none arrived.
@@ -706,7 +863,12 @@ extern "C" fn on_signal(sig: i32) {
     RECEIVED_SIGNAL.store(sig, Ordering::SeqCst);
 }
 
+/// Ignore SIGPIPE, so a closed stdout or stderr is an EPIPE error the writes
+/// below swallow and the post-merge steps still finish; then catch SIGINT and
+/// SIGTERM.
 fn install_signal_handlers() {
+    // SAFETY: SIG_IGN is a valid disposition.
+    unsafe { libc_signal(SIGPIPE, SIG_IGN) };
     for sig in [SIGINT, SIGTERM] {
         // SAFETY: `on_signal` only stores to an atomic.
         unsafe { libc_signal(sig, on_signal as *const () as usize) };
@@ -714,26 +876,58 @@ fn install_signal_handlers() {
 }
 
 /// The length of one "second" of `--wait` and of the poll interval. The
-/// override is read only in a build with debug assertions, which is the build
-/// the integration tests run; a release binary ignores it.
+/// override exists only in a build with debug assertions, which is the build
+/// the integration tests run; a release binary does not contain the read.
+#[cfg(debug_assertions)]
 fn millis_per_unit() -> u64 {
-    if cfg!(debug_assertions) {
-        if let Some(millis) = std::env::var(TIME_UNIT_ENV)
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            return millis;
-        }
-    }
+    std::env::var(TIME_UNIT_ENV)
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .unwrap_or(MILLIS_PER_UNIT)
+}
+
+#[cfg(not(debug_assertions))]
+fn millis_per_unit() -> u64 {
     MILLIS_PER_UNIT
 }
 
+/// A closed pipe is expected and swallowed. Any other write failure is
+/// reported on the other stream, whose own closed pipe is swallowed too.
+fn swallow_broken_pipe(
+    written: std::io::Result<()>,
+    stream: &str,
+    report: impl FnOnce(&str) -> std::io::Result<()>,
+) {
+    if let Err(e) = written {
+        if e.kind() != ErrorKind::BrokenPipe {
+            if let Err(again) = report(&format!("cannot write {stream}: {e}")) {
+                debug_assert_eq!(again.kind(), ErrorKind::BrokenPipe, "{again}");
+            }
+        }
+    }
+}
+
 fn say(line: &str) {
-    let _ = writeln!(std::io::stderr(), "{BIN}: ship: {line}");
+    swallow_broken_pipe(
+        writeln!(std::io::stderr(), "{BIN}: ship: {line}"),
+        "stderr",
+        |note| writeln!(std::io::stdout(), "{BIN}: ship: {note}"),
+    );
 }
 
 fn out(line: &str) {
-    let _ = writeln!(std::io::stdout(), "{line}");
+    swallow_broken_pipe(writeln!(std::io::stdout(), "{line}"), "stdout", |note| {
+        writeln!(std::io::stderr(), "{BIN}: ship: {note}")
+    });
+}
+
+/// `line` cut to at most [`MAX_LINE_BYTES`], never inside a character.
+fn fit_line(line: &str) -> &str {
+    let mut end = line.len().min(MAX_LINE_BYTES);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
 }
 
 fn outcome_word(outcome: Outcome) -> &'static str {
@@ -880,9 +1074,6 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, Stri
 }
 
 fn netrc_path() -> Result<String, String> {
-    if let Some(path) = std::env::var_os("NETRC") {
-        return Ok(path.to_string_lossy().into_owned());
-    }
     let home = std::env::var_os("HOME").ok_or("HOME is not set, so ~/.netrc cannot be found")?;
     Ok(Path::new(&home)
         .join(".netrc")
@@ -897,6 +1088,7 @@ fn check_netrc(path: &str) -> Result<(), String> {
 }
 
 pub fn command(args: &[OsString]) -> i32 {
+    install_signal_handlers();
     let mut options = match parse_options(args) {
         Ok(options) => options,
         Err(why) => {
@@ -990,7 +1182,6 @@ pub fn command(args: &[OsString]) -> i32 {
         client_cert,
         started: Instant::now(),
     };
-    install_signal_handlers();
     let result = flow(&gateway, wait, interval);
     conclude(&options, pr, &result)
 }
@@ -1015,9 +1206,8 @@ fn conclude(options: &Options, pr: u64, result: &Flow) -> i32 {
         } else {
             "merged"
         };
-        let mut line = format!("{verb} #{pr} {}; live: {live}", short(&result.sha));
-        line.truncate(79);
-        out(&line);
+        let line = format!("{verb} #{pr} {}; live: {live}", short(&result.sha));
+        out(fit_line(&line));
     }
     result.exit
 }
@@ -1029,7 +1219,8 @@ mod tests {
 
     struct Script {
         views: RefCell<Vec<Result<PrView, String>>>,
-        rounds: RefCell<Vec<Result<Vec<CheckStatus>, String>>>,
+        rounds: RefCell<Vec<Result<Vec<Report>, String>>>,
+        notes: RefCell<Vec<String>>,
         reply: MergeReply,
         merges: RefCell<u32>,
         clock: RefCell<Duration>,
@@ -1039,12 +1230,13 @@ mod tests {
 
     impl Script {
         fn new(
-            rounds: Vec<Result<Vec<CheckStatus>, String>>,
+            rounds: Vec<Result<Vec<Report>, String>>,
             views: Vec<Result<PrView, String>>,
         ) -> Self {
             Script {
                 views: RefCell::new(views),
                 rounds: RefCell::new(rounds),
+                notes: RefCell::new(Vec::new()),
                 reply: MergeReply::Accepted,
                 merges: RefCell::new(0),
                 clock: RefCell::new(Duration::ZERO),
@@ -1063,7 +1255,7 @@ mod tests {
                 views[0].clone()
             }
         }
-        fn checks(&self, _: &str) -> Result<Vec<CheckStatus>, String> {
+        fn checks(&self, _: &str) -> Result<Vec<Report>, String> {
             let mut rounds = self.rounds.borrow_mut();
             if rounds.len() > 1 {
                 rounds.remove(0)
@@ -1084,7 +1276,15 @@ mod tests {
         fn pause(&self, how_long: Duration) {
             *self.clock.borrow_mut() += how_long;
         }
-        fn note(&self, _: &str) {}
+        fn clock_deadline(&self, _: Duration) -> String {
+            "12:00:00+00:00".to_string()
+        }
+        fn rerun_command(&self) -> String {
+            "greengate ship 7".to_string()
+        }
+        fn note(&self, line: &str) {
+            self.notes.borrow_mut().push(line.to_string());
+        }
         fn signal(&self) -> Option<i32> {
             *self.signal.borrow()
         }
@@ -1095,6 +1295,7 @@ mod tests {
             state: PrState::Open,
             head_sha: sha.into(),
             conflicting: false,
+            merge_state: MergeState::Other,
         })
     }
 
@@ -1103,13 +1304,24 @@ mod tests {
             state: PrState::Merged,
             head_sha: sha.into(),
             conflicting: false,
+            merge_state: MergeState::Other,
         })
     }
 
-    fn check(name: &str, state: CheckState) -> CheckStatus {
-        CheckStatus {
-            name: name.into(),
-            state,
+    fn check(name: &str, outcome: Outcome) -> Report {
+        Report {
+            context: name.into(),
+            outcome,
+            at: 100,
+        }
+    }
+
+    fn record(name: &str, status: &str, conclusion: Option<&str>, at: u64) -> CheckRecord {
+        CheckRecord {
+            context: name.into(),
+            status: status.into(),
+            conclusion: conclusion.map(str::to_string),
+            at,
         }
     }
 
@@ -1123,8 +1335,8 @@ mod tests {
     fn a_red_check_exits_10_without_a_merge_request() {
         let script = Script::new(
             vec![Ok(vec![
-                check("build", CheckState::Fail),
-                check("lint", CheckState::Pass),
+                check("build", Outcome::Red),
+                check("lint", Outcome::Pass),
             ])],
             vec![open(SHA)],
         );
@@ -1137,7 +1349,7 @@ mod tests {
     #[test]
     fn a_pending_check_at_the_deadline_exits_11_without_a_merge_request() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pending)])],
+            vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
         );
         let result = run_script(&script, 60);
@@ -1149,7 +1361,7 @@ mod tests {
     #[test]
     fn wait_zero_reads_once_and_exits_11_when_pending() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pending)])],
+            vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
         );
         assert_eq!(run_script(&script, 0).exit, EXIT_PENDING);
@@ -1168,8 +1380,8 @@ mod tests {
     fn green_checks_merge_and_verify() {
         let script = Script::new(
             vec![
-                Ok(vec![check("build", CheckState::Pending)]),
-                Ok(vec![check("build", CheckState::Pass)]),
+                Ok(vec![check("build", Outcome::Pending)]),
+                Ok(vec![check("build", Outcome::Pass)]),
             ],
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
@@ -1190,7 +1402,7 @@ mod tests {
     #[test]
     fn a_moved_head_before_the_merge_exits_12() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open("fedcba9876543210")],
         );
         assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
@@ -1200,7 +1412,7 @@ mod tests {
     #[test]
     fn an_unreadable_outcome_after_the_merge_exits_13() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), Err("down".into())],
         );
         assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
@@ -1210,7 +1422,7 @@ mod tests {
     #[test]
     fn a_foreign_merge_exits_12() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), merged_at("fedcba9876543210")],
         );
         assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
@@ -1219,7 +1431,7 @@ mod tests {
     #[test]
     fn a_rejected_merge_exits_12() {
         let mut script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), open(SHA)],
         );
         script.reply = MergeReply::Rejected("policy".into());
@@ -1229,7 +1441,7 @@ mod tests {
     #[test]
     fn a_signal_before_the_merge_request_exits_143_without_merging() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA)],
         );
         *script.signal.borrow_mut() = Some(SIGTERM);
@@ -1242,7 +1454,7 @@ mod tests {
     #[test]
     fn a_sigint_before_the_merge_request_exits_130() {
         let script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pending)])],
+            vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
         );
         *script.signal.borrow_mut() = Some(SIGINT);
@@ -1253,7 +1465,7 @@ mod tests {
     #[test]
     fn a_signal_after_the_merge_request_still_verifies() {
         let mut script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
         script.signal_on_merge = Some(SIGINT);
@@ -1265,11 +1477,189 @@ mod tests {
     #[test]
     fn a_signal_after_an_unreadable_merge_outcome_exits_13() {
         let mut script = Script::new(
-            vec![Ok(vec![check("build", CheckState::Pass)])],
+            vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), Err("down".into())],
         );
         script.signal_on_merge = Some(SIGTERM);
         assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
+    }
+
+    #[test]
+    fn an_unknown_github_conclusion_blocks_the_merge() {
+        let reports = github_reports(&[
+            record("build", "completed", Some("success"), 10),
+            record("lint", "completed", Some("mystery"), 10),
+        ]);
+        let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
+        let result = run_script(&script, 3600);
+        assert_eq!(result.exit, EXIT_PENDING);
+        assert_eq!(result.status, "blocked");
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_newer_failure_beats_an_older_success_by_real_timestamps() {
+        let reports = github_reports(&[
+            record("ci", "completed", Some("failure"), 200),
+            record("ci", "completed", Some("success"), 100),
+        ]);
+        let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
+        assert_eq!(run_script(&script, 3600).exit, EXIT_RED);
+        let newer_success = github_reports(&[
+            record("ci", "completed", Some("failure"), 100),
+            record("ci", "completed", Some("success"), 200),
+        ]);
+        let script = Script::new(
+            vec![Ok(newer_success)],
+            vec![open(SHA), open(SHA), merged_at(SHA)],
+        );
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+    }
+
+    #[test]
+    fn forgejo_statuses_go_through_forgejo_outcome() {
+        let reports = forgejo_reports(&[
+            record("ci", "success", None, 1),
+            record("lint", "bogus", None, 1),
+        ]);
+        assert_eq!(reports[0].outcome, Outcome::Pass);
+        assert_eq!(reports[1].outcome, Outcome::Blocked);
+        assert_eq!(reports[1].at, 1);
+    }
+
+    #[test]
+    fn a_failed_merge_request_is_unknown_unless_the_forge_answered_4xx() {
+        let rejected = |kind, code, stderr| {
+            matches!(
+                classify_merge_failure(kind, code, stderr, ""),
+                MergeReply::Rejected(_)
+            )
+        };
+        assert!(rejected(
+            ForgeKind::Forgejo,
+            Some(22),
+            "curl: (22) returned error: 405"
+        ));
+        assert!(rejected(ForgeKind::Forgejo, Some(22), ""));
+        assert!(rejected(
+            ForgeKind::Github,
+            Some(1),
+            "gh: Validation Failed (HTTP 422)"
+        ));
+        assert!(!rejected(
+            ForgeKind::Forgejo,
+            Some(22),
+            "curl: (22) returned error: 502"
+        ));
+        assert!(!rejected(
+            ForgeKind::Forgejo,
+            Some(28),
+            "curl: (28) timed out"
+        ));
+        assert!(!rejected(ForgeKind::Forgejo, None, ""));
+        assert!(!rejected(
+            ForgeKind::Github,
+            Some(1),
+            "gh: Bad Gateway (HTTP 502)"
+        ));
+        assert!(!rejected(
+            ForgeKind::Github,
+            Some(1),
+            "dial tcp: i/o timeout"
+        ));
+    }
+
+    #[test]
+    fn an_unknown_merge_reply_exits_13_and_a_4xx_rejection_exits_12() {
+        let views = || vec![open(SHA), open(SHA), open(SHA)];
+        let mut script = Script::new(vec![Ok(vec![check("build", Outcome::Pass)])], views());
+        script.reply = classify_merge_failure(ForgeKind::Forgejo, Some(28), "timed out", "");
+        assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
+        let mut script = Script::new(vec![Ok(vec![check("build", Outcome::Pass)])], views());
+        script.reply = classify_merge_failure(ForgeKind::Forgejo, Some(22), "", "");
+        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+    }
+
+    fn view_in(merge_state: MergeState) -> Result<PrView, String> {
+        Ok(PrView {
+            state: PrState::Open,
+            head_sha: SHA.into(),
+            conflicting: false,
+            merge_state,
+        })
+    }
+
+    #[test]
+    fn zero_checks_on_a_dirty_pull_request_exit_12() {
+        let script = Script::new(
+            vec![Ok(vec![])],
+            vec![open(SHA), view_in(MergeState::Conflicted)],
+        );
+        let result = run_script(&script, 3600);
+        assert_eq!(result.exit, EXIT_REFUSED);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn zero_checks_and_an_unknown_state_are_read_once_more() {
+        let script = Script::new(
+            vec![Ok(vec![])],
+            vec![
+                open(SHA),
+                view_in(MergeState::Unknown),
+                view_in(MergeState::Conflicted),
+            ],
+        );
+        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        assert!(*script.clock.borrow() >= UNKNOWN_REREAD);
+    }
+
+    #[test]
+    fn zero_checks_at_the_deadline_say_so_and_exit_11() {
+        let script = Script::new(vec![Ok(vec![])], vec![open(SHA)]);
+        let result = run_script(&script, 30);
+        assert_eq!(result.exit, EXIT_PENDING);
+        assert!(result.why.unwrap().contains("no checks reported"));
+    }
+
+    #[test]
+    fn the_first_lines_name_the_checks_the_deadline_and_the_rerun() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Red)])],
+            vec![open(SHA)],
+        );
+        run_script(&script, 3600);
+        let notes = script.notes.borrow();
+        assert_eq!(
+            notes[0],
+            "waiting on 1 checks for 0123456, deadline 12:00:00+00:00 (3600s left)"
+        );
+        assert_eq!(
+            notes[1],
+            "next: if this call is cut off, re-run: greengate ship 7"
+        );
+    }
+
+    #[test]
+    fn the_final_line_is_cut_on_a_character_boundary() {
+        let line = format!("mm{}", "\u{e9}".repeat(60));
+        assert!(!line.is_char_boundary(MAX_LINE_BYTES));
+        let cut = fit_line(&line);
+        assert!(cut.len() <= MAX_LINE_BYTES);
+        assert!(line.starts_with(cut));
+        assert_eq!(fit_line("short"), "short");
+        let wide = "\u{754c}".repeat(40);
+        assert_eq!(fit_line(&wide).chars().count(), 26);
+    }
+
+    #[test]
+    fn http_status_reads_gh_and_curl_stderr() {
+        assert_eq!(http_status("gh: Not Mergeable (HTTP 405)"), Some(405));
+        assert_eq!(
+            http_status("curl: (22) The requested URL returned error: 502"),
+            Some(502)
+        );
+        assert_eq!(http_status("timeout"), None);
     }
 
     #[test]
