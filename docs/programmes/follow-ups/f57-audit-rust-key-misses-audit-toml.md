@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["amont"]
 +++
@@ -19,3 +19,9 @@ From relais f53: the `pre-push-audit-rust` result is cached in git notes for 24 
 ## Answer looks like
 
 A key that includes the contents of `.cargo/audit.toml`, with a test that changing it invalidates a cached record, or the reason it stays out.
+
+## Resolution
+
+gist: the `audit-rust` branch key now includes every `audit.toml` blob (matched by name, so `.cargo/audit.toml`), so an edited ignore list no longer replays a cached record.
+
+A change to `.cargo/audit.toml` changes the key text, hence the note's blob, so the next land audits again. Release records were already keyed by the whole tree. A repository with no `audit.toml` keeps its key text, so no cached record is lost. Test: `audit_toml_is_part_of_the_rust_branch_key`. Unreleased.
