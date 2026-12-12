@@ -160,6 +160,8 @@ mod cwd_move {
 pub mod agents_md;
 pub mod attest;
 pub mod attest_inputs;
+#[cfg(unix)]
+pub mod bounded_child;
 pub mod bypass;
 pub mod capture;
 pub mod changelog;
