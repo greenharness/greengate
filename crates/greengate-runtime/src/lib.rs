@@ -207,6 +207,7 @@ pub mod registry;
 pub mod rehearsal;
 pub mod run_stamp;
 pub mod setup;
+pub mod ship;
 pub mod skew;
 pub mod slot_cmd;
 pub mod snapshot_prep;
