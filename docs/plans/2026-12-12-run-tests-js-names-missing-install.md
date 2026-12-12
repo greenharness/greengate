@@ -34,7 +34,7 @@ as a code error (happier, f160).
 ## Verification results
 
 - `cargo test -p greengate-runtime missing_install`: 2 tests, exit 0.
-- `cargo test -p greengate --test it run_tests_js`: all pass, including `a_missing_install_stops_the_gate_before_the_typecheck` (no `node_modules` → exit 1, line printed, sentinel absent; `node_modules` present → exit 0, sentinel written). `cargo fmt --check`: exit 0. clippy deferred to CI (host busy).
+- `cargo test -p greengate --test it run_tests_js`: all pass, including `a_missing_install_stops_the_gate_before_the_typecheck` (no `node_modules` → exit 1, line printed, sentinel absent; `node_modules` present → exit 0, sentinel written). `cargo fmt --check`: exit 0. `cargo clippy -p greengate-runtime -p greengate --all-targets -- -D warnings`: exit 0. The unit test also passes under `FORCE_COLOR=1`.
 - Pilot, built `greengate pre-push-run-tests-js` on a throwaway repo with `devDependencies` and no `node_modules`: exit 1, `run-tests-js: dependencies are not installed for the repo root: run `npm install`, then push again.` then `Push refused; no script ran`, and `ran.txt` was never created.
 - Noted: a pushed-tree snapshot of a repository with declared dependencies and no lockfile has no install, so it is refused too (its scripts would fail the same way).
 
