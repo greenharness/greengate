@@ -34,7 +34,9 @@ use std::path::{Path, PathBuf};
 
 use greengate_runtime::check::Stage;
 use greengate_runtime::names::BIN;
-use greengate_runtime::{changelog, land, pushrefs, registry, slot_cmd, test_select, ListOptions};
+use greengate_runtime::{
+    changelog, land, pushrefs, registry, ship_run, slot_cmd, test_select, ListOptions,
+};
 
 /// What `--help` prints, and what a usage error prints after saying why.
 ///
@@ -188,6 +190,12 @@ const USAGE: &str = concat!(
     "                 missing; GREENGATE_SELECTION=full or git config\n",
     "                 greengate.selection full runs the full suite\n",
     "\n",
+    "  ship           wait for a pull request's checks, merge it pinned to the judged\n",
+    "                 head, verify, and fast-forward the live checkout\n",
+    "                 [<pr>] [--wait SECONDS] [--json]\n",
+    "                 exits 0 merged, 10 red check, 11 pending, 12 not mergeable,\n",
+    "                 13 outcome unknown, 1 environment, 2 usage\n",
+    "\n",
     "  add            vendor a pack's declarations into greengate.conf — a pack is a\n",
     "                 git repository carrying a `greengate.pack` of manifest rows.\n",
     "                 Resolves the revision to a commit id, refuses anything that\n",
@@ -239,6 +247,7 @@ enum Sub {
     Doctor,
     Changelog,
     TestSelected,
+    Ship,
 }
 
 impl Sub {
@@ -281,6 +290,7 @@ impl Sub {
             Sub::Doctor => 22,
             Sub::Changelog => 23,
             Sub::TestSelected => 24,
+            Sub::Ship => 25,
         }
     }
 }
@@ -290,7 +300,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 25] = [
+const SUBCOMMANDS: [(&str, Sub); 26] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -316,6 +326,7 @@ const SUBCOMMANDS: [(&str, Sub); 25] = [
     ("doctor", Sub::Doctor),
     ("changelog", Sub::Changelog),
     ("test-selected", Sub::TestSelected),
+    ("ship", Sub::Ship),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -721,6 +732,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Doctor => (&[], &[]),
         Sub::Changelog => (changelog::SWITCHES, changelog::VALUED),
         Sub::TestSelected => (test_select::SWITCHES, &[]),
+        Sub::Ship => (ship_run::SWITCHES, ship_run::VALUED),
     }
 }
 
@@ -951,6 +963,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::Changelog => greengate_runtime::changelog::command(args),
         // Maintenance's test gate: the selection, the ask-back, the run.
         Sub::TestSelected => greengate_runtime::test_select::command(args),
+        Sub::Ship => greengate_runtime::ship_run::command(args),
         // `amont rehearse` — the push gate on a snapshot of HEAD, in the
         // background. The verb the post-commit hook spawns (`--worker`) and
         // the one a person or agent types to start, follow or stop it.
