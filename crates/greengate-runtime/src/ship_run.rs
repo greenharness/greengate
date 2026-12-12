@@ -532,13 +532,13 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         short(&head)
     ));
     let reply = gw.merge(&head);
-    let result = verify(gw, &head, &settled, reply);
+    let verdict = verify(gw, &head, &settled, reply);
     if let Some(sig) = gw.signal() {
         gw.note(&format!(
             "signal {sig} arrived after the merge request; verification finished first"
         ));
     }
-    result
+    verdict
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -556,14 +556,14 @@ fn usage_line() -> String {
 
 fn parse_options(args: &[OsString]) -> Result<Options, String> {
     let mut options = Options::default();
-    let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
+    let mut words = args.iter().map(|a| a.to_string_lossy().into_owned());
     let seconds = |text: &str| {
         text.parse::<u64>()
             .map_err(|_| format!("--wait needs a non-negative integer, got `{text}`"))
     };
     // After `--` every word is an operand, whatever it starts with.
     let mut operands_only = false;
-    while let Some(word) = it.next() {
+    while let Some(word) = words.next() {
         if !operands_only && word.starts_with('-') {
             if word == "--" {
                 operands_only = true;
@@ -572,10 +572,10 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
             } else if word == "--json" {
                 options.json = true;
             } else if word == "--wait" {
-                let value = it.next().ok_or("--wait needs a number of seconds")?;
-                options.wait = Some(seconds(&value)?);
-            } else if let Some(value) = word.strip_prefix("--wait=") {
-                options.wait = Some(seconds(value)?);
+                let seconds_text = words.next().ok_or("--wait needs a number of seconds")?;
+                options.wait = Some(seconds(&seconds_text)?);
+            } else if let Some(seconds_text) = word.strip_prefix("--wait=") {
+                options.wait = Some(seconds(seconds_text)?);
             } else {
                 return Err(format!(
                     "unknown argument `{word}`; takes [<pr>] [--wait SECONDS] [--json]"
@@ -647,8 +647,8 @@ fn git_out(args: &[&str]) -> Option<String> {
     }
 }
 
-fn num(value: Option<&Value>) -> Option<u64> {
-    match value? {
+fn num(field: Option<&Value>) -> Option<u64> {
+    match field? {
         Value::Num(text) => text.parse().ok(),
         _ => None,
     }
@@ -691,17 +691,17 @@ impl CliGateway {
 }
 
 fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
-    let value = json_read::parse(text).ok_or("pull request response is not JSON")?;
+    let document = json_read::parse(text).ok_or("pull request response is not JSON")?;
     let missing = |field: &str| format!("pull request response has no usable `{field}`");
     match kind {
         ForgeKind::Github => {
-            let state = match value.get("state").and_then(Value::as_str) {
+            let state = match document.get("state").and_then(Value::as_str) {
                 Some("OPEN") => PrState::Open,
                 Some("MERGED") => PrState::Merged,
                 Some("CLOSED") => PrState::ClosedUnmerged,
                 _ => return Err(missing("state")),
             };
-            let head_sha = value
+            let head_sha = document
                 .get("headRefOid")
                 .and_then(Value::as_str)
                 .ok_or_else(|| missing("headRefOid"))?
@@ -709,8 +709,9 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
             Ok(PrView {
                 state,
                 head_sha,
-                conflicting: value.get("mergeable").and_then(Value::as_str) == Some("CONFLICTING"),
-                merge_state: match value.get("mergeStateStatus").and_then(Value::as_str) {
+                conflicting: document.get("mergeable").and_then(Value::as_str)
+                    == Some("CONFLICTING"),
+                merge_state: match document.get("mergeStateStatus").and_then(Value::as_str) {
                     Some("DIRTY") => MergeState::Conflicted,
                     Some("UNKNOWN") => MergeState::Unknown,
                     _ => MergeState::Other,
@@ -718,14 +719,14 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
             })
         }
         ForgeKind::Forgejo => {
-            let merged = matches!(value.get("merged"), Some(Value::Bool(true)));
-            let state = match value.get("state").and_then(Value::as_str) {
+            let merged = matches!(document.get("merged"), Some(Value::Bool(true)));
+            let state = match document.get("state").and_then(Value::as_str) {
                 _ if merged => PrState::Merged,
                 Some("open") => PrState::Open,
                 Some("closed") => PrState::ClosedUnmerged,
                 _ => return Err(missing("state")),
             };
-            let head_sha = value
+            let head_sha = document
                 .get("head")
                 .and_then(|h| h.get("sha"))
                 .and_then(Value::as_str)
@@ -734,7 +735,7 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
             Ok(PrView {
                 state,
                 head_sha,
-                conflicting: matches!(value.get("mergeable"), Some(Value::Bool(false))),
+                conflicting: matches!(document.get("mergeable"), Some(Value::Bool(false))),
                 merge_state: MergeState::Other,
             })
         }
@@ -1001,11 +1002,11 @@ fn json_report(pr: u64, flow: &Flow, live: &str) -> String {
     let checks: Vec<String> = flow
         .checks
         .iter()
-        .map(|c| {
+        .map(|check| {
             format!(
                 "{{\"name\":\"{}\",\"outcome\":\"{}\"}}",
-                escape(&c.context),
-                outcome_word(c.outcome)
+                escape(&check.context),
+                outcome_word(check.outcome)
             )
         })
         .collect();
@@ -1139,13 +1140,14 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, Stri
             };
             items
                 .iter()
-                .find(|item| {
-                    item.get("head")
+                .find(|candidate| {
+                    candidate
+                        .get("head")
                         .and_then(|h| h.get("ref"))
                         .and_then(Value::as_str)
                         == Some(branch.as_str())
                 })
-                .and_then(|item| num(item.get("number")))
+                .and_then(|candidate| num(candidate.get("number")))
                 .ok_or_else(|| format!("no open pull request found for branch {branch}"))
         }
     }
@@ -1259,34 +1261,34 @@ pub fn command(args: &[OsString]) -> i32 {
         client_cert,
         started: Instant::now(),
     };
-    let result = flow(&gateway, wait, interval);
-    conclude(&options, pr, &result)
+    let verdict = flow(&gateway, wait, interval);
+    conclude(&options, pr, &verdict)
 }
 
-fn conclude(options: &Options, pr: u64, result: &Flow) -> i32 {
-    let live = if result.exit == EXIT_MERGED {
+fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
+    let live = if verdict.exit == EXIT_MERGED {
         fast_forward()
     } else {
         String::new()
     };
-    if let Some(why) = &result.why {
+    if let Some(why) = &verdict.why {
         say(&format!("why: {why}"));
     }
-    for line in &result.next {
+    for line in &verdict.next {
         say(&format!("next: {line}"));
     }
     if options.json {
-        out(&json_report(pr, result, &live));
-    } else if result.exit == EXIT_MERGED {
-        let verb = if result.already_merged {
+        out(&json_report(pr, verdict, &live));
+    } else if verdict.exit == EXIT_MERGED {
+        let verb = if verdict.already_merged {
             "already merged"
         } else {
             "merged"
         };
-        let line = format!("{verb} #{pr} {}; live: {live}", short(&result.sha));
+        let line = format!("{verb} #{pr} {}; live: {live}", short(&verdict.sha));
         out(fit_line(&line));
     }
-    result.exit
+    verdict.exit
 }
 
 #[cfg(test)]
@@ -1402,9 +1404,9 @@ mod tests {
             },
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
-        let result = run_script(&script, 3600);
-        assert_eq!((result.exit, result.status), (EXIT_PENDING, "blocked"));
-        assert!(result.why.unwrap().contains("lint"));
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "blocked"));
+        assert!(verdict.why.unwrap().contains("lint"));
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -1415,9 +1417,9 @@ mod tests {
             vec![open(SHA)],
         );
         script.merge_allowed = false;
-        let result = run_script(&script, 3600);
+        let verdict = run_script(&script, 3600);
         assert_eq!(
-            (result.exit, result.status),
+            (verdict.exit, verdict.status),
             (EXIT_ENVIRONMENT, "environment")
         );
         assert_eq!(*script.merges.borrow(), 0);
@@ -1461,9 +1463,9 @@ mod tests {
             ])],
             vec![open(SHA)],
         );
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, EXIT_RED);
-        assert!(result.why.unwrap().contains("build"));
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_RED);
+        assert!(verdict.why.unwrap().contains("build"));
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -1473,8 +1475,8 @@ mod tests {
             vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
         );
-        let result = run_script(&script, 60);
-        assert_eq!(result.exit, EXIT_PENDING);
+        let verdict = run_script(&script, 60);
+        assert_eq!(verdict.exit, EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 0);
         assert!(*script.clock.borrow() >= Duration::from_secs(60));
     }
@@ -1492,8 +1494,8 @@ mod tests {
     #[test]
     fn five_unreadable_rounds_exit_11_not_10() {
         let script = Script::new(vec![Err("boom".into())], vec![open(SHA)]);
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, EXIT_PENDING);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -1506,17 +1508,17 @@ mod tests {
             ],
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, EXIT_MERGED);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
-        assert!(!result.already_merged);
+        assert!(!verdict.already_merged);
     }
 
     #[test]
     fn an_already_merged_pr_is_not_merged_again() {
         let script = Script::new(vec![Ok(vec![])], vec![merged_at(SHA)]);
-        let result = run_script(&script, 3600);
-        assert_eq!((result.exit, result.already_merged), (EXIT_MERGED, true));
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.already_merged), (EXIT_MERGED, true));
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -1566,10 +1568,10 @@ mod tests {
             vec![open(SHA)],
         );
         *script.signal.borrow_mut() = Some(SIGTERM);
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, 143);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, 143);
         assert_eq!(*script.merges.borrow(), 0);
-        assert_eq!(result.next, vec!["greengate ship".to_string()]);
+        assert_eq!(verdict.next, vec!["greengate ship".to_string()]);
     }
 
     #[test]
@@ -1590,8 +1592,8 @@ mod tests {
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
         script.signal_on_merge = Some(SIGINT);
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, EXIT_MERGED);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
     }
 
@@ -1612,9 +1614,9 @@ mod tests {
             record("lint", "completed", Some("mystery"), 10),
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, EXIT_PENDING);
-        assert_eq!(result.status, "blocked");
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.status, "blocked");
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -1716,8 +1718,8 @@ mod tests {
             vec![Ok(vec![])],
             vec![open(SHA), view_in(MergeState::Conflicted)],
         );
-        let result = run_script(&script, 3600);
-        assert_eq!(result.exit, EXIT_REFUSED);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_REFUSED);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -1738,9 +1740,9 @@ mod tests {
     #[test]
     fn zero_checks_at_the_deadline_say_so_and_exit_11() {
         let script = Script::new(vec![Ok(vec![])], vec![open(SHA)]);
-        let result = run_script(&script, 30);
-        assert_eq!(result.exit, EXIT_PENDING);
-        assert!(result.why.unwrap().contains("no checks reported"));
+        let verdict = run_script(&script, 30);
+        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert!(verdict.why.unwrap().contains("no checks reported"));
     }
 
     #[test]
