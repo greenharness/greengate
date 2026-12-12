@@ -17,21 +17,21 @@ const TOKEN: &str = "s3cr3t-token-value-9f8e7d";
 const UNIT_MS: &str = "20";
 
 const FAKE_GH: &str = r#"#!/bin/sh
-D="$(dirname "$0")/state"
-echo "gh $*" >> "$D/calls.log"
+state_dir="$(dirname "$0")/state"
+echo "gh $*" >> "$state_dir/calls.log"
 case "$1 $2" in
 "pr view")
-  n=$(cat "$D/views" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$D/views"
-  if [ -e "$D/merged" ]; then f="$D/view.merged"
-  elif [ -f "$D/view.$n" ]; then f="$D/view.$n"
-  else f="$D/view.last"; fi
-  cat "$f" ;;
+  view_count=$(cat "$state_dir/views" 2>/dev/null || echo 0); view_count=$((view_count+1)); echo $view_count > "$state_dir/views"
+  if [ -e "$state_dir/merged" ]; then view_file="$state_dir/view.merged"
+  elif [ -f "$state_dir/view.$view_count" ]; then view_file="$state_dir/view.$view_count"
+  else view_file="$state_dir/view.last"; fi
+  cat "$view_file" ;;
 "api repos/"*)
-  if [ -e "$D/hang" ]; then sleep 300 & echo $! > "$D/child.pid"; wait; fi
-  cat "$D/checks" ;;
+  if [ -e "$state_dir/hang" ]; then sleep 300 & echo $! > "$state_dir/child.pid"; wait; fi
+  cat "$state_dir/checks" ;;
 "api --method")
-  if [ -f "$D/merge.fail" ]; then cat "$D/merge.fail" >&2; exit 1; fi
-  touch "$D/merged"; echo '{"merged":true}' ;;
+  if [ -f "$state_dir/merge.fail" ]; then cat "$state_dir/merge.fail" >&2; exit 1; fi
+  touch "$state_dir/merged"; echo '{"merged":true}' ;;
 *) echo "unexpected gh call" >&2; exit 9 ;;
 esac
 "#;
@@ -39,22 +39,22 @@ esac
 /// Stands in for `git` only to answer `fetch origin` from a local repository
 /// named in `state/origin`; every other call reaches the real git.
 const FAKE_GIT: &str = r#"#!/bin/sh
-D="$(dirname "$0")/state"
+state_dir="$(dirname "$0")/state"
 if [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
-  exec "__REAL_GIT__" -C "$2" fetch --quiet "$(cat "$D/origin")" '+refs/heads/*:refs/remotes/origin/*'
+  exec "__REAL_GIT__" -C "$2" fetch --quiet "$(cat "$state_dir/origin")" '+refs/heads/*:refs/remotes/origin/*'
 fi
 exec "__REAL_GIT__" "$@"
 "#;
 
 const FAKE_CURL: &str = r#"#!/bin/sh
-D="$(dirname "$0")/state"
-echo "curl $*" >> "$D/calls.log"
+state_dir="$(dirname "$0")/state"
+echo "curl $*" >> "$state_dir/calls.log"
 case "$*" in
 */merge)
-  body=$(cat); echo "body $body" >> "$D/calls.log"; touch "$D/merged"; exit 0 ;;
-*/status) cat "$D/checks" ;;
+  body=$(cat); echo "body $body" >> "$state_dir/calls.log"; touch "$state_dir/merged"; exit 0 ;;
+*/status) cat "$state_dir/checks" ;;
 */pulls/*)
-  if [ -e "$D/merged" ]; then cat "$D/view.merged"; else cat "$D/view.last"; fi ;;
+  if [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
 *) exit 9 ;;
 esac
 "#;
@@ -76,7 +76,7 @@ fn gh_view(state: &str, sha: &str) -> String {
 
 /// Check runs as the GitHub check-runs API answers, from a short bucket word.
 fn gh_checks(buckets: &[(&str, &str)]) -> String {
-    let items: Vec<String> = buckets
+    let check_runs: Vec<String> = buckets
         .iter()
         .map(|(name, bucket)| {
             let (status, conclusion) = match *bucket {
@@ -93,8 +93,8 @@ fn gh_checks(buckets: &[(&str, &str)]) -> String {
         .collect();
     format!(
         "{{\"total_count\":{},\"check_runs\":[{}]}}",
-        items.len(),
-        items.join(",")
+        check_runs.len(),
+        check_runs.join(",")
     )
 }
 
@@ -500,7 +500,7 @@ fn a_hostile_netrc_never_puts_the_token_in_argv_stdout_or_stderr() {
 fn wait_for(path: &Path, needle: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if std::fs::read_to_string(path).is_ok_and(|t| t.contains(needle)) {
+        if std::fs::read_to_string(path).is_ok_and(|text| text.contains(needle)) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -564,7 +564,7 @@ fn alive(pid: &str) -> bool {
         .args(["-0", pid])
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|status| status.success())
 }
 
 #[test]

@@ -284,7 +284,7 @@ fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeRep
 }
 
 fn announce(gateway: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) {
-    let count = count.map_or_else(|| "?".to_string(), |n| n.to_string());
+    let count = count.map_or_else(|| "?".to_string(), |checks| checks.to_string());
     gateway.note(&format!(
         "waiting on {count} checks for {}, deadline {} ({}s left)",
         short(head),
@@ -372,13 +372,13 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             return stopped;
         }
         match gateway.checks(&head) {
-            Err(e) => {
+            Err(read_error) => {
                 if !std::mem::replace(&mut announced, true) {
                     announce(gateway, &head, None, wait);
                 }
                 failed_rounds += 1;
                 gateway.note(&format!(
-                    "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {e}"
+                    "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {read_error}"
                 ));
                 if failed_rounds >= MAX_FAILED_ROUNDS {
                     return ended(
@@ -386,7 +386,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                         "pending",
                         &head,
                         &settled,
-                        format!("checks could not be read {MAX_FAILED_ROUNDS} times in a row: {e}"),
+                        format!("checks could not be read {MAX_FAILED_ROUNDS} times in a row: {read_error}"),
                         vec!["greengate ship".to_string()],
                     );
                 }
@@ -643,11 +643,11 @@ fn git_out(args: &[&str]) -> Option<String> {
             stdout,
             ..
         } if !stdout.is_empty() => Some(stdout),
-        _ => None,
+        Exec::Done { .. } | Exec::Lost(_) => None,
     }
 }
 
-fn num(field: Option<&Value>) -> Option<u64> {
+fn json_number(field: Option<&Value>) -> Option<u64> {
     match field? {
         Value::Num(text) => text.parse().ok(),
         _ => None,
@@ -665,7 +665,7 @@ pub struct CliGateway {
 }
 
 impl CliGateway {
-    fn forgejo(&self, mut argv: Vec<String>) -> Vec<String> {
+    fn with_client_cert(&self, mut argv: Vec<String>) -> Vec<String> {
         if let Some((cert, key)) = &self.client_cert {
             argv.extend(["--cert".to_string(), cert.clone()]);
             if let Some(key) = key {
@@ -728,7 +728,7 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
             };
             let head_sha = document
                 .get("head")
-                .and_then(|h| h.get("sha"))
+                .and_then(|head| head.get("sha"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| missing("head.sha"))?
                 .to_string();
@@ -750,7 +750,7 @@ impl Gateway for CliGateway {
             }
             ForgeKind::Forgejo => self.read_ok(
                 "curl",
-                &self.forgejo(forge::forgejo_pr_view_argv(
+                &self.with_client_cert(forge::forgejo_pr_view_argv(
                     &self.remote.host,
                     &self.remote.repo,
                     self.pr,
@@ -773,7 +773,7 @@ impl Gateway for CliGateway {
             ForgeKind::Forgejo => {
                 let text = self.read_ok(
                     "curl",
-                    &self.forgejo(forge::forgejo_status_argv(
+                    &self.with_client_cert(forge::forgejo_status_argv(
                         &self.remote.host,
                         &self.remote.repo,
                         head_sha,
@@ -800,7 +800,7 @@ impl Gateway for CliGateway {
             ),
             ForgeKind::Forgejo => (
                 "curl",
-                self.forgejo(forge::forgejo_merge_argv(
+                self.with_client_cert(forge::forgejo_merge_argv(
                     &self.remote.host,
                     &self.remote.repo,
                     self.pr,
@@ -846,12 +846,12 @@ impl Gateway for CliGateway {
         let seconds = at
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let day = seconds % 86_400;
+        let seconds_of_day = seconds % 86_400;
         format!(
             "{:02}:{:02}:{:02}+00:00",
-            day / 3600,
-            day % 3600 / 60,
-            day % 60
+            seconds_of_day / 3600,
+            seconds_of_day % 3600 / 60,
+            seconds_of_day % 60
         )
     }
 
@@ -883,7 +883,7 @@ fn classify_merge_failure(
 ) -> MergeReply {
     let detail = if stdout.is_empty() { stderr } else { stdout };
     let status = http_status(stderr);
-    let client_error = status.is_some_and(|s| (400..500).contains(&s));
+    let client_error = status.is_some_and(|http_code| (400..500).contains(&http_code));
     let rejected = match kind {
         ForgeKind::Forgejo => code == Some(CURL_HTTP_ERROR) && (client_error || status.is_none()),
         ForgeKind::Github => client_error,
@@ -955,9 +955,9 @@ fn swallow_broken_pipe(
     stream: &str,
     report: impl FnOnce(&str) -> std::io::Result<()>,
 ) {
-    if let Err(e) = written {
-        if e.kind() != ErrorKind::BrokenPipe {
-            if let Err(again) = report(&format!("cannot write {stream}: {e}")) {
+    if let Err(write_error) = written {
+        if write_error.kind() != ErrorKind::BrokenPipe {
+            if let Err(again) = report(&format!("cannot write {stream}: {write_error}")) {
                 // Both streams have failed, so there is nowhere left to say so:
                 // a release build drops it, the exit code still carries the verdict.
                 debug_assert_eq!(again.kind(), ErrorKind::BrokenPipe, "{again}");
@@ -1090,7 +1090,7 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
     exit
 }
 
-fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, String> {
+fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64, String> {
     let branch = git_out(&["symbolic-ref", "--short", "HEAD"])
         .ok_or("no pull request given and HEAD is not on a branch")?;
     match remote.kind {
@@ -1116,7 +1116,7 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, Stri
                 return Err(format!("no pull request found for branch {branch}"));
             };
             json_read::parse(&stdout)
-                .and_then(|listing| num(listing.get("number")))
+                .and_then(|view| json_number(view.get("number")))
                 .ok_or_else(|| format!("no pull request found for branch {branch}"))
         }
         ForgeKind::Forgejo => {
@@ -1126,7 +1126,7 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, Stri
                 "https://{}/api/v1/repos/{}/pulls?state=open&limit=100",
                 remote.host, remote.repo
             ));
-            argv.extend(cert.iter().cloned());
+            argv.extend(cert_argv.iter().cloned());
             let Exec::Done {
                 success: true,
                 stdout,
@@ -1135,19 +1135,19 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert: &[String]) -> Result<u64, Stri
             else {
                 return Err("cannot list pull requests on the forge".to_string());
             };
-            let Some(Value::Arr(items)) = json_read::parse(&stdout) else {
+            let Some(Value::Arr(pulls)) = json_read::parse(&stdout) else {
                 return Err("pull request list is not a JSON array".to_string());
             };
-            items
+            pulls
                 .iter()
                 .find(|candidate| {
                     candidate
                         .get("head")
-                        .and_then(|h| h.get("ref"))
+                        .and_then(|head| head.get("ref"))
                         .and_then(Value::as_str)
                         == Some(branch.as_str())
                 })
-                .and_then(|candidate| num(candidate.get("number")))
+                .and_then(|candidate| json_number(candidate.get("number")))
                 .ok_or_else(|| format!("no open pull request found for branch {branch}"))
         }
     }
@@ -1163,8 +1163,8 @@ fn netrc_path() -> Result<String, String> {
 
 fn check_netrc(path: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = std::fs::metadata(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    forge::check_netrc_mode(meta.permissions().mode()).map_err(|e| e.to_string())
+    let metadata = std::fs::metadata(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    forge::check_netrc_mode(metadata.permissions().mode()).map_err(|e| e.to_string())
 }
 
 pub fn command(args: &[OsString]) -> i32 {
@@ -1217,17 +1217,17 @@ pub fn command(args: &[OsString]) -> i32 {
     let mut cert_argv: Vec<String> = Vec::new();
     let mut client_cert = None;
     if remote.kind == ForgeKind::Forgejo {
-        netrc = match netrc_path().and_then(|p| check_netrc(&p).map(|()| p)) {
+        netrc = match netrc_path().and_then(|path| check_netrc(&path).map(|()| path)) {
             Ok(path) => path,
             Err(why) => return fail(&options, &why, "chmod 600 ~/.netrc", EXIT_ENVIRONMENT),
         };
-        if let Some(cert) = config("greengate.ship.client-cert") {
+        if let Some(cert_path) = config("greengate.ship.client-cert") {
             let key = config("greengate.ship.client-key");
-            cert_argv.extend(["--cert".to_string(), cert.clone()]);
+            cert_argv.extend(["--cert".to_string(), cert_path.clone()]);
             if let Some(key) = &key {
                 cert_argv.extend(["--key".to_string(), key.clone()]);
             }
-            client_cert = Some((cert, key));
+            client_cert = Some((cert_path, key));
         }
     }
 

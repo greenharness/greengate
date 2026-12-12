@@ -77,7 +77,12 @@ struct Stream {
 
 impl Stream {
     fn take(&self) -> Vec<u8> {
-        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(|p| p.into_inner()))
+        std::mem::take(
+            &mut *self
+                .bytes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 }
 
@@ -97,11 +102,14 @@ fn drain<R: Read + Send + 'static>(mut pipe: R, max: usize, overflow: Arc<Atomic
         let outcome = loop {
             match pipe.read(&mut chunk) {
                 Ok(0) => break Ok(()),
-                Ok(n) => {
-                    let mut bytes = shared.bytes.lock().unwrap_or_else(|p| p.into_inner());
+                Ok(read_len) => {
+                    let mut bytes = shared
+                        .bytes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let room = max.saturating_sub(bytes.len());
-                    bytes.extend_from_slice(&chunk[..n.min(room)]);
-                    if n > room {
+                    bytes.extend_from_slice(&chunk[..read_len.min(room)]);
+                    if read_len > room {
                         overflow.store(true, Ordering::SeqCst);
                         break Ok(());
                     }
@@ -157,7 +165,7 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
             let bytes = bytes.to_vec();
             Some(std::thread::spawn(move || pipe.write_all(&bytes)))
         }
-        _ => None,
+        (Stdin::Null, _) | (Stdin::Bytes(_), None) => None,
     };
 
     let polled = match poll(&mut child, &readers, &overflow, started + limits.deadline) {
@@ -288,7 +296,7 @@ mod tests {
             .args(["-0", &pid.to_string()])
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
+            .map(|status| status.success())
             .unwrap_or(false)
     }
 
