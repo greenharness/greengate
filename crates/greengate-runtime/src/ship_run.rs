@@ -128,8 +128,8 @@ pub trait Gateway {
     fn signal(&self) -> Option<i32>;
 }
 
-fn interrupted(gw: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
-    let sig = gw.signal()?;
+fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
+    let sig = gateway.signal()?;
     Some(ended(
         EXIT_SIGNAL_BASE + sig,
         "interrupted",
@@ -238,8 +238,8 @@ fn short(sha: &str) -> &str {
 }
 
 /// Read the pull request again after a merge request and say what became of it.
-fn verify(gw: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -> Flow {
-    let view = gw.view();
+fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -> Flow {
+    let view = gateway.view();
     match (&reply, view) {
         (_, Ok(pr)) if pr.state == PrState::Merged && pr.head_sha == head => {
             merged(head, checks, MergedBy::ThisRun)
@@ -283,17 +283,17 @@ fn verify(gw: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -
     }
 }
 
-fn announce(gw: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) {
+fn announce(gateway: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) {
     let count = count.map_or_else(|| "?".to_string(), |n| n.to_string());
-    gw.note(&format!(
+    gateway.note(&format!(
         "waiting on {count} checks for {}, deadline {} ({}s left)",
         short(head),
-        gw.clock_deadline(wait),
+        gateway.clock_deadline(wait),
         wait.as_secs()
     ));
-    gw.note(&format!(
+    gateway.note(&format!(
         "next: if this call is cut off, re-run: {}",
-        gw.rerun_command()
+        gateway.rerun_command()
     ));
 }
 
@@ -314,8 +314,8 @@ fn conflict_verdict(view: &PrView, head: &str) -> Option<Flow> {
 
 /// Poll to the deadline, decide, merge pinned to the judged head and verify.
 /// Nothing is merged on any exit but 0, 12 after a rejection, and 13.
-pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
-    let first = match gw.view() {
+pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
+    let first = match gateway.view() {
         Ok(pr) => pr,
         Err(e) => {
             return ended(
@@ -354,10 +354,10 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         PrState::Open => {}
     }
 
-    if !gw.merge_enabled() {
+    if !gateway.merge_enabled() {
         // Said first, so a caller who only wants the verdict learns now that no
         // merge will follow, instead of after the whole wait.
-        gw.note(&format!(
+        gateway.note(&format!(
             "merging on Forgejo is off ({FORGEJO_MERGE_KEY}): the checks are read and judged, nothing is merged"
         ));
     }
@@ -368,16 +368,16 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     let mut last_said = Duration::ZERO;
     let mut settled: Vec<Settled> = Vec::new();
     loop {
-        if let Some(stopped) = interrupted(gw, &head, &settled) {
+        if let Some(stopped) = interrupted(gateway, &head, &settled) {
             return stopped;
         }
-        match gw.checks(&head) {
+        match gateway.checks(&head) {
             Err(e) => {
                 if !std::mem::replace(&mut announced, true) {
-                    announce(gw, &head, None, wait);
+                    announce(gateway, &head, None, wait);
                 }
                 failed_rounds += 1;
-                gw.note(&format!(
+                gateway.note(&format!(
                     "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {e}"
                 ));
                 if failed_rounds >= MAX_FAILED_ROUNDS {
@@ -394,20 +394,20 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             Ok(reports) => {
                 failed_rounds = 0;
                 if !std::mem::replace(&mut announced, true) {
-                    announce(gw, &head, Some(reports.len()), wait);
+                    announce(gateway, &head, Some(reports.len()), wait);
                 }
                 if reports.is_empty() {
                     // A failed read says nothing and the poll goes on. An UNKNOWN
                     // merge state is read once more after a pause.
-                    let mut view = gw.view().ok();
+                    let mut view = gateway.view().ok();
                     if !reread_spent
                         && view
                             .as_ref()
                             .is_some_and(|view| view.merge_state == MergeState::Unknown)
                     {
                         reread_spent = true;
-                        gw.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gw.elapsed())));
-                        view = gw.view().ok();
+                        gateway.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gateway.elapsed())));
+                        view = gateway.view().ok();
                     }
                     if let Some(stopped) = view.and_then(|view| conflict_verdict(&view, &head)) {
                         return stopped;
@@ -456,15 +456,15 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                     Decision::Pending => {}
                 }
                 let line = summary(&settled);
-                let now = gw.elapsed();
+                let now = gateway.elapsed();
                 if line != last_line || now.saturating_sub(last_said) >= HEARTBEAT {
-                    gw.note(&line);
+                    gateway.note(&line);
                     last_line = line;
                     last_said = now;
                 }
             }
         }
-        let elapsed = gw.elapsed();
+        let elapsed = gateway.elapsed();
         if elapsed >= wait {
             let why = if settled.is_empty() {
                 "no checks reported at the deadline".to_string()
@@ -481,10 +481,10 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                 vec!["greengate ship --wait <seconds>".to_string()],
             );
         }
-        gw.pause(interval.min(wait - elapsed));
+        gateway.pause(interval.min(wait - elapsed));
     }
 
-    match gw.view() {
+    match gateway.view() {
         Ok(pr) if pr.state == PrState::Merged && pr.head_sha == head => {
             return merged(&head, &settled, MergedBy::ThisRun)
         }
@@ -514,10 +514,10 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             )
         }
     }
-    if let Some(stopped) = interrupted(gw, &head, &settled) {
+    if let Some(stopped) = interrupted(gateway, &head, &settled) {
         return stopped;
     }
-    if !gw.merge_enabled() {
+    if !gateway.merge_enabled() {
         return ended(
             EXIT_ENVIRONMENT,
             "environment",
@@ -527,14 +527,14 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             vec![format!("git config {FORGEJO_MERGE_KEY} true")],
         );
     }
-    gw.note(&format!(
+    gateway.note(&format!(
         "merging {} pinned to the judged head",
         short(&head)
     ));
-    let reply = gw.merge(&head);
-    let verdict = verify(gw, &head, &settled, reply);
-    if let Some(sig) = gw.signal() {
-        gw.note(&format!(
+    let reply = gateway.merge(&head);
+    let verdict = verify(gateway, &head, &settled, reply);
+    if let Some(sig) = gateway.signal() {
+        gateway.note(&format!(
             "signal {sig} arrived after the merge request; verification finished first"
         ));
     }

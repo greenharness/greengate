@@ -109,16 +109,16 @@ fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOut, String> 
         deadline,
         max_stream_bytes: MAX_STREAM_BYTES,
     };
-    let said = args.first().copied().unwrap_or("");
+    let subcommand = args.first().copied().unwrap_or("");
     match run(&mut command, Stdin::Null, limits) {
         Ok(ChildRead::Exited { status, captured }) => Ok(GitOut {
             success: status.success(),
             stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
             stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
         }),
-        Ok(ChildRead::TimedOut(_)) => Err(format!("git {said} did not finish in time")),
-        Ok(ChildRead::Overflowed(_)) => Err(format!("git {said} printed too much")),
-        Err(e) => Err(format!("git {said} did not run: {e}")),
+        Ok(ChildRead::TimedOut(_)) => Err(format!("git {subcommand} did not finish in time")),
+        Ok(ChildRead::Overflowed(_)) => Err(format!("git {subcommand} printed too much")),
+        Err(e) => Err(format!("git {subcommand} did not run: {e}")),
     }
 }
 
