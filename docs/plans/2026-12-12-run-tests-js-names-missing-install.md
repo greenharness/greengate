@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f228-greengate-name-missing-install-in-typecheck
 repos: [greengate]
 ticket: decisions:follow-ups/f228-greengate-name-missing-install-in-typecheck
@@ -23,13 +23,20 @@ as a code error (happier, f160).
 
 ## Phases
 
-- [ ] Phase 1 — name the missing install: `crates/greengate-runtime/src/hooks/run_tests.rs`, `crates/greengate/tests/it/run_tests_js.rs`. `run_gate` first calls `missing_install_lines(root, folder)`. When the package's `package.json` lists an entry under `dependencies` or `devDependencies` and neither a `node_modules` nor a `.pnp.cjs` exists in the package dir or any parent up to the repo root, it prints (through `say!`, on stdout like every gate line) a warning that leads with the cause: dependencies are not installed for the package (the repo root is named as such, not `.`), run the install command, then push again. The command comes from the lockfile, package dir first, then the root: `yarn install`, `pnpm install`, `bun install`, else `npm install`. A second line says the push is refused and no script ran, without naming which script. It returns `GateRun::Failed` before any script runs, so the first failing package ends the run (one block, not one per workspace) and the exit code is 1 as for any gate failure. A package that declares no dependencies is untouched, so the existing script-only fixtures behave as before. Unit cases cover `declares_dependencies` (`{}`, `{ }`, a missing key, a non-object value, a `dependencies` key inside `scripts`), hoisted and package-level `node_modules` and `.pnp.cjs`, the lockfile commands and a malformed `package.json` (no panic, no warning). An integration test uses a `typecheck` script that writes a sentinel file: with no `node_modules` the sentinel is absent, the line is printed and the exit is 1; with `node_modules` present the sentinel is written.
+- [x] Phase 1 — name the missing install: `crates/greengate-runtime/src/hooks/run_tests.rs`, `crates/greengate/tests/it/run_tests_js.rs`. `run_gate` first calls `missing_install_lines(root, folder)`. When the package's `package.json` lists an entry under `dependencies` or `devDependencies` and neither a `node_modules` nor a `.pnp.cjs` exists in the package dir or any parent up to the repo root, it prints (through `say!`, on stdout like every gate line) a warning that leads with the cause: dependencies are not installed for the package (the repo root is named as such, not `.`), run the install command, then push again. The command comes from the lockfile, package dir first, then the root: `yarn install`, `pnpm install`, `bun install`, else `npm install`. A second line says the push is refused and no script ran, without naming which script. It returns `GateRun::Failed` before any script runs, so the first failing package ends the run (one block, not one per workspace) and the exit code is 1 as for any gate failure. A package that declares no dependencies is untouched, so the existing script-only fixtures behave as before. Unit cases cover `declares_dependencies` (`{}`, `{ }`, a missing key, a non-object value, a `dependencies` key inside `scripts`), hoisted and package-level `node_modules` and `.pnp.cjs`, the lockfile commands and a malformed `package.json` (no panic, no warning). An integration test uses a `typecheck` script that writes a sentinel file: with no `node_modules` the sentinel is absent, the line is printed and the exit is 1; with `node_modules` present the sentinel is written.
 
 ## Verification
 
 - `cargo test -p greengate-runtime missing_install` and `cargo test -p greengate --test it run_tests_js`.
 - `cargo fmt --check`.
 - Integration: dependencies and no `node_modules` → exit 1, the install line, no sentinel; with `node_modules` → the sentinel is written; script-only fixtures unchanged.
+
+## Verification results
+
+- `cargo test -p greengate-runtime missing_install`: 2 tests, exit 0.
+- `cargo test -p greengate --test it run_tests_js`: all pass, including `a_missing_install_stops_the_gate_before_the_typecheck` (no `node_modules` → exit 1, line printed, sentinel absent; `node_modules` present → exit 0, sentinel written). `cargo fmt --check`: exit 0. clippy deferred to CI (host busy).
+- Pilot, built `greengate pre-push-run-tests-js` on a throwaway repo with `devDependencies` and no `node_modules`: exit 1, `run-tests-js: dependencies are not installed for the repo root: run `npm install`, then push again.` then `Push refused; no script ran`, and `ran.txt` was never created.
+- Noted: a pushed-tree snapshot of a repository with declared dependencies and no lockfile has no install, so it is refused too (its scripts would fail the same way).
 
 ## Non-goals
 
@@ -38,6 +45,11 @@ Which checks run does not change. No install is performed. An empty `node_module
 ## Code review
 
 - greengate: backend, lang:rust (unix, tui, lang:typescript left out: one warning line, no new command or flag; the `.js` in the test name is a Rust file)
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes; fixed: `let _` reasons, `tmp`/`r` names, tick and verification, restored a test's doc comment, `is_empty`, dead line.
+- lang:rust (sonnet): approve-with-changes; fixed the same comment, `is_empty`, dead line and the unsanitized `shown` (now `ui::highlight`). Kept as deliberate: `Option<Vec<String>>` return and one long layout test.
 
 ## Full reviews (reference)
 
