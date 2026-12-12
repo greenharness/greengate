@@ -1000,6 +1000,77 @@ fn package_dir(root: &str, folder: &str) -> String {
     }
 }
 
+/// Does `package.json` list at least one package under `dependencies` or
+/// `devDependencies`? A package with none needs no install to run its scripts.
+fn declares_dependencies(pkg_json: &str) -> bool {
+    ["dependencies", "devDependencies"].iter().any(|key| {
+        top_level_value(pkg_json, key)
+            .filter(|value| value.starts_with('{'))
+            .is_some_and(|value| {
+                !value
+                    .trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace())
+                    .is_empty()
+            })
+    })
+}
+
+/// The install command the lockfile points at: the package dir first, then
+/// the repo root.
+fn install_command(dir: &std::path::Path, root: &std::path::Path) -> &'static str {
+    const LOCKS: [(&str, &str); 5] = [
+        ("yarn.lock", "yarn install"),
+        ("pnpm-lock.yaml", "pnpm install"),
+        ("bun.lock", "bun install"),
+        ("bun.lockb", "bun install"),
+        ("package-lock.json", "npm install"),
+    ];
+    for base in [dir, root] {
+        for (file, cmd) in LOCKS {
+            if base.join(file).is_file() {
+                return cmd;
+            }
+        }
+    }
+    "npm install"
+}
+
+/// Is a dependency tree installed for `dir`: a `node_modules` or a
+/// Plug'n'Play map in it or in any parent up to `root`?
+fn is_installed(dir: &std::path::Path, root: &std::path::Path) -> bool {
+    dir.ancestors()
+        .take_while(|d| d.starts_with(root))
+        .any(|d| d.join("node_modules").is_dir() || d.join(".pnp.cjs").is_file())
+}
+
+/// A package that declares dependencies in a checkout with no installed tree
+/// fails its scripts with "Cannot find module" noise that reads as a code
+/// error. Name the missing install instead, before any script runs.
+fn missing_install_lines(root: &str, folder: &str) -> Option<Vec<String>> {
+    let dir = std::path::PathBuf::from(package_dir(root, folder));
+    let pkg = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    if !declares_dependencies(&pkg) {
+        return None;
+    }
+    let top = std::path::Path::new(root);
+    if is_installed(&dir, top) {
+        return None;
+    }
+    let shown = if folder.is_empty() {
+        "the repo root".to_string()
+    } else {
+        folder.to_string()
+    };
+    let cmd = install_command(&dir, top);
+    Some(vec![
+        format!(
+            "{} run-tests-js: dependencies are not installed for {}: run `{cmd}`, then push again.",
+            crate::ui::warning_sign(),
+            crate::ui::highlight(&shown)
+        ),
+        "  Push refused; no script ran (they would fail with \"Cannot find module\").".to_string(),
+    ])
+}
+
 /// Run `scripts` in one package, announcing each before it runs.
 fn run_gate(
     settings: &crate::config::Settings,
@@ -1009,6 +1080,12 @@ fn run_gate(
     place: Place,
 ) -> GateRun {
     let dir = package_dir(root, folder);
+    if let Some(lines) = missing_install_lines(root, folder) {
+        for line in lines {
+            crate::say!("{line}");
+        }
+        return GateRun::Failed;
+    }
     let mut ran = Vec::new();
     for &script in scripts {
         crate::say!("{}", announcement_line(script, place.nth, place.of, folder));
@@ -1381,6 +1458,68 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_install_is_named_only_when_dependencies_are_declared() {
+        assert!(declares_dependencies(r#"{"devDependencies":{"a":"1"}}"#));
+        assert!(declares_dependencies(r#"{"dependencies":{ "a": "1" }}"#));
+        assert!(!declares_dependencies(r#"{"dependencies":{}}"#));
+        assert!(!declares_dependencies(r#"{"dependencies":{ }}"#));
+        assert!(!declares_dependencies(r#"{"name":"x"}"#));
+        assert!(!declares_dependencies(r#"{"dependencies":"x"}"#));
+        assert!(!declares_dependencies(
+            r#"{"scripts":{"dependencies":"x"}}"#
+        ));
+        assert!(!declares_dependencies("not json"));
+    }
+
+    #[test]
+    fn missing_install_lines_follow_the_layout() {
+        let checkout =
+            std::env::temp_dir().join(format!("gg-missing-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&checkout); // absent on a first run
+        let member = checkout.join("apps/web");
+        std::fs::create_dir_all(&member).unwrap();
+        let root = checkout.to_str().unwrap();
+        let dep = r#"{"devDependencies":{"a":"1"}}"#;
+        std::fs::write(checkout.join("package.json"), dep).unwrap();
+        std::fs::write(member.join("package.json"), dep).unwrap();
+        std::fs::write(checkout.join("yarn.lock"), "").unwrap();
+        let lines = missing_install_lines(root, "").expect("no install");
+        assert!(
+            lines[0].contains("not installed for")
+                && lines[0].contains("the repo root")
+                && lines[0].contains("`yarn install`")
+        );
+        let lines = missing_install_lines(root, "apps/web").expect("no install");
+        assert!(lines[0].contains("apps/web") && lines[0].contains("`yarn install`"));
+        std::fs::write(member.join("pnpm-lock.yaml"), "").unwrap();
+        assert!(missing_install_lines(root, "apps/web").unwrap()[0].contains("`pnpm install`"));
+        std::fs::remove_file(member.join("pnpm-lock.yaml")).unwrap();
+        std::fs::remove_file(checkout.join("yarn.lock")).unwrap();
+        std::fs::write(checkout.join("bun.lock"), "").unwrap();
+        assert!(missing_install_lines(root, "").unwrap()[0].contains("`bun install`"));
+        // A hoisted root node_modules installs the member.
+        std::fs::create_dir(checkout.join("node_modules")).unwrap();
+        assert!(missing_install_lines(root, "apps/web").is_none());
+        assert!(missing_install_lines(root, "").is_none());
+        std::fs::remove_dir(checkout.join("node_modules")).unwrap();
+        // A package-level PnP map does too.
+        std::fs::write(member.join(".pnp.cjs"), "").unwrap();
+        assert!(missing_install_lines(root, "apps/web").is_none());
+        assert!(missing_install_lines(root, "").is_some());
+        // No dependencies, or a malformed file: nothing to say.
+        std::fs::write(member.join("package.json"), "{ not json").unwrap();
+        std::fs::remove_file(member.join(".pnp.cjs")).unwrap();
+        assert!(missing_install_lines(root, "apps/web").is_none());
+        // A node_modules ABOVE the repo root is not this checkout's.
+        let inner = checkout.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("package.json"), dep).unwrap();
+        std::fs::create_dir(checkout.join("node_modules")).unwrap();
+        assert!(missing_install_lines(inner.to_str().unwrap(), "").is_some());
+        let _ = std::fs::remove_dir_all(&checkout); // a leftover is cleared by the next run's first line
+    }
 
     /// The filter itself, without a package on disk or an npm to spawn.
     ///
