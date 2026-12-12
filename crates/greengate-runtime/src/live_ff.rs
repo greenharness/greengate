@@ -59,14 +59,14 @@ pub enum Outcome {
 }
 
 pub fn decide(seen: &Observed) -> Decision {
-    let left = |reason: String| Decision::LeftAlone(reason);
+    let leave_alone = |reason: String| Decision::LeftAlone(reason);
     if seen.operation_in_progress {
-        return left("merge or rebase in progress".to_string());
+        return leave_alone("merge or rebase in progress".to_string());
     }
     match &seen.current_branch {
-        None => return left("detached HEAD".to_string()),
+        None => return leave_alone("detached HEAD".to_string()),
         Some(branch) if *branch != seen.default_branch => {
-            return left(format!(
+            return leave_alone(format!(
                 "on branch {branch}, not the default branch {}",
                 seen.default_branch
             ));
@@ -74,13 +74,13 @@ pub fn decide(seen: &Observed) -> Decision {
         Some(_) => {}
     }
     if seen.tracked_dirty {
-        return left("tracked files have uncommitted changes".to_string());
+        return leave_alone("tracked files have uncommitted changes".to_string());
     }
     if !seen.ff_possible {
-        return left("history has diverged from origin".to_string());
+        return leave_alone("history has diverged from origin".to_string());
     }
     if !seen.untracked_blockers.is_empty() && seen.stale_backup {
-        return left("stale backup".to_string());
+        return leave_alone("stale backup".to_string());
     }
     Decision::FastForward
 }
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(reason(&seen), "stale backup");
     }
 
-    fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    fn run_git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -411,10 +411,10 @@ mod tests {
         let origin = root.join("origin");
         let live = root.join("live");
         std::fs::create_dir_all(&origin).unwrap();
-        git_stdout(&origin, &["init", "-q", "--initial-branch=main"]);
+        run_git(&origin, &["init", "-q", "--initial-branch=main"]);
         std::fs::write(origin.join("a.txt"), "a").unwrap();
-        git_stdout(&origin, &["add", "a.txt"]);
-        git_stdout(&origin, &["commit", "-q", "-m", "one"]);
+        run_git(&origin, &["add", "a.txt"]);
+        run_git(&origin, &["commit", "-q", "-m", "one"]);
         let status = Command::new("git")
             .args(["clone", "-q"])
             .arg(&origin)
@@ -423,8 +423,8 @@ mod tests {
             .unwrap();
         assert!(status.success());
         std::fs::write(origin.join("AGENTS.md"), "from origin").unwrap();
-        git_stdout(&origin, &["add", "AGENTS.md"]);
-        git_stdout(&origin, &["commit", "-q", "-m", "two"]);
+        run_git(&origin, &["add", "AGENTS.md"]);
+        run_git(&origin, &["commit", "-q", "-m", "two"]);
         (origin, live)
     }
 
@@ -439,8 +439,8 @@ mod tests {
         );
         assert!(!live.join("AGENTS.md.greengate-bak").exists());
         assert_eq!(
-            git_stdout(&live, &["rev-parse", "HEAD"]),
-            git_stdout(&origin, &["rev-parse", "HEAD"])
+            run_git(&live, &["rev-parse", "HEAD"]),
+            run_git(&origin, &["rev-parse", "HEAD"])
         );
         let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }
@@ -470,8 +470,8 @@ mod tests {
         let (origin, live) = fixture("clean");
         assert_eq!(fast_forward_live(&live), Outcome::FastForwarded);
         assert_eq!(
-            git_stdout(&live, &["rev-parse", "HEAD"]),
-            git_stdout(&origin, &["rev-parse", "HEAD"])
+            run_git(&live, &["rev-parse", "HEAD"]),
+            run_git(&origin, &["rev-parse", "HEAD"])
         );
         let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }

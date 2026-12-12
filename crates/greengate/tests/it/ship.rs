@@ -231,7 +231,7 @@ impl Fixture {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let real = std::env::split_paths(&path)
             .map(|directory| directory.join("git"))
-            .find(|path| path.is_file())
+            .find(|candidate| candidate.is_file())
             .expect("git on PATH");
         let body = FAKE_GIT.replace("__REAL_GIT__", real.to_str().expect("utf8"));
         common::fixture_exec(&self.bin().join("git"), &body);

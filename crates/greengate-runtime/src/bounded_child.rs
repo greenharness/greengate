@@ -179,16 +179,16 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
             return Err(e);
         }
     };
-    let overflowed = matches!(polled, Polled::Overflow);
-    let status = match polled {
-        Polled::Done(status) => Some(status),
-        Polled::Overflow | Polled::Deadline => None,
+    let (status, overflowed) = match polled {
+        Polled::Done(status) => (Some(status), false),
+        Polled::Overflow => (None, true),
+        Polled::Deadline => (None, false),
     };
     if status.is_none() {
         terminate(&mut child, pid);
     }
-    let settled = Instant::now() + GRACE;
-    while Instant::now() < settled && !readers.iter().all(finished) {
+    let grace_end = Instant::now() + GRACE;
+    while Instant::now() < grace_end && !readers.iter().all(finished) {
         std::thread::sleep(POLL);
     }
 

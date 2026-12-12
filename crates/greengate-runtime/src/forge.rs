@@ -280,8 +280,8 @@ pub fn parse_timestamp(text: &str) -> Option<u64> {
     let (clock, offset_seconds) = if let Some(clock) = time.strip_suffix(['Z', 'z']) {
         (clock, 0)
     } else {
-        let split = time.rfind(['+', '-'])?;
-        let (clock, zone) = time.split_at(split);
+        let zone_start = time.rfind(['+', '-'])?;
+        let (clock, zone) = time.split_at(zone_start);
         let sign = if zone.starts_with('-') { -1 } else { 1 };
         let (hours, minutes) = zone[1..].split_once(':')?;
         let hours: i64 = hours.parse().ok()?;
@@ -312,11 +312,15 @@ pub fn parse_timestamp(text: &str) -> Option<u64> {
 pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
     const WHAT: &str = "gh check runs";
     let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
-    let Some(Value::Arr(runs)) = document.get("check_runs") else {
-        return Err(ForgeError::MissingField {
-            what: WHAT,
-            field: "check_runs",
-        });
+    let runs = match document.get("check_runs") {
+        Some(Value::Arr(runs)) => runs,
+        Some(Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_))
+        | None => {
+            return Err(ForgeError::MissingField {
+                what: WHAT,
+                field: "check_runs",
+            });
+        }
     };
     let total = document
         .get("total_count")
@@ -354,11 +358,15 @@ pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
 pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
     const WHAT: &str = "forgejo commit status";
     let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
-    let Some(Value::Arr(statuses)) = document.get("statuses") else {
-        return Err(ForgeError::MissingField {
-            what: WHAT,
-            field: "statuses",
-        });
+    let statuses = match document.get("statuses") {
+        Some(Value::Arr(statuses)) => statuses,
+        Some(Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_))
+        | None => {
+            return Err(ForgeError::MissingField {
+                what: WHAT,
+                field: "statuses",
+            });
+        }
     };
     statuses
         .iter()

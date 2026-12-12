@@ -233,7 +233,7 @@ fn summary(settled: &[Settled]) -> String {
     )
 }
 
-fn short(sha: &str) -> &str {
+fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
@@ -241,12 +241,14 @@ fn short(sha: &str) -> &str {
 fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -> Flow {
     let view = gateway.view();
     match (&reply, view) {
-        (MergeReply::Accepted | MergeReply::Unknown(_), Ok(pr))
+        (MergeReply::Accepted | MergeReply::Rejected(_) | MergeReply::Unknown(_), Ok(pr))
             if pr.state == PrState::Merged && pr.head_sha == head =>
         {
             merged(head, checks, MergedBy::ThisRun)
         }
-        (MergeReply::Accepted | MergeReply::Unknown(_), Ok(pr)) if pr.state == PrState::Merged => {
+        (MergeReply::Accepted | MergeReply::Rejected(_) | MergeReply::Unknown(_), Ok(pr))
+            if pr.state == PrState::Merged =>
+        {
             ended(
                 EXIT_REFUSED,
                 "foreign-merge",
@@ -254,8 +256,8 @@ fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeRep
                 checks,
                 format!(
                     "merged at another head {}, not the judged {}",
-                    short(&pr.head_sha),
-                    short(head)
+                    short_sha(&pr.head_sha),
+                    short_sha(head)
                 ),
                 vec![],
             )
@@ -291,7 +293,7 @@ fn announce(gateway: &dyn Gateway, head: &str, count: Option<usize>, wait: Durat
     let check_count = count.map_or_else(|| "?".to_string(), |total| total.to_string());
     gateway.note(&format!(
         "waiting on {check_count} checks for {}, deadline {} ({}s left)",
-        short(head),
+        short_sha(head),
         gateway.clock_deadline(wait),
         wait.as_secs()
     ));
@@ -319,7 +321,7 @@ fn conflict_verdict(view: &PrView, head: &str) -> Option<Flow> {
 /// Poll to the deadline, decide, merge pinned to the judged head and verify.
 /// Nothing is merged on any exit but 0, 12 after a rejection, and 13.
 pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
-    let first = match gateway.view() {
+    let initial_view = match gateway.view() {
         Ok(pr) => pr,
         Err(e) => {
             return ended(
@@ -332,8 +334,8 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
             )
         }
     };
-    let head = first.head_sha.clone();
-    match first.state {
+    let head = initial_view.head_sha.clone();
+    match initial_view.state {
         PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
         PrState::ClosedUnmerged => {
             return ended(
@@ -345,7 +347,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                 vec![],
             )
         }
-        PrState::Open if first.conflicting => {
+        PrState::Open if initial_view.conflicting => {
             return ended(
                 EXIT_REFUSED,
                 "conflicting",
@@ -359,7 +361,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     }
 
     if !gateway.merge_enabled() {
-        // Said first, so a caller who only wants the verdict learns now that no
+        // Said initial_view, so a caller who only wants the verdict learns now that no
         // merge will follow, instead of after the whole wait.
         gateway.note(&format!(
             "merging on Forgejo is off ({FORGEJO_MERGE_KEY}): the checks are read and judged, nothing is merged"
@@ -501,8 +503,8 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                 &settled,
                 format!(
                     "the pull request changed before the merge (head {}, judged {})",
-                    short(&pr.head_sha),
-                    short(&head)
+                    short_sha(&pr.head_sha),
+                    short_sha(&head)
                 ),
                 vec!["greengate ship".to_string()],
             )
@@ -533,13 +535,13 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     }
     gateway.note(&format!(
         "merging {} pinned to the judged head",
-        short(&head)
+        short_sha(&head)
     ));
     let reply = gateway.merge(&head);
     let verdict = verify(gateway, &head, &settled, reply);
     if let Some(signal_number) = gateway.signal() {
         gateway.note(&format!(
-            "signal {signal_number} arrived after the merge request; verification finished first"
+            "signal {signal_number} arrived after the merge request; verification finished initial_view"
         ));
     }
     verdict
@@ -651,6 +653,13 @@ fn git_output(args: &[&str]) -> Option<String> {
     }
 }
 
+fn json_bool(field: Option<&Value>) -> Option<bool> {
+    match field? {
+        Value::Bool(flag) => Some(*flag),
+        Value::Null | Value::Num(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
+    }
+}
+
 fn json_number(field: Option<&Value>) -> Option<u64> {
     match field? {
         Value::Num(text) => text.parse().ok(),
@@ -723,7 +732,7 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
             })
         }
         ForgeKind::Forgejo => {
-            let merged = matches!(document.get("merged"), Some(Value::Bool(true)));
+            let merged = json_bool(document.get("merged")) == Some(true);
             let state = match document.get("state").and_then(Value::as_str) {
                 _ if merged => PrState::Merged,
                 Some("open") => PrState::Open,
@@ -739,7 +748,7 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
             Ok(PrView {
                 state,
                 head_sha,
-                conflicting: matches!(document.get("mergeable"), Some(Value::Bool(false))),
+                conflicting: json_bool(document.get("mergeable")) == Some(false),
                 merge_state: MergeState::Other,
             })
         }
@@ -837,17 +846,17 @@ impl Gateway for CliGateway {
     fn pause(&self, how_long: Duration) {
         let until = Instant::now() + how_long;
         while self.signal().is_none() {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 break;
             }
-            std::thread::sleep(left.min(SIGNAL_SLICE));
+            std::thread::sleep(remaining.min(SIGNAL_SLICE));
         }
     }
 
     fn clock_deadline(&self, wait: Duration) -> String {
-        let at = std::time::SystemTime::now() + wait;
-        let seconds = at
+        let deadline = std::time::SystemTime::now() + wait;
+        let seconds = deadline
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let seconds_of_day = seconds % 86_400;
@@ -1054,8 +1063,9 @@ fn fast_forward() -> String {
     };
     match live_ff::fast_forward_live(Path::new(&dir)) {
         live_ff::Outcome::FastForwarded => {
-            let at = git_output(&["-C", &dir, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
-            format!("fast-forwarded to {at}")
+            let short_head =
+                git_output(&["-C", &dir, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
+            format!("fast-forwarded to {short_head}")
         }
         live_ff::Outcome::LeftAlone(reason) => {
             say(&format!(
@@ -1143,8 +1153,14 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                     return Err("cannot list pull requests on the forge".to_string());
                 }
             };
-            let Some(Value::Arr(pulls)) = json_read::parse(&stdout) else {
-                return Err("pull request list is not a JSON array".to_string());
+            let pulls = match json_read::parse(&stdout) {
+                Some(Value::Arr(pulls)) => pulls,
+                Some(
+                    Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_),
+                )
+                | None => {
+                    return Err("pull request list is not a JSON array".to_string());
+                }
             };
             pulls
                 .iter()
@@ -1253,14 +1269,14 @@ pub fn command(args: &[OsString]) -> i32 {
         }
     }
     let pr = options.pr.unwrap_or(0);
-    let unit = millis_per_unit();
+    let ms_per_unit = millis_per_unit();
     let wait = Duration::from_millis(
         options
             .wait
             .unwrap_or(DEFAULT_WAIT_SECONDS)
-            .saturating_mul(unit),
+            .saturating_mul(ms_per_unit),
     );
-    let interval = Duration::from_millis(POLL_INTERVAL_UNITS * unit);
+    let interval = Duration::from_millis(POLL_INTERVAL_UNITS * ms_per_unit);
     let gateway = CliGateway {
         remote,
         pr,
@@ -1293,7 +1309,7 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
         } else {
             "merged"
         };
-        let line = format!("{verb} #{pr} {}; live: {live}", short(&verdict.sha));
+        let line = format!("{verb} #{pr} {}; live: {live}", short_sha(&verdict.sha));
         print_stdout(fit_line(&line));
     }
     verdict.exit
@@ -1567,6 +1583,16 @@ mod tests {
         );
         script.reply = MergeReply::Rejected("policy".into());
         assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+    }
+
+    #[test]
+    fn a_rejected_merge_that_landed_anyway_exits_0() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), open(SHA), merged_at(SHA)],
+        );
+        script.reply = MergeReply::Rejected("policy".into());
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
     }
 
     #[test]
