@@ -105,3 +105,8 @@ Per-task worktree from `origin/main` (`worktree-task`); the live checkout holds 
 ## Code review
 - greengate: architect, lang:rust, unix, platform (process groups and descendant cleanup are platform-specific; Windows termination is a flagged non-goal)
 <!-- panel: repos=greengate adds=cli,contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=7e8611c661e5 -->
+
+## Decision log
+
+- Step 0, forge split (audit /tmp/detaudit, 2026-12-11): 868 `gh pr merge` calls (GitHub) and 402 curl `/pulls/N/merge` calls (Forgejo) of the 1,270 hand merges, so Forgejo is 32%, under half: the Forgejo merge stays behind `greengate.ship.forgejo-merge`, as the plan says. The audit has no docs-only count, so step 2's exemption stays cut from the first release.
+- Implementation review round 1 (six seats): two rework, four approve-with-changes. Fixed in 0e6c8e09, 381eb3fc, 9216a8d0, 407237e8. deliberate: the time-unit knob is read under `cfg(debug_assertions)`, not `cfg(test)`, because the integration tests drive the compiled binary; a release build never reads it. deliberate: typed error enums, a `ShipStatus` enum and splitting `ship_run.rs` (lang:rust 1-3, architect 2-4) are a behaviour-neutral refactor, filed as a follow-up.
