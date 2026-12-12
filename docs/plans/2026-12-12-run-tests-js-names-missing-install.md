@@ -49,7 +49,8 @@ Which checks run does not change. No install is performed. An empty `node_module
 ## Implementation review
 
 - implementation-review (opus): approve-with-changes; fixed: `let _` reasons, `tmp`/`r` names, tick and verification, restored a test's doc comment, `is_empty`, dead line.
-- lang:rust (sonnet): approve-with-changes; fixed the same comment, `is_empty`, dead line and the unsanitized `shown` (now `ui::highlight`). Kept as deliberate: `Option<Vec<String>>` return and one long layout test.
+- lang:rust (sonnet): approve after the Delta; fixed the same comment, `is_empty`, dead line and the unsanitized `shown` (now `ui::highlight`). Kept as deliberate: `Option<Vec<String>>` return and one long layout test.
+- backend (sonnet): approve-with-changes, 3 low; deliberate: an unreadable `package.json` leaves nothing to name and the scripts then surface it; a member's lockfile wins over the root's (wording only); a `node_modules` holding only a cache counts as installed (accepted cost).
 
 ## Full reviews (reference)
 
