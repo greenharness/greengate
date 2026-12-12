@@ -177,6 +177,7 @@ pub mod excerpt;
 #[cfg(unix)]
 pub(crate) mod fdlock;
 pub mod finding;
+pub mod forge;
 pub mod gate_evidence;
 pub mod gate_identity;
 pub mod gate_stamp;
