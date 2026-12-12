@@ -160,6 +160,8 @@ mod cwd_move {
 pub mod agents_md;
 pub mod attest;
 pub mod attest_inputs;
+#[cfg(unix)]
+pub mod bounded_child;
 pub mod bypass;
 pub mod capture;
 pub mod changelog;
@@ -175,6 +177,7 @@ pub mod excerpt;
 #[cfg(unix)]
 pub(crate) mod fdlock;
 pub mod finding;
+pub mod forge;
 pub mod gate_evidence;
 pub mod gate_identity;
 pub mod gate_stamp;
@@ -191,6 +194,8 @@ pub(crate) mod land_detach;
 pub(crate) mod land_hook;
 pub(crate) mod land_outcomes;
 pub mod live;
+#[cfg(unix)]
+pub mod live_ff;
 pub mod load;
 pub mod manifest;
 pub mod migrate;
@@ -207,6 +212,9 @@ pub mod registry;
 pub mod rehearsal;
 pub mod run_stamp;
 pub mod setup;
+pub mod ship;
+#[cfg(unix)]
+pub mod ship_run;
 pub mod skew;
 pub mod slot_cmd;
 pub mod snapshot_prep;

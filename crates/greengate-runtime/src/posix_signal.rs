@@ -9,10 +9,12 @@
 //! layout to get wrong by hand.
 
 // Numeric literals rather than a `libc` import: unlike `sigset_t`-based APIs
-// these four numbers are fixed by POSIX on every platform this runs on.
+// these numbers are fixed by POSIX on every platform this runs on.
 pub(crate) const SIGHUP: i32 = 1;
 pub(crate) const SIGINT: i32 = 2;
 pub(crate) const SIGQUIT: i32 = 3;
+pub(crate) const SIGKILL: i32 = 9;
+pub(crate) const SIGPIPE: i32 = 13;
 pub(crate) const SIGTERM: i32 = 15;
 /// `signal(2)`'s default action.
 pub(crate) const SIG_DFL: usize = 0;
@@ -68,6 +70,28 @@ pub(crate) fn libc_getppid() -> i32 {
 /// `pid` must name a process the caller owns and has not reaped.
 pub(crate) unsafe fn libc_kill(pid: i32, sig: i32) -> i32 {
     unsafe { libc_kill_raw(pid, sig) }
+}
+
+/// Signal every member of process group `pgid` with `sig`: true when the
+/// signal was delivered to at least one process, false when the group is gone,
+/// not ours, or `pgid` is not a plain positive group id.
+///
+/// A `pgid` of 0 or one that does not fit `i32` is refused rather than
+/// negated: `kill(-0)` would signal our own group and `kill(-1)` every
+/// process we may signal. The caller passes the pid of a child it spawned
+/// with `process_group(0)`; once that child is reaped and every member is
+/// gone the id may be reused, so call this before the group can have emptied.
+pub(crate) fn kill_process_group(pgid: u32, sig: i32) -> bool {
+    let Ok(pgid) = i32::try_from(pgid) else {
+        return false;
+    };
+    if pgid <= 1 {
+        return false;
+    }
+    // SAFETY: `kill` reads no memory of ours; pgid >= 2 was checked above, so
+    // `-pgid` is a negative value below -1 and addresses exactly one process
+    // group, never 0 (our own group) or -1 (every process).
+    unsafe { libc_kill_raw(-pgid, sig) == 0 }
 }
 
 pub(crate) unsafe fn libc_raise(sig: i32) {

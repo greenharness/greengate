@@ -95,6 +95,9 @@ mod scope_opt_in;
 mod secrets;
 // `amont slot run` holds flock slots: unix only, as busy_defers.
 mod severity;
+// The fake `gh` and `curl` are POSIX shell scripts.
+#[cfg(unix)]
+mod ship;
 mod sigpipe;
 #[cfg(unix)]
 mod slot_run;
