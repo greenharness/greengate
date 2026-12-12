@@ -516,7 +516,12 @@ a refusal before any gate ran reports none. Each also prints as
 `gate <name> did not pass (<outcome>)` on stderr, after the `next` commands
 and before the verdict; several gates that are all `unknown` print as one
 line, naming five and counting the rest. Nothing about them changes the exit
-code or `status`: a land whose `warn` gate failed still `landed`. The
+code or `status`: a land whose `warn` gate failed still `landed`.
+`failed` names what the gate did, not whether it blocked: the gate's declared
+severity decides that. A `warn` gate that fails is shown and lets the push go
+(`pre-push-greenspotter-cli-probe` is declared `warn`); a `block` gate that
+fails refuses the land (`"prestage":"failed"`, exit 1, nothing pushed) and is
+named the same way. The
 background run of a detached land writes the same key to its receipt.
 
 `ref` is the ref pushed (`refs/heads/…` or `refs/tags/…`); `branch` is empty
