@@ -1605,7 +1605,9 @@ mod tests {
             vec![open(SHA), open(SHA), merged_at(OTHER_SHA)],
         );
         script.reply = MergeReply::Rejected("policy".into());
-        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        let flow = run_script(&script, 3600);
+        assert_eq!(flow.exit, EXIT_REFUSED);
+        assert_eq!(flow.status, "foreign-merge");
     }
 
     #[test]
