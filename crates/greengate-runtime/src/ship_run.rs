@@ -43,7 +43,13 @@ pub const EXIT_UNKNOWN: i32 = 13;
 const EXIT_SIGNAL_BASE: i32 = 128;
 
 const DEFAULT_WAIT_SECONDS: u64 = 3600;
-const POLL_INTERVAL: Duration = Duration::from_secs(15);
+const POLL_INTERVAL_UNITS: u64 = 15;
+/// What one second of `--wait` and of the poll interval lasts, in
+/// milliseconds, outside the test knob.
+const MILLIS_PER_UNIT: u64 = 1000;
+/// Names the milliseconds one "second" lasts, so a test that waits 5 s and
+/// polls every 15 s runs in a fraction of a second.
+const TIME_UNIT_ENV: &str = "GREENGATE_SHIP_TIME_UNIT_MS";
 const HEARTBEAT: Duration = Duration::from_secs(60);
 const MAX_FAILED_ROUNDS: u32 = 5;
 const CALL_DEADLINE: Duration = Duration::from_secs(45);
@@ -707,6 +713,21 @@ fn install_signal_handlers() {
     }
 }
 
+/// The length of one "second" of `--wait` and of the poll interval. The
+/// override is read only in a build with debug assertions, which is the build
+/// the integration tests run; a release binary ignores it.
+fn millis_per_unit() -> u64 {
+    if cfg!(debug_assertions) {
+        if let Some(millis) = std::env::var(TIME_UNIT_ENV)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            return millis;
+        }
+    }
+    MILLIS_PER_UNIT
+}
+
 fn say(line: &str) {
     let _ = writeln!(std::io::stderr(), "{BIN}: ship: {line}");
 }
@@ -954,7 +975,14 @@ pub fn command(args: &[OsString]) -> i32 {
         }
     }
     let pr = options.pr.unwrap_or(0);
-    let wait = Duration::from_secs(options.wait.unwrap_or(DEFAULT_WAIT_SECONDS));
+    let unit = millis_per_unit();
+    let wait = Duration::from_millis(
+        options
+            .wait
+            .unwrap_or(DEFAULT_WAIT_SECONDS)
+            .saturating_mul(unit),
+    );
+    let interval = Duration::from_millis(POLL_INTERVAL_UNITS * unit);
     let gateway = CliGateway {
         remote,
         pr,
@@ -963,7 +991,7 @@ pub fn command(args: &[OsString]) -> i32 {
         started: Instant::now(),
     };
     install_signal_handlers();
-    let result = flow(&gateway, wait, POLL_INTERVAL);
+    let result = flow(&gateway, wait, interval);
     conclude(&options, pr, &result)
 }
 
