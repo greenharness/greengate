@@ -28,7 +28,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-pub const SWITCHES: &[&str] = &["--json"];
+pub const SWITCHES: &[&str] = &["--json", "--help", "-h", "--"];
 pub const VALUED: &[&str] = &["--wait"];
 
 pub const EXIT_MERGED: i32 = 0;
@@ -515,6 +515,12 @@ struct Options {
     pr: Option<u64>,
     wait: Option<u64>,
     json: bool,
+    help: bool,
+}
+
+/// The verb's one-line usage, printed by `--help` and named by a usage error.
+fn usage_line() -> String {
+    format!("{BIN} ship [<pr>] [--wait SECONDS] [--json]")
 }
 
 fn parse_options(args: &[OsString]) -> Result<Options, String> {
@@ -524,18 +530,26 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
         text.parse::<u64>()
             .map_err(|_| format!("--wait needs a non-negative integer, got `{text}`"))
     };
+    // After `--` every word is an operand, whatever it starts with.
+    let mut operands_only = false;
     while let Some(word) = it.next() {
-        if word == "--json" {
-            options.json = true;
-        } else if word == "--wait" {
-            let value = it.next().ok_or("--wait needs a number of seconds")?;
-            options.wait = Some(seconds(&value)?);
-        } else if let Some(value) = word.strip_prefix("--wait=") {
-            options.wait = Some(seconds(value)?);
-        } else if word.starts_with('-') {
-            return Err(format!(
-                "unknown argument `{word}`; takes [<pr>] [--wait SECONDS] [--json]"
-            ));
+        if !operands_only && word.starts_with('-') {
+            if word == "--" {
+                operands_only = true;
+            } else if word == "--help" || word == "-h" {
+                options.help = true;
+            } else if word == "--json" {
+                options.json = true;
+            } else if word == "--wait" {
+                let value = it.next().ok_or("--wait needs a number of seconds")?;
+                options.wait = Some(seconds(&value)?);
+            } else if let Some(value) = word.strip_prefix("--wait=") {
+                options.wait = Some(seconds(value)?);
+            } else {
+                return Err(format!(
+                    "unknown argument `{word}`; takes [<pr>] [--wait SECONDS] [--json]"
+                ));
+            }
         } else if options.pr.is_some() {
             return Err("takes at most one pull request".to_string());
         } else {
@@ -907,6 +921,8 @@ fn swallow_broken_pipe(
     if let Err(e) = written {
         if e.kind() != ErrorKind::BrokenPipe {
             if let Err(again) = report(&format!("cannot write {stream}: {e}")) {
+                // Both streams have failed, so there is nowhere left to say so:
+                // a release build drops it, the exit code still carries the verdict.
                 debug_assert_eq!(again.kind(), ErrorKind::BrokenPipe, "{again}");
             }
         }
@@ -957,11 +973,23 @@ fn json_report(pr: u64, flow: &Flow, live: &str) -> String {
             )
         })
         .collect();
+    json_object(flow.status, flow.exit, pr, &flow.sha, &checks, live)
+}
+
+/// The one `--json` object every exit prints: `checks` are already-rendered
+/// objects, every string field is escaped here.
+fn json_object(
+    status: &str,
+    exit: i32,
+    pr: u64,
+    sha: &str,
+    checks: &[String],
+    live: &str,
+) -> String {
     format!(
-        "{{\"status\":\"{}\",\"exit\":{},\"pr\":{pr},\"sha\":\"{}\",\"checks\":[{}],\"live\":\"{}\"}}",
-        flow.status,
-        flow.exit,
-        escape(&flow.sha),
+        "{{\"status\":\"{}\",\"exit\":{exit},\"pr\":{pr},\"sha\":\"{}\",\"checks\":[{}],\"live\":\"{}\"}}",
+        escape(status),
+        escape(sha),
         checks.join(","),
         escape(live)
     )
@@ -1008,10 +1036,18 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
         say(&format!("next: {next}"));
     }
     if options.json {
-        out(&format!(
-            "{{\"status\":\"{}\",\"exit\":{exit},\"pr\":{},\"sha\":\"\",\"checks\":[],\"live\":\"\"}}",
-            if exit == EXIT_USAGE { "usage" } else { "environment" },
-            options.pr.unwrap_or(0)
+        let status = if exit == EXIT_USAGE {
+            "usage"
+        } else {
+            "environment"
+        };
+        out(&json_object(
+            status,
+            exit,
+            options.pr.unwrap_or(0),
+            "",
+            &[],
+            "",
         ));
     }
     exit
@@ -1105,11 +1141,15 @@ pub fn command(args: &[OsString]) -> i32 {
                     ..Options::default()
                 },
                 &why,
-                &format!("{BIN} ship [<pr>] [--wait SECONDS] [--json]"),
+                &usage_line(),
                 EXIT_USAGE,
             );
         }
     };
+    if options.help {
+        out(&usage_line());
+        return 0;
+    }
     let Some(url) = git_out(&["remote", "get-url", "origin"]) else {
         return fail(
             &options,
@@ -1676,12 +1716,35 @@ mod tests {
             Ok(Options {
                 pr: Some(12),
                 wait: Some(30),
-                json: true
+                json: true,
+                help: false
             })
         );
         assert_eq!(parse_options(&args(&["--wait=0"])).unwrap().wait, Some(0));
         assert!(parse_options(&args(&["--wait", "-1"])).is_err());
         assert!(parse_options(&args(&["x"])).is_err());
         assert!(parse_options(&args(&["1", "2"])).is_err());
+    }
+
+    #[test]
+    fn help_is_a_request_and_double_dash_ends_the_flags() {
+        let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+        assert!(parse_options(&args(&["--help"])).unwrap().help);
+        assert!(parse_options(&args(&["-h", "12"])).unwrap().help);
+        assert_eq!(parse_options(&args(&["--", "#7"])).unwrap().pr, Some(7));
+        // After `--` a dash word is an operand, so it is refused as a PR number,
+        // never as an unknown flag.
+        let after = parse_options(&args(&["--", "--json"])).unwrap_err();
+        assert!(after.contains("is not a pull request number"), "{after}");
+        assert!(!parse_options(&args(&["--", "3"])).unwrap().json);
+    }
+
+    #[test]
+    fn every_json_exit_shares_one_escaped_object() {
+        let object = json_object("environment", 1, 4, "", &[], "say \"hi\"\n\u{1}");
+        assert_eq!(
+            object,
+            "{\"status\":\"environment\",\"exit\":1,\"pr\":4,\"sha\":\"\",\"checks\":[],\"live\":\"say \\\"hi\\\"\\n\\u0001\"}"
+        );
     }
 }
