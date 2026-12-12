@@ -1007,7 +1007,9 @@ fn declares_dependencies(pkg_json: &str) -> bool {
         top_level_value(pkg_json, key)
             .filter(|value| value.starts_with('{'))
             .is_some_and(|value| {
-                value.trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace()) != ""
+                !value
+                    .trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace())
+                    .is_empty()
             })
     })
 }
@@ -1061,8 +1063,9 @@ fn missing_install_lines(root: &str, folder: &str) -> Option<Vec<String>> {
     let cmd = install_command(&dir, top);
     Some(vec![
         format!(
-            "{} run-tests-js: dependencies are not installed for {shown}: run `{cmd}`, then push again.",
-            crate::ui::warning_sign()
+            "{} run-tests-js: dependencies are not installed for {}: run `{cmd}`, then push again.",
+            crate::ui::warning_sign(),
+            crate::ui::highlight(&shown)
         ),
         "  Push refused; no script ran (they would fail with \"Cannot find module\").".to_string(),
     ])
@@ -1472,15 +1475,16 @@ mod tests {
 
     #[test]
     fn missing_install_lines_follow_the_layout() {
-        let tmp = std::env::temp_dir().join(format!("gg-missing-install-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let member = tmp.join("apps/web");
+        let checkout =
+            std::env::temp_dir().join(format!("gg-missing-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&checkout); // absent on a first run
+        let member = checkout.join("apps/web");
         std::fs::create_dir_all(&member).unwrap();
-        let root = tmp.to_str().unwrap();
+        let root = checkout.to_str().unwrap();
         let dep = r#"{"devDependencies":{"a":"1"}}"#;
-        std::fs::write(tmp.join("package.json"), dep).unwrap();
+        std::fs::write(checkout.join("package.json"), dep).unwrap();
         std::fs::write(member.join("package.json"), dep).unwrap();
-        std::fs::write(tmp.join("yarn.lock"), "").unwrap();
+        std::fs::write(checkout.join("yarn.lock"), "").unwrap();
         let lines = missing_install_lines(root, "").expect("no install");
         assert!(
             lines[0].contains("not installed for the repo root")
@@ -1491,15 +1495,14 @@ mod tests {
         std::fs::write(member.join("pnpm-lock.yaml"), "").unwrap();
         assert!(missing_install_lines(root, "apps/web").unwrap()[0].contains("`pnpm install`"));
         std::fs::remove_file(member.join("pnpm-lock.yaml")).unwrap();
-        std::fs::write(tmp.join("yarn.lock"), "").unwrap();
-        std::fs::remove_file(tmp.join("yarn.lock")).unwrap();
-        std::fs::write(tmp.join("bun.lock"), "").unwrap();
+        std::fs::remove_file(checkout.join("yarn.lock")).unwrap();
+        std::fs::write(checkout.join("bun.lock"), "").unwrap();
         assert!(missing_install_lines(root, "").unwrap()[0].contains("`bun install`"));
         // A hoisted root node_modules installs the member.
-        std::fs::create_dir(tmp.join("node_modules")).unwrap();
+        std::fs::create_dir(checkout.join("node_modules")).unwrap();
         assert!(missing_install_lines(root, "apps/web").is_none());
         assert!(missing_install_lines(root, "").is_none());
-        std::fs::remove_dir(tmp.join("node_modules")).unwrap();
+        std::fs::remove_dir(checkout.join("node_modules")).unwrap();
         // A package-level PnP map does too.
         std::fs::write(member.join(".pnp.cjs"), "").unwrap();
         assert!(missing_install_lines(root, "apps/web").is_none());
@@ -1509,14 +1512,19 @@ mod tests {
         std::fs::remove_file(member.join(".pnp.cjs")).unwrap();
         assert!(missing_install_lines(root, "apps/web").is_none());
         // A node_modules ABOVE the repo root is not this checkout's.
-        let inner = tmp.join("inner");
+        let inner = checkout.join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::write(inner.join("package.json"), dep).unwrap();
-        std::fs::create_dir(tmp.join("node_modules")).unwrap();
+        std::fs::create_dir(checkout.join("node_modules")).unwrap();
         assert!(missing_install_lines(inner.to_str().unwrap(), "").is_some());
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&checkout); // a leftover is cleared by the next run's first line
     }
 
+    /// The filter itself, without a package on disk or an npm to spawn.
+    ///
+    /// Order is part of the contract and is asserted: GATE is cheapest-first so
+    /// a type error costs seconds rather than a full suite, and removing an
+    /// entry must not disturb what is left.
     #[test]
     fn the_gate_drops_only_what_commit_already_covers() {
         let pkg = r#"{"scripts":{"typecheck":"tsc","test":"vitest run"}}"#;
