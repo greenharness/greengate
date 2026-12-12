@@ -241,17 +241,17 @@ fn short(sha: &str) -> &str {
 fn verify(gw: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -> Flow {
     let view = gw.view();
     match (&reply, view) {
-        (_, Ok(v)) if v.state == PrState::Merged && v.head_sha == head => {
+        (_, Ok(pr)) if pr.state == PrState::Merged && pr.head_sha == head => {
             merged(head, checks, MergedBy::ThisRun)
         }
-        (_, Ok(v)) if v.state == PrState::Merged => ended(
+        (_, Ok(pr)) if pr.state == PrState::Merged => ended(
             EXIT_REFUSED,
             "foreign-merge",
             head,
             checks,
             format!(
                 "merged at another head {}, not the judged {}",
-                short(&v.head_sha),
+                short(&pr.head_sha),
                 short(head)
             ),
             vec![],
@@ -316,7 +316,7 @@ fn conflict_verdict(view: &PrView, head: &str) -> Option<Flow> {
 /// Nothing is merged on any exit but 0, 12 after a rejection, and 13.
 pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     let first = match gw.view() {
-        Ok(v) => v,
+        Ok(pr) => pr,
         Err(e) => {
             return ended(
                 EXIT_ENVIRONMENT,
@@ -485,11 +485,11 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     }
 
     match gw.view() {
-        Ok(v) if v.state == PrState::Merged && v.head_sha == head => {
+        Ok(pr) if pr.state == PrState::Merged && pr.head_sha == head => {
             return merged(&head, &settled, MergedBy::ThisRun)
         }
-        Ok(v) if v.state == PrState::Open && v.head_sha == head && !v.conflicting => {}
-        Ok(v) => {
+        Ok(pr) if pr.state == PrState::Open && pr.head_sha == head && !pr.conflicting => {}
+        Ok(pr) => {
             return ended(
                 EXIT_REFUSED,
                 "head-moved",
@@ -497,7 +497,7 @@ pub fn flow(gw: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                 &settled,
                 format!(
                     "the pull request changed before the merge (head {}, judged {})",
-                    short(&v.head_sha),
+                    short(&pr.head_sha),
                     short(&head)
                 ),
                 vec!["greengate ship".to_string()],

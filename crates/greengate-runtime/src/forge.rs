@@ -392,10 +392,10 @@ mod tests {
 
     #[test]
     fn https_remote_parses() {
-        let r = remote("https://github.com/acme/widget");
-        assert_eq!(r.host, "github.com");
-        assert_eq!(r.repo, "acme/widget");
-        assert_eq!(r.kind, ForgeKind::Github);
+        let parsed = remote("https://github.com/acme/widget");
+        assert_eq!(parsed.host, "github.com");
+        assert_eq!(parsed.repo, "acme/widget");
+        assert_eq!(parsed.kind, ForgeKind::Github);
     }
 
     #[test]
@@ -412,18 +412,21 @@ mod tests {
 
     #[test]
     fn scp_style_ssh_parses() {
-        let r = remote("git@github.com:acme/widget.git");
-        assert_eq!((r.host.as_str(), r.kind), ("github.com", ForgeKind::Github));
-        let r = remote("git@git.example.org:acme/widget");
-        assert_eq!(r.host, "git.example.org");
-        assert_eq!(r.repo, "acme/widget");
+        let parsed = remote("git@github.com:acme/widget.git");
+        assert_eq!(
+            (parsed.host.as_str(), parsed.kind),
+            ("github.com", ForgeKind::Github)
+        );
+        let parsed = remote("git@git.example.org:acme/widget");
+        assert_eq!(parsed.host, "git.example.org");
+        assert_eq!(parsed.repo, "acme/widget");
     }
 
     #[test]
     fn ssh_scheme_with_port_drops_the_port() {
-        let r = remote("ssh://git@git.example.org:2222/acme/widget.git");
-        assert_eq!(r.host, "git.example.org");
-        assert_eq!(r.repo, "acme/widget");
+        let parsed = remote("ssh://git@git.example.org:2222/acme/widget.git");
+        assert_eq!(parsed.host, "git.example.org");
+        assert_eq!(parsed.repo, "acme/widget");
     }
 
     #[test]
@@ -438,8 +441,8 @@ mod tests {
 
     #[test]
     fn a_config_override_wins() {
-        let r = parse_remote("https://github.com/a/b", Some(ForgeKind::Forgejo)).unwrap();
-        assert_eq!(r.kind, ForgeKind::Forgejo);
+        let parsed = parse_remote("https://github.com/a/b", Some(ForgeKind::Forgejo)).unwrap();
+        assert_eq!(parsed.kind, ForgeKind::Forgejo);
         assert_eq!(ForgeKind::from_config(" GitHub "), Some(ForgeKind::Github));
         assert_eq!(ForgeKind::from_config("gitlab"), None);
     }

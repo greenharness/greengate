@@ -254,12 +254,12 @@ mod tests {
 
     #[test]
     fn older_success_with_newer_failure_is_red() {
-        let d = decide_reports(&[
+        let decision = decide_reports(&[
             report("ci", Outcome::Pass, 1),
             report("ci", Outcome::Red, 2),
         ]);
         assert_eq!(
-            d,
+            decision,
             Decision::Refuse {
                 kind: RefuseKind::Red,
                 reason: "a check is red"
@@ -269,30 +269,30 @@ mod tests {
 
     #[test]
     fn newer_pending_is_not_hidden_by_older_success() {
-        let d = decide_reports(&[
+        let decision = decide_reports(&[
             report("ci", Outcome::Pending, 5),
             report("ci", Outcome::Pass, 1),
         ]);
-        assert_eq!(d, Decision::Pending);
+        assert_eq!(decision, Decision::Pending);
     }
 
     #[test]
     fn terminal_wins_a_tie_with_pending_only() {
-        let s = dedupe(&[
+        let settled = dedupe(&[
             report("ci", Outcome::Pending, 3),
             report("ci", Outcome::Pass, 3),
         ]);
-        assert_eq!(s[0].outcome, Outcome::Pass);
+        assert_eq!(settled[0].outcome, Outcome::Pass);
     }
 
     #[test]
     fn conflicting_terminals_at_one_instant_block() {
-        let d = decide_reports(&[
+        let decision = decide_reports(&[
             report("ci", Outcome::Pass, 3),
             report("ci", Outcome::Red, 3),
         ]);
         assert!(matches!(
-            d,
+            decision,
             Decision::Refuse {
                 kind: RefuseKind::Blocked,
                 ..
@@ -311,8 +311,8 @@ mod tests {
     fn github_pending_and_red() {
         assert_eq!(github_outcome("queued", None), Outcome::Pending);
         assert_eq!(github_outcome("in_progress", None), Outcome::Pending);
-        for c in ["failure", "cancelled", "timed_out", "action_required"] {
-            assert_eq!(github_outcome("completed", Some(c)), Outcome::Red);
+        for conclusion in ["failure", "cancelled", "timed_out", "action_required"] {
+            assert_eq!(github_outcome("completed", Some(conclusion)), Outcome::Red);
         }
     }
 
@@ -324,13 +324,13 @@ mod tests {
         );
         assert_eq!(github_outcome("completed", None), Outcome::Blocked);
         assert_eq!(github_outcome("odd", None), Outcome::Blocked);
-        let d = decide_reports(&[report(
+        let decision = decide_reports(&[report(
             "ci",
             github_outcome("completed", Some("mystery")),
             1,
         )]);
         assert!(matches!(
-            d,
+            decision,
             Decision::Refuse {
                 kind: RefuseKind::Blocked,
                 ..

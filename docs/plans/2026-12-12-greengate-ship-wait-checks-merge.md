@@ -122,6 +122,6 @@ Per-task worktree from `origin/main` (`worktree-task`); the live checkout holds 
 ## Verification results
 
 - `cargo test --workspace`: 947 passed in the `greengate` binary, 1,093 in `greengate-runtime`, 0 failed (the two `test t ... FAILED` lines are the suite's own fixture crates).
-- `cargo test -p greengate ship`: 29 integration cases with fake `gh` and `curl` (pinned merge, red, pending, `--wait 0` and 5, moved head, foreign merge, 4xx rejection, DIRTY with no checks, already merged, closed stdout, SIGINT 130, SIGTERM 143, hanging `gh`, over 64 KB output, netrc and hostile netrc, Forgejo gate off and on, stale `AGENTS.md`); `cargo test -p greengate-runtime ship`: 43 unit cases.
+- `cargo test -p greengate ship`: 29 integration cases with fake `gh` and `curl` (pinned merge, red, pending, `--wait 0` and 5, moved head, foreign merge, 4xx rejection, DIRTY with no checks, already merged, closed stdout, SIGINT 130, SIGTERM 143, hanging `gh`, over 64 KB output, netrc and hostile netrc, Forgejo gate off and on, stale `AGENTS.md`); `cargo test -p greengate-runtime ship`: 44 unit cases.
 - `cargo clippy --all-targets -- -D warnings` clean; `cargo check --target x86_64-pc-windows-msvc` passes; `make attest-inputs` ok.
 - Not yet observed: one real `greengate ship` on a GitHub PR and one read-only run on a Forgejo PR; both follow the release, so this plan stays `active`.
