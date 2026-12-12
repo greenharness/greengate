@@ -96,6 +96,61 @@ fn a_failure_skips_the_rest_of_the_gate() {
     );
 }
 
+/// A package that declares dependencies in a checkout with no `node_modules`
+/// fails before the typecheck, with a line naming the install.
+#[test]
+fn a_missing_install_stops_the_gate_before_the_typecheck() {
+    if missing("npm") {
+        return;
+    }
+    let r = Repo::new();
+    r.stage(
+        "package.json",
+        r#"{"name":"t","devDependencies":{"left-pad":"1.3.0"},"scripts":{"typecheck":"echo typecheck>>ran.txt"}}"#,
+    );
+    r.commit("chore: base");
+    let base = head(&r);
+    r.stage("src/a.js", "const x = 1;\n");
+    r.commit("feat: a");
+    let (code, text) = push_capture(&r, &base);
+    assert_eq!(code, Some(1));
+    assert!(text.contains("not installed"), "{text}");
+    assert!(text.contains("npm install"), "{text}");
+    assert!(!r.path("ran.txt").exists(), "the typecheck must not run");
+    // With an installed tree the same push runs the gate.
+    std::fs::create_dir(r.path("node_modules")).unwrap();
+    let (code, _) = push_capture(&r, &base);
+    assert_eq!(code, Some(0));
+    assert!(r.path("ran.txt").exists());
+}
+
+fn push_capture(r: &Repo, base: &str) -> (Option<i32>, String) {
+    let line = format!("refs/heads/main {} refs/heads/main {base}\n", head(r));
+    let mut child = crate::common::amont_cmd()
+        .arg("--hooks-dir")
+        .arg(r.path(".git/hooks"))
+        .arg("pre-push-run-tests-js")
+        .current_dir(&r.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().expect("wait");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), text)
+}
+
 /// Feed the hook a NEW-BRANCH pre-push line: the remote oid is all zeroes.
 fn push_new_branch(r: &Repo, branch: &str, tip: &str) -> i32 {
     let zero = "0".repeat(tip.len());
