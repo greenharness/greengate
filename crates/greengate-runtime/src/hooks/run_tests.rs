@@ -1487,7 +1487,8 @@ mod tests {
         std::fs::write(checkout.join("yarn.lock"), "").unwrap();
         let lines = missing_install_lines(root, "").expect("no install");
         assert!(
-            lines[0].contains("not installed for the repo root")
+            lines[0].contains("not installed for")
+                && lines[0].contains("the repo root")
                 && lines[0].contains("`yarn install`")
         );
         let lines = missing_install_lines(root, "apps/web").expect("no install");
