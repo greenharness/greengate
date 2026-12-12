@@ -108,6 +108,8 @@ keys:
     description: How a check is named where a human or a config refers to it
   cli.land-verb:
     description: How a branch is pushed and the remote ref proven to have moved
+  cli.ship-verb:
+    description: How a pull request is waited on, merged pinned to the judged head, and the live checkout fast-forwarded
   hooks.runner-stamps:
     description: How a runner other than the commit hook earns a gate stamp for a tree, and how a tree's stamps are queried
     scopes: [hook-binary]
