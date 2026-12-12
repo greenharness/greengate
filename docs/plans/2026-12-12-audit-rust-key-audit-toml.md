@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f57-audit-rust-key-misses-audit-toml
 repos: [greengate]
 ticket: greengate:follow-ups/f57-audit-rust-key-misses-audit-toml
@@ -30,4 +30,13 @@ lost. No release beyond the next regular one.
 
 ## Verification
 
-`cargo test -p greengate-runtime audit_toml`, `cargo fmt --check`, clippy.
+- `cargo test -p greengate-runtime audit_toml`: ran, exit 0 (the new test
+  `audit_toml_is_part_of_the_rust_branch_key` passes).
+- `cargo fmt --check`: ran, exit 0.
+- clippy: deferred to CI by the commit gate (host busy); CI runs it.
+
+## Non-goals
+
+Release keys (whole tree) do not change. A nested `audit.toml` elsewhere in
+the tree also enters the rust key (matched by name): one extra re-audit at
+worst, accepted.
