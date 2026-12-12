@@ -122,8 +122,8 @@ impl Fixture {
             vec!["remote", "add", "origin", url],
             vec!["config", "http.proxy", "http://127.0.0.1:1"],
         ] {
-            let out = fixture.git(&args);
-            assert!(out.status.success(), "git {args:?}");
+            let output = fixture.git(&args);
+            assert!(output.status.success(), "git {args:?}");
         }
         common::fixture_exec(&fixture.bin().join("gh"), FAKE_GH);
         common::fixture_exec(&fixture.bin().join("curl"), FAKE_CURL);
@@ -179,11 +179,11 @@ impl Fixture {
     }
 
     fn ship(&self, args: &[&str]) -> Ran {
-        let out = self.command(args).output().expect("run greengate ship");
+        let output = self.command(args).output().expect("run greengate ship");
         Ran {
-            code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
     }
 
@@ -230,8 +230,8 @@ impl Fixture {
         self.state("origin", origin.to_str().expect("utf8"));
         let path = std::env::var_os("PATH").unwrap_or_default();
         let real = std::env::split_paths(&path)
-            .map(|d| d.join("git"))
-            .find(|p| p.is_file())
+            .map(|directory| directory.join("git"))
+            .find(|path| path.is_file())
             .expect("git on PATH");
         let body = FAKE_GIT.replace("__REAL_GIT__", real.to_str().expect("utf8"));
         common::fixture_exec(&self.bin().join("git"), &body);
@@ -260,9 +260,9 @@ fn git_at(dir: &Path, args: &[&str]) -> String {
     command.args(args).current_dir(dir);
     common::Repo::strip_git_env_impl(&mut command);
     common::sandbox_env(&mut command);
-    let out = command.output().expect("git");
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let output = command.output().expect("git");
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 fn stdout_is_one_line(ran: &Ran) {
@@ -392,10 +392,10 @@ fn the_netrc_token_never_reaches_argv_stdout_or_stderr() {
     assert!(enabled.status.success());
     let mut command = fixture.command(&["7"]);
     command.env("HOME", &home);
-    let out = command.output().expect("run");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     let calls = fixture.calls().join("\n");
     assert!(
         calls.contains(&format!("\"head_commit_id\":\"{HEAD}\"")),
@@ -416,9 +416,9 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
         .success());
     let mut command = fixture.command(&["7"]);
     command.env("HOME", &home);
-    let out = command.output().expect("run");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
     let calls = fixture.calls();
     let merges = fixture.merge_calls();
@@ -435,10 +435,10 @@ fn a_forgejo_remote_with_the_gate_unset_reads_the_checks_then_refuses_only_the_m
     let (fixture, home) = forgejo();
     let mut command = fixture.command(&["7"]);
     command.env("HOME", &home);
-    let out = command.output().expect("run");
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(out.stdout.is_empty());
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty());
     let next = stderr
         .lines()
         .find(|l| l.contains("next:") && l.contains("greengate.ship.forgejo-merge"));
@@ -461,9 +461,9 @@ fn a_forgejo_red_pr_with_the_gate_unset_exits_10_not_1() {
     );
     let mut command = fixture.command(&["7"]);
     command.env("HOME", &home);
-    let out = command.output().expect("run");
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert_eq!(out.status.code(), Some(10), "{stderr}");
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(10), "{stderr}");
     assert!(fixture.merge_calls().is_empty());
 }
 
@@ -485,10 +485,10 @@ fn a_hostile_netrc_never_puts_the_token_in_argv_stdout_or_stderr() {
         .success());
     let mut command = fixture.command(&["7"]);
     command.env("HOME", &home);
-    let out = command.output().expect("run");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     let calls = fixture.calls().join("\n");
     assert!(calls.contains("netrc"), "{calls}");
     for (what, text) in [("argv", &calls), ("stdout", &stdout), ("stderr", &stderr)] {

@@ -129,13 +129,13 @@ pub trait Gateway {
 }
 
 fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
-    let sig = gateway.signal()?;
+    let signal_number = gateway.signal()?;
     Some(ended(
-        EXIT_SIGNAL_BASE + sig,
+        EXIT_SIGNAL_BASE + signal_number,
         "interrupted",
         head,
         checks,
-        format!("signal {sig} received before the merge request; nothing was merged"),
+        format!("signal {signal_number} received before the merge request; nothing was merged"),
         vec!["greengate ship".to_string()],
     ))
 }
@@ -241,21 +241,25 @@ fn short(sha: &str) -> &str {
 fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -> Flow {
     let view = gateway.view();
     match (&reply, view) {
-        (_, Ok(pr)) if pr.state == PrState::Merged && pr.head_sha == head => {
+        (MergeReply::Accepted | MergeReply::Unknown(_), Ok(pr))
+            if pr.state == PrState::Merged && pr.head_sha == head =>
+        {
             merged(head, checks, MergedBy::ThisRun)
         }
-        (_, Ok(pr)) if pr.state == PrState::Merged => ended(
-            EXIT_REFUSED,
-            "foreign-merge",
-            head,
-            checks,
-            format!(
-                "merged at another head {}, not the judged {}",
-                short(&pr.head_sha),
-                short(head)
-            ),
-            vec![],
-        ),
+        (MergeReply::Accepted | MergeReply::Unknown(_), Ok(pr)) if pr.state == PrState::Merged => {
+            ended(
+                EXIT_REFUSED,
+                "foreign-merge",
+                head,
+                checks,
+                format!(
+                    "merged at another head {}, not the judged {}",
+                    short(&pr.head_sha),
+                    short(head)
+                ),
+                vec![],
+            )
+        }
         (MergeReply::Rejected(why), _) => ended(
             EXIT_REFUSED,
             "rejected",
@@ -264,7 +268,7 @@ fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeRep
             format!("the forge refused the merge: {why}"),
             vec![format!("{BIN} ship")],
         ),
-        (_, Ok(_)) => ended(
+        (MergeReply::Accepted | MergeReply::Unknown(_), Ok(_)) => ended(
             EXIT_UNKNOWN,
             "unknown",
             head,
@@ -272,7 +276,7 @@ fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeRep
             "the merge was requested but the pull request does not read as merged",
             vec!["read the pull request, then re-run: greengate ship".to_string()],
         ),
-        (_, Err(e)) => ended(
+        (MergeReply::Accepted | MergeReply::Unknown(_), Err(e)) => ended(
             EXIT_UNKNOWN,
             "unknown",
             head,
@@ -284,9 +288,9 @@ fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeRep
 }
 
 fn announce(gateway: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) {
-    let count = count.map_or_else(|| "?".to_string(), |checks| checks.to_string());
+    let check_count = count.map_or_else(|| "?".to_string(), |total| total.to_string());
     gateway.note(&format!(
-        "waiting on {count} checks for {}, deadline {} ({}s left)",
+        "waiting on {check_count} checks for {}, deadline {} ({}s left)",
         short(head),
         gateway.clock_deadline(wait),
         wait.as_secs()
@@ -533,9 +537,9 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
     ));
     let reply = gateway.merge(&head);
     let verdict = verify(gateway, &head, &settled, reply);
-    if let Some(sig) = gateway.signal() {
+    if let Some(signal_number) = gateway.signal() {
         gateway.note(&format!(
-            "signal {sig} arrived after the merge request; verification finished first"
+            "signal {signal_number} arrived after the merge request; verification finished first"
         ));
     }
     verdict
@@ -635,7 +639,7 @@ fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) ->
     }
 }
 
-fn git_out(args: &[&str]) -> Option<String> {
+fn git_output(args: &[&str]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     match exec("git", &args, Stdin::Null, None) {
         Exec::Done {
@@ -650,7 +654,7 @@ fn git_out(args: &[&str]) -> Option<String> {
 fn json_number(field: Option<&Value>) -> Option<u64> {
     match field? {
         Value::Num(text) => text.parse().ok(),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
     }
 }
 
@@ -666,8 +670,8 @@ pub struct CliGateway {
 
 impl CliGateway {
     fn with_client_cert(&self, mut argv: Vec<String>) -> Vec<String> {
-        if let Some((cert, key)) = &self.client_cert {
-            argv.extend(["--cert".to_string(), cert.clone()]);
+        if let Some((cert_path, key)) = &self.client_cert {
+            argv.extend(["--cert".to_string(), cert_path.clone()]);
             if let Some(key) = key {
                 argv.extend(["--key".to_string(), key.clone()]);
             }
@@ -866,7 +870,7 @@ impl Gateway for CliGateway {
     fn signal(&self) -> Option<i32> {
         match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
             0 => None,
-            sig => Some(sig),
+            signal_number => Some(signal_number),
         }
     }
 }
@@ -916,8 +920,8 @@ const SIGNAL_SLICE: Duration = Duration::from_millis(200);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// Async-signal-safe: one atomic store, no allocation, no lock, no wait.
-extern "C" fn on_signal(sig: i32) {
-    RECEIVED_SIGNAL.store(sig, Ordering::SeqCst);
+extern "C" fn on_signal(signal_number: i32) {
+    RECEIVED_SIGNAL.store(signal_number, Ordering::SeqCst);
 }
 
 /// Ignore SIGPIPE, so a closed stdout or stderr is an EPIPE error the writes
@@ -926,9 +930,9 @@ extern "C" fn on_signal(sig: i32) {
 fn install_signal_handlers() {
     // SAFETY: SIG_IGN is a valid disposition.
     unsafe { libc_signal(SIGPIPE, SIG_IGN) };
-    for sig in [SIGINT, SIGTERM] {
+    for signal_number in [SIGINT, SIGTERM] {
         // SAFETY: `on_signal` only stores to an atomic.
-        unsafe { libc_signal(sig, on_signal as *const () as usize) };
+        unsafe { libc_signal(signal_number, on_signal as *const () as usize) };
     }
 }
 
@@ -974,7 +978,7 @@ fn say(line: &str) {
     );
 }
 
-fn out(line: &str) {
+fn print_stdout(line: &str) {
     swallow_broken_pipe(writeln!(std::io::stdout(), "{line}"), "stdout", |note| {
         writeln!(std::io::stderr(), "{BIN}: ship: {note}")
     });
@@ -1033,8 +1037,8 @@ fn json_object(
 }
 
 fn live_checkout() -> Option<String> {
-    let listing = git_out(&["worktree", "list", "--porcelain"])?;
-    let first = listing.lines().next()?;
+    let worktree_listing = git_output(&["worktree", "list", "--porcelain"])?;
+    let first = worktree_listing.lines().next()?;
     first.strip_prefix("worktree ").map(str::to_string)
 }
 
@@ -1050,7 +1054,7 @@ fn fast_forward() -> String {
     };
     match live_ff::fast_forward_live(Path::new(&dir)) {
         live_ff::Outcome::FastForwarded => {
-            let at = git_out(&["-C", &dir, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
+            let at = git_output(&["-C", &dir, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
             format!("fast-forwarded to {at}")
         }
         live_ff::Outcome::LeftAlone(reason) => {
@@ -1064,7 +1068,7 @@ fn fast_forward() -> String {
 }
 
 fn config(key: &str) -> Option<String> {
-    git_out(&["config", "--get", key])
+    git_output(&["config", "--get", key])
 }
 
 fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
@@ -1078,7 +1082,7 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
         } else {
             "environment"
         };
-        out(&json_object(
+        print_stdout(&json_object(
             status,
             exit,
             options.pr.unwrap_or(0),
@@ -1091,7 +1095,7 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
 }
 
 fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64, String> {
-    let branch = git_out(&["symbolic-ref", "--short", "HEAD"])
+    let branch = git_output(&["symbolic-ref", "--short", "HEAD"])
         .ok_or("no pull request given and HEAD is not on a branch")?;
     match remote.kind {
         ForgeKind::Github => {
@@ -1105,15 +1109,17 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                 "number",
             ]
             .iter()
-            .map(|a| (*a).to_string())
+            .map(|word| (*word).to_string())
             .collect();
-            let Exec::Done {
-                success: true,
-                stdout,
-                ..
-            } = exec("gh", &argv, Stdin::Null, None)
-            else {
-                return Err(format!("no pull request found for branch {branch}"));
+            let stdout = match exec("gh", &argv, Stdin::Null, None) {
+                Exec::Done {
+                    success: true,
+                    stdout,
+                    ..
+                } => stdout,
+                Exec::Done { .. } | Exec::Lost(_) => {
+                    return Err(format!("no pull request found for branch {branch}"));
+                }
             };
             json_read::parse(&stdout)
                 .and_then(|view| json_number(view.get("number")))
@@ -1127,13 +1133,15 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                 remote.host, remote.repo
             ));
             argv.extend(cert_argv.iter().cloned());
-            let Exec::Done {
-                success: true,
-                stdout,
-                ..
-            } = exec("curl", &argv, Stdin::Null, None)
-            else {
-                return Err("cannot list pull requests on the forge".to_string());
+            let stdout = match exec("curl", &argv, Stdin::Null, None) {
+                Exec::Done {
+                    success: true,
+                    stdout,
+                    ..
+                } => stdout,
+                Exec::Done { .. } | Exec::Lost(_) => {
+                    return Err("cannot list pull requests on the forge".to_string());
+                }
             };
             let Some(Value::Arr(pulls)) = json_read::parse(&stdout) else {
                 return Err("pull request list is not a JSON array".to_string());
@@ -1185,10 +1193,10 @@ pub fn command(args: &[OsString]) -> i32 {
         }
     };
     if options.help {
-        out(&usage_line());
+        print_stdout(&usage_line());
         return 0;
     }
-    let Some(url) = git_out(&["remote", "get-url", "origin"]) else {
+    let Some(url) = git_output(&["remote", "get-url", "origin"]) else {
         return fail(
             &options,
             "cannot read the origin remote",
@@ -1278,7 +1286,7 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
         say(&format!("next: {line}"));
     }
     if options.json {
-        out(&json_report(pr, verdict, &live));
+        print_stdout(&json_report(pr, verdict, &live));
     } else if verdict.exit == EXIT_MERGED {
         let verb = if verdict.already_merged {
             "already merged"
@@ -1286,7 +1294,7 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
             "merged"
         };
         let line = format!("{verb} #{pr} {}; live: {live}", short(&verdict.sha));
-        out(fit_line(&line));
+        print_stdout(fit_line(&line));
     }
     verdict.exit
 }
@@ -1349,8 +1357,8 @@ mod tests {
         }
         fn merge(&self, _: &str) -> MergeReply {
             *self.merges.borrow_mut() += 1;
-            if let Some(sig) = self.signal_on_merge {
-                *self.signal.borrow_mut() = Some(sig);
+            if let Some(signal_number) = self.signal_on_merge {
+                *self.signal.borrow_mut() = Some(signal_number);
             }
             self.reply.clone()
         }

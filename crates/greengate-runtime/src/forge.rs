@@ -60,18 +60,21 @@ pub enum ForgeError {
 }
 
 impl std::fmt::Display for ForgeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnparseableRemote(url) => write!(f, "cannot parse git remote `{url}`"),
-            Self::MalformedJson(what) => write!(f, "{what}: response is not valid JSON"),
+            Self::UnparseableRemote(url) => write!(formatter, "cannot parse git remote `{url}`"),
+            Self::MalformedJson(what) => write!(formatter, "{what}: response is not valid JSON"),
             Self::MissingField { what, field } => {
-                write!(f, "{what}: response has no usable `{field}`")
+                write!(formatter, "{what}: response has no usable `{field}`")
             }
             Self::NoTimestamp { what, context } => {
-                write!(f, "{what}: check `{context}` has no readable timestamp")
+                write!(
+                    formatter,
+                    "{what}: check `{context}` has no readable timestamp"
+                )
             }
             Self::NetrcTooOpen { mode } => write!(
-                f,
+                formatter,
                 "netrc file mode {mode:04o} is readable by group or others; chmod 600 it"
             ),
         }
@@ -267,11 +270,11 @@ fn timestamp(
 /// fraction) as seconds since the epoch.
 pub fn parse_timestamp(text: &str) -> Option<u64> {
     let (date, time) = text.split_once(['T', 't', ' '])?;
-    let mut ymd = date.split('-');
-    let year: i64 = ymd.next()?.parse().ok()?;
-    let month: i64 = ymd.next()?.parse().ok()?;
-    let day: i64 = ymd.next()?.parse().ok()?;
-    if ymd.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
     let (clock, offset_seconds) = if let Some(clock) = time.strip_suffix(['Z', 'z']) {
@@ -286,11 +289,11 @@ pub fn parse_timestamp(text: &str) -> Option<u64> {
         (clock, sign * (hours * 3600 + minutes * 60))
     };
     let clock = clock.split('.').next()?;
-    let mut hms = clock.split(':');
-    let hour: i64 = hms.next()?.parse().ok()?;
-    let minute: i64 = hms.next()?.parse().ok()?;
-    let second: i64 = hms.next()?.parse().ok()?;
-    if hms.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+    let mut clock_parts = clock.split(':');
+    let hour: i64 = clock_parts.next()?.parse().ok()?;
+    let minute: i64 = clock_parts.next()?.parse().ok()?;
+    let second: i64 = clock_parts.next()?.parse().ok()?;
+    if clock_parts.next().is_some() || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     let shifted = year - i64::from(month <= 2);
@@ -319,7 +322,7 @@ pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
         .get("total_count")
         .and_then(|count| match count {
             Value::Num(digits) => digits.parse::<usize>().ok(),
-            _ => None,
+            Value::Null | Value::Bool(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
         })
         .unwrap_or(runs.len());
     if total > runs.len() {

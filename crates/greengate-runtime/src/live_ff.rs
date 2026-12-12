@@ -95,13 +95,13 @@ pub(crate) fn never_prompt(command: &mut Command) -> &mut Command {
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
 }
 
-struct GitOut {
+struct GitOutput {
     success: bool,
     stdout: String,
     stderr: String,
 }
 
-fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOut, String> {
+fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOutput, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
     never_prompt(&mut command);
@@ -111,7 +111,7 @@ fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOut, String> 
     };
     let subcommand = args.first().copied().unwrap_or("");
     match run(&mut command, Stdin::Null, limits) {
-        Ok(ChildRead::Exited { status, captured }) => Ok(GitOut {
+        Ok(ChildRead::Exited { status, captured }) => Ok(GitOutput {
             success: status.success(),
             stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
             stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
@@ -123,8 +123,8 @@ fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOut, String> 
 }
 
 fn git_stdout(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
-    let out = git(dir, args, LOCAL_DEADLINE)?;
-    Ok(out.success.then_some(out.stdout))
+    let output = git(dir, args, LOCAL_DEADLINE)?;
+    Ok(output.success.then_some(output.stdout))
 }
 
 fn operation_in_progress(dir: &Path) -> Result<bool, String> {
@@ -199,13 +199,13 @@ fn observe(dir: &Path, default_branch: &str) -> Result<Observed, String> {
 }
 
 fn merge_ff_only(dir: &Path, remote_ref: &str) -> Result<(), String> {
-    let out = git(dir, &["merge", "--ff-only", remote_ref], LOCAL_DEADLINE)?;
-    if out.success {
+    let output = git(dir, &["merge", "--ff-only", remote_ref], LOCAL_DEADLINE)?;
+    if output.success {
         Ok(())
     } else {
         Err(format!(
             "git merge --ff-only {remote_ref} failed: {}",
-            out.stderr
+            output.stderr
         ))
     }
 }
@@ -234,8 +234,9 @@ fn try_fast_forward(dir: &Path) -> Result<Outcome, String> {
         .ok_or_else(|| format!("origin/HEAD names {head}"))?
         .to_string();
     let seen = observe(dir, &default_branch)?;
-    if let Decision::LeftAlone(reason) = decide(&seen) {
-        return Ok(Outcome::LeftAlone(reason));
+    match decide(&seen) {
+        Decision::LeftAlone(reason) => return Ok(Outcome::LeftAlone(reason)),
+        Decision::FastForward => {}
     }
     let remote_ref = format!("origin/{default_branch}");
     if seen.untracked_blockers.is_empty() {
@@ -379,8 +380,8 @@ mod tests {
         assert_eq!(reason(&seen), "stale backup");
     }
 
-    fn sh(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+    fn git_stdout(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.email=t@e", "-c", "user.name=t"])
@@ -394,11 +395,11 @@ mod tests {
             .output()
             .expect("git runs");
         assert!(
-            out.status.success(),
+            output.status.success(),
             "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
+            String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
     /// An origin with one commit, a clone of it, and a second commit in
@@ -410,10 +411,10 @@ mod tests {
         let origin = root.join("origin");
         let live = root.join("live");
         std::fs::create_dir_all(&origin).unwrap();
-        sh(&origin, &["init", "-q", "--initial-branch=main"]);
+        git_stdout(&origin, &["init", "-q", "--initial-branch=main"]);
         std::fs::write(origin.join("a.txt"), "a").unwrap();
-        sh(&origin, &["add", "a.txt"]);
-        sh(&origin, &["commit", "-q", "-m", "one"]);
+        git_stdout(&origin, &["add", "a.txt"]);
+        git_stdout(&origin, &["commit", "-q", "-m", "one"]);
         let status = Command::new("git")
             .args(["clone", "-q"])
             .arg(&origin)
@@ -422,8 +423,8 @@ mod tests {
             .unwrap();
         assert!(status.success());
         std::fs::write(origin.join("AGENTS.md"), "from origin").unwrap();
-        sh(&origin, &["add", "AGENTS.md"]);
-        sh(&origin, &["commit", "-q", "-m", "two"]);
+        git_stdout(&origin, &["add", "AGENTS.md"]);
+        git_stdout(&origin, &["commit", "-q", "-m", "two"]);
         (origin, live)
     }
 
@@ -438,8 +439,8 @@ mod tests {
         );
         assert!(!live.join("AGENTS.md.greengate-bak").exists());
         assert_eq!(
-            sh(&live, &["rev-parse", "HEAD"]),
-            sh(&origin, &["rev-parse", "HEAD"])
+            git_stdout(&live, &["rev-parse", "HEAD"]),
+            git_stdout(&origin, &["rev-parse", "HEAD"])
         );
         let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }
@@ -469,8 +470,8 @@ mod tests {
         let (origin, live) = fixture("clean");
         assert_eq!(fast_forward_live(&live), Outcome::FastForwarded);
         assert_eq!(
-            sh(&live, &["rev-parse", "HEAD"]),
-            sh(&origin, &["rev-parse", "HEAD"])
+            git_stdout(&live, &["rev-parse", "HEAD"]),
+            git_stdout(&origin, &["rev-parse", "HEAD"])
         );
         let _ = std::fs::remove_dir_all(live.parent().unwrap()); // best-effort cleanup of a scratch dir
     }

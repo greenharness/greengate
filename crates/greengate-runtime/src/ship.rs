@@ -32,15 +32,18 @@ pub struct Settled {
 }
 
 fn is_terminal(outcome: Outcome) -> bool {
-    matches!(outcome, Outcome::Pass | Outcome::Red)
+    match outcome {
+        Outcome::Pass | Outcome::Red => true,
+        Outcome::Pending | Outcome::Blocked => false,
+    }
 }
 
 /// Settle two reports at the same timestamp.
-fn tie(a: Outcome, b: Outcome) -> Outcome {
-    match (is_terminal(a), is_terminal(b)) {
-        (true, false) => a,
-        (false, true) => b,
-        _ if a == b => a,
+fn tie(kept: Outcome, incoming: Outcome) -> Outcome {
+    match (is_terminal(kept), is_terminal(incoming)) {
+        (true, false) => kept,
+        (false, true) => incoming,
+        _ if kept == incoming => kept,
         _ => Outcome::Blocked,
     }
 }

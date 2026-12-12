@@ -91,7 +91,11 @@ struct Reader {
     handle: JoinHandle<io::Result<()>>,
 }
 
-fn drain<R: Read + Send + 'static>(mut pipe: R, max: usize, overflow: Arc<AtomicBool>) -> Reader {
+fn drain<R: Read + Send + 'static>(
+    mut pipe: R,
+    max_bytes: usize,
+    overflow: Arc<AtomicBool>,
+) -> Reader {
     let stream = Arc::new(Stream {
         bytes: Mutex::new(Vec::new()),
         finished: AtomicBool::new(false),
@@ -107,7 +111,7 @@ fn drain<R: Read + Send + 'static>(mut pipe: R, max: usize, overflow: Arc<Atomic
                         .bytes
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let room = max.saturating_sub(bytes.len());
+                    let room = max_bytes.saturating_sub(bytes.len());
                     bytes.extend_from_slice(&chunk[..read_len.min(room)]);
                     if read_len > room {
                         overflow.store(true, Ordering::SeqCst);
@@ -151,9 +155,9 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
 
     let overflow = Arc::new(AtomicBool::new(false));
     let readers = match (child.stdout.take(), child.stderr.take()) {
-        (Some(out), Some(err)) => [
-            drain(out, limits.max_stream_bytes, Arc::clone(&overflow)),
-            drain(err, limits.max_stream_bytes, Arc::clone(&overflow)),
+        (Some(stdout_pipe), Some(stderr_pipe)) => [
+            drain(stdout_pipe, limits.max_stream_bytes, Arc::clone(&overflow)),
+            drain(stderr_pipe, limits.max_stream_bytes, Arc::clone(&overflow)),
         ],
         _ => {
             terminate(&mut child, pid);
