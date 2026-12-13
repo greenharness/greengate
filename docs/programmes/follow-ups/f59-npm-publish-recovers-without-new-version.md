@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -24,3 +24,9 @@ Can `publish to npm` recover from this state without a new version? For example,
 ## Answer looks like
 
 A Resolution that decides between two paths: (a) a recovery the workflow can run without a new version, with a test or a dry run that shows it, or (b) the version burn kept as the rule, with the reason. A merged PR for either.
+
+## Resolution
+
+gist: A lost npm version stays burned (path b): publishing the one package without provenance would leave an unattested package in an attested release.
+
+Retrying the store step alone cannot work: `--provenance` logs first and Sigstore answers 409 for the same bytes forever. A publish without provenance would work mechanically but is rejected for the reason above. `publish-npm.sh` states the reason and its 409 error says so; the test pins it. Plan: docs/plans/2026-12-13-npm-lost-version-stays-burned.md.
