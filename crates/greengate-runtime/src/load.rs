@@ -72,21 +72,18 @@ pub fn read() -> Option<Load> {
 
 /// The five-minute load average over the core count, in thousandths, where
 /// the host can be read: the placement signal of ADR-0024.
-pub fn ratio5_milli() -> Option<u32> {
+pub(crate) fn ratio5_milli() -> Option<u32> {
     let avg5 = platform::avg5()?;
     // No core count is no signal: never a guess of one core.
     let cores = std::thread::available_parallelism().ok()?.get() as f64;
-    Some(ratio_milli(avg5, cores))
+    ratio_milli(avg5, cores)
 }
 
 /// `avg / cores` in thousandths, saturating; zero cores count as one.
-pub fn ratio_milli(avg: f64, cores: f64) -> u32 {
+/// `None` for a value that is not a finite, non-negative number.
+pub(crate) fn ratio_milli(avg: f64, cores: f64) -> Option<u32> {
     let r = (avg / cores.max(1.0) * 1000.0).round();
-    if r.is_finite() && r >= 0.0 {
-        r.min(f64::from(u32::MAX)) as u32
-    } else {
-        0
-    }
+    (r.is_finite() && r >= 0.0).then(|| r.min(f64::from(u32::MAX)) as u32)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -154,10 +151,10 @@ mod tests {
 
     #[test]
     fn the_placement_ratio_is_thousandths_of_load_per_core() {
-        assert_eq!(ratio_milli(6.0, 8.0), 750);
-        assert_eq!(ratio_milli(3.99, 8.0), 499);
-        assert_eq!(ratio_milli(2.0, 0.0), 2000);
-        assert_eq!(ratio_milli(f64::NAN, 8.0), 0);
+        assert_eq!(ratio_milli(6.0, 8.0), Some(750));
+        assert_eq!(ratio_milli(3.99, 8.0), Some(499));
+        assert_eq!(ratio_milli(2.0, 0.0), Some(2000));
+        assert_eq!(ratio_milli(f64::NAN, 8.0), None);
     }
 
     #[test]

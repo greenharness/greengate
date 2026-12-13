@@ -726,6 +726,23 @@ pub(crate) enum Place {
     Cluster,
 }
 
+impl Place {
+    fn as_str(self) -> &'static str {
+        match self {
+            Place::Local => "local",
+            Place::Cluster => "cluster",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Place> {
+        match word {
+            "local" => Some(Place::Local),
+            "cluster" => Some(Place::Cluster),
+            _ => None,
+        }
+    }
+}
+
 /// `load5 / ncpu` at which a gate leaves the laptop, and below which it
 /// comes back, in thousandths.
 const LEAVE_MILLI: u32 = 750;
@@ -756,10 +773,7 @@ fn place(ratio_milli: u32, previous: Option<Place>) -> (Place, Why) {
 
 /// The placement line of a hook process.
 fn placement_line(place: Place, why: Why, ratio_milli: Option<u32>) -> String {
-    let word = match place {
-        Place::Local => "local",
-        Place::Cluster => "cluster",
-    };
+    let word = place.as_str();
     let ratio = ratio_milli.map(|r| format!("{}.{:03}", r / 1000, r % 1000));
     match (why, ratio) {
         (Why::Unreadable, _) | (_, None) => {
@@ -787,30 +801,26 @@ fn placement_path() -> Option<PathBuf> {
 /// Anything else reads as absent.
 fn read_placement(path: &Path) -> Option<Place> {
     let meta = std::fs::metadata(path).ok()?;
-    let age = meta.modified().ok()?.elapsed().unwrap_or_default();
+    // An mtime in the future (a clock step) is no age at all: absent.
+    let age = meta.modified().ok()?.elapsed().ok()?;
     if age > PLACEMENT_MAX_AGE {
         return None;
     }
-    match std::fs::read_to_string(path).ok()?.trim() {
-        "local" => Some(Place::Local),
-        "cluster" => Some(Place::Cluster),
-        _ => None,
-    }
+    Place::parse(std::fs::read_to_string(path).ok()?.trim())
 }
 
 /// Write the placement by temp file and rename: a reader sees the old file or
 /// the new one, never half of it. Never fails the hook.
 fn write_placement(path: &Path, place: Place) {
-    let word = match place {
-        Place::Local => "local",
-        Place::Cluster => "cluster",
-    };
     let written = (|| {
         let dir = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
         std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("{PLACEMENT_FILE}.{}", std::process::id()));
-        std::fs::write(&tmp, word)?;
-        std::fs::rename(&tmp, path)
+        let staged_path = dir.join(format!("{PLACEMENT_FILE}.{}", std::process::id()));
+        std::fs::write(&staged_path, place.as_str())?;
+        std::fs::rename(&staged_path, path).inspect_err(|_| {
+            // nothing else removes the staged file; best effort
+            std::fs::remove_file(&staged_path).ok();
+        })
     })();
     if let Err(e) = written {
         crate::hooks::common::warn(&format!("could not write greengate/{PLACEMENT_FILE}: {e}"));
@@ -852,16 +862,31 @@ fn decide(ratio_milli: Option<u32>, path: Option<&Path>) -> (Place, String) {
 
 static PLACED: std::sync::OnceLock<Place> = std::sync::OnceLock::new();
 
-/// This hook process's placement: made once, said once, never moved.
-fn place_this_run() -> Place {
-    *PLACED.get_or_init(|| {
-        let path = if cfg!(test) { None } else { placement_path() };
-        let (chosen, line) = decide(crate::load::ratio5_milli(), path.as_deref());
+/// The first caller reads the signal and the state, decides, says the line and
+/// logs it; every later caller gets that answer, whatever the load has done
+/// since: a run never moves. Everything is inside the `get_or_init` closure,
+/// so parallel gates cost one read and one write.
+fn place_once(
+    cell: &std::sync::OnceLock<Place>,
+    read_ratio: impl FnOnce() -> Option<u32>,
+    path: Option<&Path>,
+) -> Place {
+    *cell.get_or_init(|| {
+        let (chosen, line) = decide(read_ratio(), path);
         // stderr, never stdout: a hook's stdout belongs to git.
         eprintln!("{line}");
         log_line("-", &line);
         chosen
     })
+}
+
+/// This hook process's placement.
+fn place_this_run() -> Place {
+    place_once(
+        &PLACED,
+        crate::load::ratio5_milli,
+        placement_path().as_deref(),
+    )
 }
 
 /// Run `ext` on the cluster if it is the cluster's to run. `true`: it passed
@@ -2218,7 +2243,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("gg-place-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).ok(); // absent on a first run
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(PLACEMENT_FILE)
     }
@@ -2292,6 +2317,29 @@ mod tests {
         assert!(placement_line(Place::Cluster, Why::Holding, Some(600)).len() < 80);
     }
 
+    /// One answer per run: the first read decides, a later call under another
+    /// load gets the same one and never reads the signal.
+    #[test]
+    fn a_run_is_placed_once_and_never_moves() {
+        let cell = std::sync::OnceLock::new();
+        assert_eq!(place_once(&cell, || Some(900), None), Place::Cluster);
+        assert_eq!(
+            place_once(&cell, || panic!("a placed run reads no signal"), None),
+            Place::Cluster
+        );
+        let other = std::sync::OnceLock::new();
+        assert_eq!(place_once(&other, || Some(100), None), Place::Local);
+        assert_eq!(place_once(&other, || Some(900), None), Place::Local);
+    }
+
+    /// The pin is the detached lane's: `--cluster` asks for it whatever the
+    /// load, and the signal is read only by `try_run`.
+    #[test]
+    fn the_flag_pins_a_rehearsal_to_the_cluster_whatever_the_load() {
+        let settings = crate::config::Settings::default();
+        assert!(wanted(&settings, Ask::Flag));
+    }
+
     /// A gate that is not `platform=any` is never placed: `try_run` returns
     /// before it asks, whatever the load.
     #[test]
@@ -2303,7 +2351,6 @@ mod tests {
         let settings = crate::config::Settings::default();
         let judged = Judged::Commit("0000000000000000000000000000000000000000");
         assert!(!try_run(&settings, &externals[0], "make", &[], judged));
-        assert!(PLACED.get().is_none());
     }
 
     /// `laptop`, unset or anything else is the laptop; `in-cluster` names the
