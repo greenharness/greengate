@@ -57,6 +57,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-05, drive stop (later): released greengate 6.13.0 (#668, tag v6.13.0, crates.io greenharness-slots 6.13.0), which ships f27's `refused_line_with` and f32's "unrecorded" with the other follow-ups merged since 6.12.0. Then f46 (relais#721, relais raises greenharness-slots to 6.13 and its refusal names no `see:` survey) and f52 (relais#720, relais says "N unrecorded"; a wording change only, it needed no greengate release) closed; both are unreleased in relais. Still held: f10 and f18, which need the output of a real failing land. Due: f35 on 2026-12-11, f33 on 2026-12-16.
 
+2026-12-13: filed f58 from the inbox: `run --stamp <short name>` misses a skipped commit-time twin, so `relais.toml` files name `pre-commit-cargo-test` (decisions ADR-0100 plan).
+
 ## Not yet specified
 
 ## Out of scope
