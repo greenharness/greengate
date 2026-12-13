@@ -12,7 +12,8 @@
 #     version late, so the check is retried);
 #   - Sigstore `(409) an equivalent entry already exists` and NOT listed: the
 #     only lost version. The same tarball gets the same answer forever, so a
-#     new patch version is the way out. Publishing that one package WITHOUT
+#     new patch version is the way out, after one re-run a few minutes later
+#     (npm lists a version late, and the re-run's publish sees it) (f61). Publishing that one package WITHOUT
 #     provenance is not a way out: it would put an unattested package in a
 #     release whose siblings are attested (an installer cannot tell which
 #     one to trust), and the entry Sigstore holds names bytes npm never
@@ -112,8 +113,9 @@ while :; do
     fi
     if printf '%s' "$out" | grep -qE "\(409\)|equivalent entry already exists"; then
         echo "::error::$pkg@$ver is NOT on npm, and Sigstore already logs this exact tarball (409)."
-        echo "::error::No re-run can publish it with provenance: the tarball is the same, so the log answer is too."
-        echo "::error::Release the next patch version; its tarballs are new entries."
+        echo "::error::npm lists a new version late (about two minutes seen, 6.16.0), so first re-run the failed job once, a few minutes later: if npm stored it, the re-run says \"already published\"."
+        echo "::error::If the re-run ends on this same message, no re-run can publish it with provenance: the tarball is the same, so the log answer is too."
+        echo "::error::Then release the next patch version; its tarballs are new entries."
         echo "::error::Do not publish it without provenance: that would leave one unattested package in an attested release."
         exit 1
     fi
