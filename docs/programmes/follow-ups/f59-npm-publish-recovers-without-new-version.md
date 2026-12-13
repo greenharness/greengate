@@ -18,7 +18,7 @@ Can `publish to npm` recover from this state without a new version? For example,
 - greengate run 48761681304 (tag v6.15.1), job `publish to npm`: the first attempt's Sigstore 500 and the later 409.
 - `scripts/publish-npm.sh`, the 409 branch (about lines 100-111: "No re-run can publish it with provenance") and its retry loop; `scripts/test_publish_npm.sh` for the cases it covers.
 - `.github/workflows/release.yaml`, the `publish to npm` job that calls the script.
-- `docs/plans/2026-12-11-npm-publish-tells-500-from-409.md`, where "lost, release the next patch version" was decided, if it exists.
+- `docs/plans/2026-12-11-npm-publish-tells-500-from-409.md`, where "lost, release the next patch version" was decided.
 - The `tag-release` skill, and `npm view @greenharness/greengate versions` (6.15.0 is the last version on npm before 6.15.2).
 
 ## Answer looks like

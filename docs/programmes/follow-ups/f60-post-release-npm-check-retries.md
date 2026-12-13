@@ -15,10 +15,10 @@ Which check read the registry right after the release, and should it retry for a
 
 ## Look at
 
-- `scripts/publish-npm.sh`: the registry read and its retry bound, which may already cover the case.
+- `scripts/publish-npm.sh`: its registry read runs only after a failed publish and lasts about 30 s (4 reads, 10 s apart), so it does not cover a read right after a successful release.
 - The `tag-release` skill: its post-release verification step, if it reads npm.
 - Run 48784064710: the time `publish to npm` ended against the time npm listed 6.15.2.
 
 ## Answer looks like
 
-A Resolution that names where the immediate read ran and the bound it needs. If a change is needed, a merged PR in which that read retries for the stated bound and fails once it passes. If the existing retry already covers it, say so with the timing.
+A Resolution that names where the immediate read ran and the bound it needs. If a change is needed, a merged PR in which that read retries for the stated bound and fails once it passes. 
