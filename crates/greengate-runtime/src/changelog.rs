@@ -302,7 +302,8 @@ fn help() -> i32 {
     out("");
     out("  new [<slug>]            write changes/<slug>.md (slug: the branch name) to fill in");
     out("  collect <version>       fold changes/*.md into `## v<version>` below `## Unreleased`,");
-    out("                          in merge order, and delete them; stages and commits nothing");
+    out("                          in merge order, and delete them; changes/ stays (an empty");
+    out("                          one gets changes/.gitkeep); stages and commits nothing");
     out("                          [--dry-run: print what would happen, write nothing]");
     out("  check [--base <ref>]    refuse a direct edit under `## Unreleased` (base: the");
     out("                          merge-base with origin/main) and any empty fragment");
@@ -484,8 +485,9 @@ enum Collect {
     DryRun,
 }
 
-/// Remove the collected fragments (and `changes/` once empty). The leftovers,
-/// each with the error that kept it.
+/// Remove the collected fragments. `changes/` itself stays: a repository
+/// that declares it as a gate input (greensummit-inputs) fails CI's input
+/// check when it is gone. The leftovers, each with the error that kept it.
 fn remove_fragments(root: &Path, names: &[&str]) -> Vec<(String, std::io::Error)> {
     let mut left = Vec::new();
     for name in names {
@@ -493,9 +495,56 @@ fn remove_fragments(root: &Path, names: &[&str]) -> Vec<(String, std::io::Error)
             left.push((name.to_string(), e));
         }
     }
-    // Fails while README or a stranger is still in `changes/`; that is fine.
-    drop(std::fs::remove_dir(root.join(DIR))); // reason: only an empty directory goes
     left
+}
+
+const KEEP: &str = ".gitkeep";
+
+/// After the fragments `names` are collected, keep `changes/` in git: write
+/// `.gitkeep` when nothing else is left in it (a dry run only says it
+/// would, judging by what is there besides `names`).
+fn keep_changes_dir(root: &Path, names: &[&str], mode: Collect) -> std::io::Result<()> {
+    let dir = root.join(DIR);
+    match mode {
+        Collect::Write => {
+            if is_empty_dir(&dir)? && keep_dir(&dir)? {
+                out(&format!("kept {DIR}/ (wrote {DIR}/{KEEP})"));
+            }
+        }
+        Collect::DryRun => {
+            let mut others = std::fs::read_dir(&dir)?
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    !names
+                        .iter()
+                        .any(|name| entry.file_name() == std::ffi::OsStr::new(name))
+                });
+            if others.next().is_none() {
+                out(&format!("dry run: would write {DIR}/{KEEP}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `dir` holds no entry, so git would drop it.
+fn is_empty_dir(dir: &Path) -> std::io::Result<bool> {
+    Ok(std::fs::read_dir(dir)?.next().is_none())
+}
+
+/// Write an empty `.gitkeep` into the existing directory `dir`, never
+/// creating the directory and never truncating a file already there.
+/// `Ok(true)` when it was written, `Ok(false)` when one was already there.
+fn keep_dir(dir: &Path) -> std::io::Result<bool> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(KEEP))
+    {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn run_collect(version: &str, mode: Collect) -> i32 {
@@ -621,6 +670,10 @@ fn run_collect(version: &str, mode: Collect) -> i32 {
             "{prefix}collected {DIR}/{name} into ## v{version}"
         ));
     }
+    if let Err(e) = keep_changes_dir(&root, &names, mode) {
+        eprintln!("{BIN}: changelog collect: cannot write {DIR}/{KEEP}: {e}; run `touch {DIR}/{KEEP}` before committing (the notes are already folded: do not rerun collect)");
+        return 1;
+    }
     if mode == Collect::DryRun {
         out("dry run: nothing written");
     } else {
@@ -735,6 +788,28 @@ fn run_check(base: Option<&str>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_dir_writes_once_and_reports_a_failed_write() {
+        let base = std::env::temp_dir().join(format!("gg-keep-dir-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&base)); // reason: a leftover from an earlier run
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(is_empty_dir(&base).unwrap());
+        assert!(keep_dir(&base).unwrap(), "the first call writes");
+        assert_eq!(std::fs::read(base.join(KEEP)).unwrap(), b"");
+        std::fs::write(base.join(KEEP), "x").unwrap();
+        assert!(!keep_dir(&base).unwrap(), "an existing file counts as kept");
+        assert_eq!(
+            std::fs::read(base.join(KEEP)).unwrap(),
+            b"x",
+            "never truncated"
+        );
+        // A regular file where the directory should be: the write fails.
+        let file = base.join("not-a-dir");
+        std::fs::write(&file, "").unwrap();
+        assert!(keep_dir(&file).is_err());
+        drop(std::fs::remove_dir_all(&base)); // reason: cleanup only
+    }
 
     #[test]
     fn a_placeholder_alone_is_empty() {

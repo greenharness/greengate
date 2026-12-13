@@ -58,13 +58,22 @@ fn two_siblings_merge_in_either_order_and_collect_in_merge_order() {
         );
         assert_eq!(z < a, !flip, "merge order, flip={flip}\n{text}");
         assert!(text.contains("## Unreleased\n\n## v1.1.0\n\n"), "{text}");
-        assert!(!r.path("changes").exists());
+        // changes/ stays, so a gate input naming it still resolves.
+        assert_eq!(std::fs::read(r.path("changes/.gitkeep")).unwrap(), b"");
+        assert!(run
+            .stdout
+            .contains("kept changes/ (wrote changes/.gitkeep)"));
         assert!(run
             .stderr
             .contains("next: git add -A -- CHANGELOG.md changes"));
-        // The deletions stage with the advertised command.
+        // The deletions and the keep file stage with the advertised command.
         let add = r.git(&["add", "-A", "--", "CHANGELOG.md", "changes"]);
         assert!(add.status.success());
+        let tracked = r.git(&["ls-files", "changes"]);
+        assert_eq!(
+            String::from_utf8_lossy(&tracked.stdout),
+            "changes/.gitkeep\n"
+        );
         // The release workflow's own heading test.
         assert!(text.lines().any(|l| l.trim_end() == "## v1.1.0"));
     }
@@ -125,6 +134,35 @@ fn dry_run_writes_nothing() {
         BASE
     );
     assert!(r.path("changes/p.md").exists());
+    assert!(run.stdout.contains("dry run: would write changes/.gitkeep"));
+    assert!(!r.path("changes/.gitkeep").exists());
+}
+
+#[test]
+fn an_existing_keep_file_stays_and_is_not_announced() {
+    let r = repo();
+    r.write("changes/.gitkeep", "");
+    r.write("changes/p.md", "Real.\n");
+    let dry = r.run(&["changelog", "collect", "1.1.0", "--dry-run"]);
+    assert_eq!(dry.code, 0, "{}", dry.output());
+    assert!(!dry.stdout.contains("would write"), "{}", dry.output());
+    let run = r.run(&["changelog", "collect", "1.1.0"]);
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert_eq!(std::fs::read(r.path("changes/.gitkeep")).unwrap(), b"");
+    assert!(!r.path("changes/p.md").exists());
+    assert!(!run.stdout.contains("kept changes/"), "{}", run.output());
+}
+
+#[test]
+fn a_readme_in_changes_gets_no_keep_file() {
+    let r = repo();
+    r.write("changes/README.md", "How to write a fragment.\n");
+    r.write("changes/p.md", "Real.\n");
+    let run = r.run(&["changelog", "collect", "1.1.0"]);
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(r.path("changes/README.md").exists());
+    assert!(!r.path("changes/.gitkeep").exists());
+    assert!(!run.stdout.contains("kept changes/"), "{}", run.output());
 }
 
 #[test]
