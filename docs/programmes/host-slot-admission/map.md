@@ -77,6 +77,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [greengate holders with no release row in `waits.jsonl`](t37-greengate-unreleased-holders.md): evidence only (#571): 8 of 267 admitted rows (3%) lack a `released` row, all from killed pids; the kernel frees the slot and only `held_ms` is lost. No change.
 - [relais's stall message: its wording, its position, and its length](t38-relais-stall-message-wording.md): relais#660, released in v0.97.0: "once the line moves" became "later"; position stays 0-based; the whole message is pinned by a test.
 - [Count `slot run` stalls 24 hours after the t21 release install](t26-count-slot-run-after-install.md): held. 0 `stalled` of 174 `slot run` rows in the 24 h after 6.1.0 (45 before it); 11 `ceiling` timeouts, each at its caller's `--max-wait` (9 on the 90 s default); same-session re-queues within 30 min fell from 36 to 9 (of 11).
+- [A grant at once after an overrun spends no admission budget](t40-relais-cumulative-admission-budget.md): relais v0.108.0 (#847). The worker launch's wait starts at its first `Queued` (`LazyWait`), so a grant at once charges nothing; the coordinator queue's own exhaustion and the stall window are unchanged. The 7-day count is [t43](t43-count-relais-exhausted-after-0-108.md); the unbounded pre-`Queued` time is [t44](t44-relais-launch-pre-queued-bound.md).
 
 ## Handoff
 
@@ -109,10 +110,6 @@ Steps left to the person: none.
 
 - Why the real pre-commit gate alone reproduced the `slot_run` race 4 of 4 (f15), where the test alone did not.
 - Release coordination when several sessions release greengate at once. A version claim might avoid the 5.6.0/6.0.0 collisions seen this wave. t42 avoided one with 6.15.2 by a cross-session message and tagging only after the other Release run concluded.
-
-- relais's worker launch no longer charges time inside `gate.admit` before
-  the first `Queued`, so a coordinator that never answers has no bound there
-  (t40's residual, low).
 
 ## Out of scope
 
