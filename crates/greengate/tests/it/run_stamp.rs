@@ -571,6 +571,8 @@ fn a_skipped_commit_twin_is_still_stamped_by_its_short_name() {
     let (code, out) = amont(&r, &["run", "--stamp", "check"], &[], &[]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("no push ref"), "{out}");
+    assert_eq!(runs(&r), 1, "the suite ran once: {out}");
+    assert!(out.contains("pre-push-check covered by"), "{out}");
     assert!(
         note(&r, &tree(&r)).contains("check@"),
         "tree note: {}",
@@ -587,5 +589,6 @@ fn a_skipped_commit_twin_is_not_stamped_by_a_bare_run() {
     let (r, _) = paired_repo("skip check\n");
     let (_, out) = amont(&r, &["run", "--stamp"], &[], &[]);
     assert_eq!(runs(&r), 0, "nothing ran: {out}");
+    assert!(out.contains("no gate to stamp here"), "{out}");
     assert!(!note(&r, &tree(&r)).contains("check@"), "{out}");
 }

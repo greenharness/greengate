@@ -78,6 +78,10 @@ It runs the named gates (by default every blocking commit-time declaration and
 every scoped push gate this repository opted into) on HEAD, and writes the
 tokens the hooks would:
 
+A gate named by its short name still pairs with its push twin when `skip` keeps the
+commit-time declaration out of the commit stage: the named run is explicit, and a
+bare `run --stamp` still leaves the skipped gate out.
+
 - **A blocking commit-time declaration** goes on the tree note, under its script name. The pre-commit hook's reuse and the push twin's pairing read it there. The one-shot marker is not used, because it lives in the worktree's own gitdir and dies with a throwaway worktree.
 - **A push gate** goes on the tree and the commit, as a rehearsal does. One whose commit-time twin passed in the same run is reported as covered and does not run again.
 - **A built-in pre-commit check** gets its built-in token on the tree note, as evidence. The commit hook still reruns built-ins, because they read the index.
