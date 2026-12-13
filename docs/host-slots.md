@@ -110,11 +110,12 @@ Wait lines only (a release line has no `waited_ms`; `-R` with `fromjson?`
 skips a half-appended last line). `$d` is a journal directory; the pipeline has
 no shell glob, so zsh's `nomatch` never fires when nothing is rotated yet
 (`waits.<digits>` sorts before `waits.jsonl`, so the live file comes last), and
-`-H` follows a `$d` that is a symlink:
+`-H` follows a `$d` that is a symlink; `echo` ends a file whose last line was
+cut short, so it never joins the next file's first line:
 
 ```sh
 for d in /tmp/greenharness-slots-$(id -u) "${XDG_RUNTIME_DIR:-/nonexistent}/greenharness-slots" "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots"; do
-  find -H "$d" -maxdepth 1 -name 'waits*.jsonl' 2>/dev/null | sort | while IFS= read -r f; do cat -- "$f"; done
+  find -H "$d" -maxdepth 1 -name 'waits*.jsonl' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do cat -- "$f"; echo; done
 done | jq -cR 'fromjson? | select(has("waited_ms"))'
 ```
 
@@ -122,8 +123,8 @@ Each release with the first `admitted` line of the same `pid` and `tool` at
 or after its `granted_ms`:
 
 ```sh
-for d in /tmp/greenharness-slots-$(id -u) "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots"; do
-  find -H "$d" -maxdepth 1 -name 'waits*.jsonl' 2>/dev/null | sort | while IFS= read -r f; do cat -- "$f"; done
+for d in /tmp/greenharness-slots-$(id -u) "${XDG_RUNTIME_DIR:-/nonexistent}/greenharness-slots" "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots"; do
+  find -H "$d" -maxdepth 1 -name 'waits*.jsonl' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do cat -- "$f"; echo; done
 done | jq -sR '[split("\n")[] | fromjson? ] | sort_by(.at_ms) as $rows
   | $rows[] | select(.outcome == "released") as $r
   | {release: $r, admitted: ([$rows[] | select(.outcome == "admitted"

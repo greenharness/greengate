@@ -92,7 +92,7 @@ Three gaps stay open (ticket f195):
   `append_strict` (the `promoted` row the budget counts) rotates the same
   way and still reports an append failure. Where `platform::try_lock` is
   unavailable, or `link` fails, no rotation runs.
-- **Promotion budget.** `moves_in_window` reads the current journal, every rotated file of the journal's directory that is not older than the window (sorted by the numeric `at_ms`), and the legacy slot-directory file with its own rotated files. A test rotates twice inside 24 h.
+- **Promotion budget.** `moves_in_window` reads the current journal, every rotated file of the journal's directory that is not older than the window (sorted by the numeric `at_ms`), and the legacy slot-directory file (read only, never rotated). The live and legacy files are read before the rotated ones, so a rotation mid-read double-counts rather than drops a row. A test rotates twice inside 24 h.
 - **Readers.** `docs/host-slots.md` recipes read the rotated files, oldest
   first, then the live one, with a pipeline that has no shell glob, so
   zsh's `nomatch` never fires when nothing is rotated yet:
@@ -146,7 +146,7 @@ Three gaps stay open (ticket f195):
 ## Verification
 
 - Phase 1: `cargo test -p greenharness-slots -p greengate-runtime` and
-  `cargo test -p greengate --test it rehearsal` → the new tests pass. → observed: relais run run-6628151b6aa00-43ba accepted (attempt 1, sonnet), the repository's default profile green with the added tests.
+  `cargo test -p greengate --test it rehearsal` → the new tests pass. → observed: relais run run-6628151b6aa00-43ba accepted (attempt 1, sonnet) with the default profile green; after the review fixes `cargo test -p greenharness-slots` 158 passed, among them `canonical_repo_resolves_a_symlinked_directory_and_keeps_the_rest`, `a_journal_row_from_a_symlinked_directory_carries_the_canonical_target`, `a_journal_over_the_limit_rotates_and_keeps_every_row`, `pruning_keeps_the_newest_four_that_are_old_and_every_one_inside_the_window`, `the_window_reads_the_rotations_inside_it_and_the_one_before` and `the_budget_counts_promoted_rows_across_two_rotations` (3 promoted rows over 2 rotated files and the live one; 1 without the rotated read).
 - Phase 1 by hand: `greengate slot run -- true` from a symlink to the
   checkout (`ln -s "$PWD" "$TMP/link"; cd "$TMP/link"`) with `XDG_STATE_HOME` set to a
   scratch dir → the row's `repo` equals `$(realpath .)`. → observed: `admitted` and `released` rows carry the real path. Not discriminating: `getcwd` already resolves symlinks; the rehearsal source path (an environment value) is what changed, and the new rehearsal test covers it.
@@ -154,6 +154,11 @@ Three gaps stay open (ticket f195):
   run -- true` → one `waits.<ms>-<pid>.jsonl` plus a fresh `waits.jsonl`;
   the row count over all files is the old count plus the run's rows. The
   busy-lock test holds `waits.lock` through a second open file description.
+  → not run against the real binary at 8 MiB; the same path at a 100-byte
+  limit is `a_journal_over_the_limit_rotates_and_keeps_every_row` (12 rows
+  written, 12 read back over every file).
+- Not done (carried): the rehearsal test asserts the journal rows' canonical
+  source path, not the holder `repo` in `slots --json` while the slot is held.
 - Phase 2: `gh release view v<next>` lists the version and the release
   workflow's conclusion is `success`.
 
