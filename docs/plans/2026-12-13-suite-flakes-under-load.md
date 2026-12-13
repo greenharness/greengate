@@ -46,18 +46,18 @@ The local logs of those builds are gone with their worktrees. CI history,
 - [x] Phase 1 — the two tests: `crates/greengate-runtime/src/proctree.rs`, `crates/greengate/tests/it/tree_gates.rs`; item 3 is an investigation that edits `crates/greengate/tests/it/cluster_gates.rs` only if a failure is reproduced and its fix is test-only
 
 1. `proctree::tests::the_platform_sees_a_burning_child_and_its_reaped_time`
-   runs `yes` for one fixed second of wall time and asserts the reaped
-   child carried at least 500 ms of CPU. At load 55 on 12 cores, a second of
-   wall gives `yes` about a fifth of a core: a timing assumption. The test
-   now burns until a snapshot shows the child itself at 700 ms of CPU
-   (120 s cap, 200 ms polls, each a full process walk; a cap failure names the last CPU reading in ms, and a Partial snapshot panic says it came despite the 30 s deadline), then kills and reaps it; the 500 ms and
-   60 s assertions are unchanged, so a mach-ticks-as-ns bug still fails.
-   The `yes` child sits behind a drop guard that kills and reaps it, so a
-   panic in the poll loop (the 120 s cap, or a `Partial` snapshot) cannot
-   leave a CPU burner running on the loaded host.
-   Its snapshots use a 30 s walk deadline: the shipped 500 ms deadline can
-   return `Partial` on a loaded Linux host, which says nothing about the
-   time units under test.
+   (renamed `the_platform_carries_a_reaped_childs_cpu`) runs `yes` for one
+   fixed second of wall time and asserts the reaped child carried at least
+   500 ms of CPU. At load 55 on 12 cores, a second of wall gives `yes` about
+   a fifth of a core: a timing assumption. The child is now a perl loop
+   that exits once its own `times` (the kernel's rusage, no proctree
+   conversion) reads 700 ms of CPU; the test waits for it to exit (200 ms
+   polls, 120 s cap, silent until then) and keeps the 500 ms and 60 s
+   assertions, so a mach-ticks-as-ns bug still fails. The child sits behind
+   a drop guard that kills and reaps it on every exit path. Its snapshots
+   use a 30 s walk deadline: the shipped 500 ms deadline can return
+   `Partial` on a loaded Linux host, which says nothing about the time
+   units under test.
 2. `tree_gates::a_gate_runs_behind_a_long_check_and_is_skipped_when_nothing_covers_it`
    covers a 2 s gate with a 3 s check, at clock scale 0.25: 0.25 s of real
    headroom before the 1 s slack, which a loaded host's late start uses up

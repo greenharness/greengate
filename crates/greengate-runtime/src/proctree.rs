@@ -967,7 +967,7 @@ mod tests {
     /// clock would read as about 29 ms here.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn the_platform_sees_a_burning_child_and_its_reaped_time() {
+    fn the_platform_carries_a_reaped_childs_cpu() {
         use std::process::Command;
 
         /// Kills and reaps the child on every way out of the test, a failed
@@ -976,10 +976,8 @@ mod tests {
         struct Reaped(std::process::Child);
         impl Drop for Reaped {
             fn drop(&mut self) {
-                // Both results are ignored: a panic inside `drop` while the
-                // test unwinds would abort the whole test binary.
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+                let _ = self.0.kill(); // no panic in drop: while unwinding it aborts the binary
+                let _ = self.0.wait(); // the same: reaping here is best-effort
             }
         }
 
