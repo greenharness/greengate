@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f168-warn-pass-in-ci-attestation
 repos: [greengate]
 ticket: decisions:follow-ups/f168-warn-pass-in-ci-attestation
@@ -14,7 +14,13 @@ plan-id: p-01M9PRXQFV9NXNZ8C5C5BY10XG
 📍 greengate · 1 PR · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet).
 **Changed by review:** `not attested (warn)` line; pure `not_under_warn` with unit test; fixture with a second block gate.
 **Verdicts:** round 1 4 approve-with-changes; round 2 3 approve-with-changes, 1 approve; 6 carried; words 491 → 689 (×1.40, review-driven); remove 0, merge 0.
-📄 Full reviews: below, `## Full reviews (reference)`; codex: not run (drive session).
+📄 Full reviews: below, `## Implementation review
+
+- implementation-review (opus): approve-with-changes (49k, 42 s). The attest.rs doc was rewrapped. The Verification rows and the Code review reason are fixed here. Delta: approve-with-changes (23k, 37 s). Its two remaining findings are this commit.
+- backend (sonnet): approve-with-changes (41k, 22 s). Doc rewrapped. Delta: approve (14k, 6 s).
+- lang:rust (sonnet): approve-with-changes (35k, 20 s). The Severity match is now exhaustive and the None arm is commented. Deliberate: the test's `.map(|s| s.to_string())` (it matches the neighbouring style) and the stdout line (`say`, like `lint not attested`). Delta: approve (14k, 7 s).
+
+## Full reviews (reference)`; codex: not run (drive session).
 
 ## Picture
 
@@ -83,6 +89,12 @@ removed. (d) `cargo test -p greengate --test it attest_dirty_tree`,
 `push_gates` and `cargo test -p greengate-runtime` pass, then the
 repository gates at commit, clippy included.
 
+Observed (2026-12-13, this tree):
+- (a) The new test passes: exit 0, `not attested (warn): pre-push-suite` printed, and the note names `pre-push-lint` without `pre-push-suite`. With the filter disabled it fails on the announce assertion (line 158).
+- (b) `a_gate_that_passed_in_a_clean_tree_is_attested` passes (`attest_dirty_tree`: 5 passed, including the new test).
+- (c) `a_pass_under_warn_is_not_attested` passes, and with the filter disabled it fails (dispatch.rs assertion).
+- (d) `cargo fmt --check` is clean and the commit gates passed. `pre-commit-clippy` was deferred to CI both times because the host was busy (load about 400 to 530), so clippy is CI's. The whole `cargo test -p greengate-runtime` and `push_gates` suites were not run locally under that load, so CI runs them.
+
 ## Non-goals
 
 - No change to the local hour-long completion, to stamps, or to `decide`.
@@ -95,7 +107,7 @@ repository gates at commit, clippy included.
 
 ## Code review
 
-- greengate: backend, lang:rust (unix, tui left out: no printed line, flag or exit code changes)
+- greengate: backend, lang:rust (unix, tui left out: the one new line copies the `lint not attested` style; no flag or exit code changes)
 
 ## Full reviews (reference)
 
