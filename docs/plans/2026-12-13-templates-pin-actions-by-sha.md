@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f197-greengate-templates-pin-actions
 repos: [greengate]
 ticket: decisions:follow-ups/f197-greengate-templates-pin-actions
@@ -88,7 +88,7 @@ templates do, and the new test reads them too.
     and fails once, one `path:line: <line>` each, then the expected form
     and `git ls-remote --tags <action url> 'refs/tags/vX.Y.Z'`.
   - Changelog fragment: the templates pin every action by sha.
-- [ ] Phase 2 — release: `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, `greenharness.toml`; greengate's next patch release carries the fragment (`tag-release`), unless a sibling ticket's release already in flight carries it (`greenbelay board --repo greengate` first); either way the PR names the version whose `CHANGELOG.md` carries the fragment.
+- [x] Phase 2 — release: `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, `greenharness.toml`; greengate's next patch release carries the fragment (`tag-release`), unless a sibling ticket's release already in flight carries it (`greenbelay board --repo greengate` first); either way the PR names the version whose `CHANGELOG.md` carries the fragment.
 
 ## Verification
 
@@ -112,6 +112,8 @@ Observed (2026-12-13, tree 4f07783aa689):
 - (d) `git ls-remote --tags`: `code.forgejo.org/actions/checkout` v4.4.0 and `github.com/actions/checkout` v4.4.0 → `11d5960a…`; both hosts' `actions/cache` v4.3.0 → `0057852b…`; setup-node v4.4.0 → `49933ea5…`; setup-go v5.6.0 → `40f1582b…`; setup-python v5.6.0 → `a26af69b…`; greensummit v2.0.0 → `9a54c1db…`. Full lines in the PR body.
 - (e) `grep -rnE 'uses:' templates/ci docs/ci.md | grep -v statuses: | grep -vE '@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$'` prints nothing (exit 1).
 - `pre-commit-clippy` was deferred to CI both times (host busy, 13 waiting); CI runs it.
+
+Released (2026-12-13): greengate 6.18.0 (greengate#721, tag `v6.18.0` on `c5f07bef`), with f168, f185 and f196's fragments; minor because f185 adds a feature. Release run 49108352346 green in every job; crates.io, npm (`latest`) and the GitHub release (14 assets) carry 6.18.0.
 
 ## Implementation review
 
