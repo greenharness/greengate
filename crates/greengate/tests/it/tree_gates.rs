@@ -547,15 +547,20 @@ fn an_unmeasured_covering_check_counts_as_cover() {
 
 #[test]
 fn a_gate_runs_behind_a_long_check_and_is_skipped_when_nothing_covers_it() {
-    // A declared commit check that takes 3 s on *.txt — the cover — and a
+    // A declared commit check that takes 6 s on *.txt — the cover — and a
     // tree gate that takes ~2 s, with a 1 s slack (all on the scaled clock).
+    // The cover was 3 s: at scale 0.25 that left the gate 0.25 s of real
+    // headroom, and a loaded host starting it that late read "still running
+    // when the commit was ready", unstamped. 6 s matches
+    // `an_unmeasured_covering_check_counts_as_cover`, which #546 widened for
+    // the same reason (f198).
     let r = Repo::new();
     let gate = format!("sleep {}", common::secs(2.0));
     r.stage(
         "amont.conf",
         &format!(
             "pre-commit  suite  *.txt  block  sleep {}\ntree slowish ruff * attest {gate}\n",
-            common::secs(3.0)
+            common::secs(6.0)
         ),
     );
     r.stage(

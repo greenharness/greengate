@@ -969,25 +969,67 @@ mod tests {
     fn the_platform_sees_a_burning_child_and_its_reaped_time() {
         use std::process::Command;
         let me = std::process::id();
-        let before = match snapshot(me, &[], &Limits::default()) {
-            Snapshot::Complete(v) => v.iter().find(|p| p.id.pid == me).unwrap().cpu_ns,
-            s => panic!("{s:?}"),
+        // The walk's 500 ms default deadline is the shipped sampler's; on a
+        // loaded host one pass over /proc can exceed it and come back
+        // partial, which says nothing about the time units under test.
+        let limits = Limits {
+            deadline: Duration::from_secs(30),
+            ..Limits::default()
         };
-        // `yes` into /dev/null is pure CPU: one second of it is ~one core-
-        // second. (A shell loop that forks `date` to watch the clock spends
-        // most of its wall time creating processes, and on a fast Apple
-        // Silicon runner read as barely 0.2 s — too weak to test with.)
-        let mut hog = Command::new("yes")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let _ = hog.kill();
-        let _ = hog.wait(); // reaped: its CPU is now in our children's time
-        let after = match snapshot(me, &[], &Limits::default()) {
-            Snapshot::Complete(v) => v.iter().find(|p| p.id.pid == me).unwrap().cpu_ns,
-            s => panic!("{s:?}"),
+        let cpu_of = |pid: u32| match snapshot(me, &[], &limits) {
+            Snapshot::Complete(v) => v.iter().find(|p| p.id.pid == pid).map(|p| p.cpu_ns),
+            s => panic!("snapshot was not complete despite a 30 s deadline: {s:?}"),
         };
+        let before = cpu_of(me).unwrap();
+
+        /// Kills and reaps the child on every way out of the test, a failed
+        /// assertion included: a leaked `yes` would burn a core on the very
+        /// loaded host this test has to survive. Errors are ignored, since a
+        /// panic inside `drop` while unwinding aborts the test binary.
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill(); // already exited is fine
+                let _ = self.0.wait(); // reaped: its CPU joins our children's time
+            }
+        }
+
+        // `yes` into /dev/null is pure CPU. (A shell loop that forks `date`
+        // to watch the clock spends most of its wall time creating
+        // processes, and on a fast Apple Silicon runner read as barely
+        // 0.2 s — too weak to test with.)
+        let mut hog = Reaped(
+            Command::new("yes")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        // Burn until the child itself has 700 ms of CPU, not for a fixed
+        // second of wall time: at load 55 on 12 cores a second of wall gave
+        // `yes` about a fifth of a core, under the 500 ms asserted below
+        // (f198). The assertions read the reaped CPU, so the poll interval
+        // only sets how far past 700 ms the burn runs; 700 against 500
+        // leaves room for a reaped total that counts a little less than the
+        // live reading. The wait is silent; the 120 s cap only bounds a host
+        // that never schedules the child, or a reading in the wrong unit
+        // (mach ticks read as ns come out 24 times too small).
+        let started = Instant::now();
+        let mut burnt = 0;
+        while burnt < 700 * MS {
+            if let Ok(Some(status)) = hog.0.try_wait() {
+                panic!("`yes` exited ({status}) after {} ms of CPU", burnt / MS);
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "`yes` reached only {} ms of CPU of the 700 ms wanted in 120 s: \
+                 rerun on a quieter host, or check the time units in proctree",
+                burnt / MS
+            );
+            std::thread::sleep(Duration::from_millis(200));
+            burnt = cpu_of(hog.0.id()).unwrap_or(0);
+        }
+        drop(hog); // killed and reaped: its CPU is now in our children's time
+        let after = cpu_of(me).unwrap();
         let reaped = after.saturating_sub(before);
         assert!(
             reaped >= 500 * MS,

@@ -91,6 +91,35 @@ The local logs of those builds are gone with their worktrees. CI history,
   --check` are clean; `git diff --stat origin/main` names only the two test
   files (three if item 3 reproduced a fix) and this plan.
 
+### Results (input → expected → actual)
+
+Host: 6 cores, 12 threads. "Old" is main's code (a prebuilt test binary of
+another worktree on main's version of both tests); "new" is this branch.
+
+- Item 1, old, host load 120–128 → fails → 10 of 10 failed, reaped 127–345 ms.
+- Item 1, old, 48 busy loops, load 106–209 → fails → 10 of 10 failed,
+  reaped 108–164 ms. New, same batch → passes → 10 of 10, 5–8 s each.
+- Item 1, new, load 41–52 → passes → 10 of 10, 1–2 s each.
+- Item 1, cap forced to 0 s → fails with the reading, no `yes` left →
+  "`yes` reached only 0 ms of CPU of the 700 ms wanted in 120 s: …";
+  `pgrep -x yes` 0 before, 0 after. File restored, the cap reads 120 s.
+- Item 2, old, host load 165–240 → fails at least once → 1 of 10 failed at
+  `tree_gates.rs:575`: "slowish — still running when the commit was
+  ready", unstamped. This names one of greengate f18's two tests.
+- Item 2, 48 busy loops, load 195–355 → new passes → new 10 of 10, old
+  10 of 10 in the same batch. New at load 41–52: 10 of 10.
+- Item 2 wall time → about +2 s → median 19.9 s new against 17.2 s old.
+- Item 3, old = new code, load 190–235 → recorded → `interrupted::` alone
+  10 runs, 40 of 40 tests pass, 11–12 s each; the whole `cluster_gates::`
+  module 3 runs, 29 of 29 each, 140–151 s. Not reproduced: filed to
+  greengate's inbox with the suspects and the command to keep the output.
+  `pgrep -f FAKE_KUBE` 0 after the runs.
+- `cargo fmt --all -- --check` → clean → exit 0. `cargo clippy --locked
+  -p greengate-runtime -p greengate --all-targets --features
+  greengate-runtime/test-hooks -- -D warnings` → clean → exit 0.
+- `git diff --stat origin/main` → the two test files and this plan, with its
+  `.reviews.md` sidecar → as expected.
+
 ## Non-goals
 
 - greengate f47's admission-policy question (ADR-0022): the person's.
