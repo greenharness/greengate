@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f61-placement-signal-supersedes-adr-0016
 repos: [greengate]
 ticket: greengate:follow-ups/f61-placement-signal-supersedes-adr-0016
@@ -92,9 +92,15 @@ Observed on the pushed tree (input → expected → actual):
 - One answer per run: a first read of 900 then a read that panics if called → cluster both times (`a_run_is_placed_once_and_never_moves`).
 - Unreadable signal → cluster, no state file written; `ratio_milli(NaN)` is `None` (`an_unreadable_signal_*`, `load::` test).
 - Line text for local, cluster-held and unreadable, under 80 columns (`the_placement_line_*`).
-- `x86_64-linux` gate → `try_run` returns false before any placement (`only_a_platform_any_gate_*`); `--cluster` is `wanted` whatever the load (`the_flag_pins_*`).
-- `cargo test -p greengate-runtime cluster::tests` and `load::` pass; the repository's commit gates pass (clippy deferred to CI by the busy host).
+- A non-cluster executor → `try_run` returns false before any placement (`only_a_platform_any_gate_asks_for_a_placement`; the `platform=any` test itself is `is_platform_any`, checked in `a_linux_gate_rides_the_lane_and_has_no_laptop_token`); `--cluster` is `wanted`, and `wanted` reads no load (`the_flag_pins_*`).
+- A future mtime reads as absent and a failed rename leaves no staged file (`a_future_mtime_*`).
 - Not done, said plainly: a real hook run at a chosen load (it needs a trusted cluster configuration and kubeconfig on this machine), a test that a local placement leaves no `cluster.log` fallback line, and one that a reused cluster token still skips under a local placement; both are visible in the code (`try_run` returns before the fallback logging, `vouched` is checked earlier in `External::run`).
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes (tests, seam, `tmp`, same-line reason); delta approve-with-changes, its same-line reason, the platform test wording and the flag entry fixed here. 82k, 84 s.
+- backend (sonnet): round 1 approve-with-changes (missing tests, seam, temp file, future mtime); delta approve-with-changes, the two fault-path tests added. 38k.
+- lang:rust (sonnet): round 1 approve-with-changes (global in a test, `cfg!(test)`, repeated mapping); delta approve-with-changes, `ratio_milli` private and `placed` renamed. Deliberate: scratch dirs under the temp dir. 40k.
 
 ## Non-goals
 
