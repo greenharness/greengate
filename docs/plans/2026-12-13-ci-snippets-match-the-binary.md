@@ -216,6 +216,20 @@ undoes it.
   variable instead of out of the block, so no rewrite deletes a consumer's
   lines (backend 2). No `--strict` (unix 4): the warning and the count protect
   the same reader without a second public flag.
+- 2026-12-14 — The pull request's `windows` job failed on two `ci_templates`
+  tests (482 passed, 2 failed). A CRLF checkout embedded the snippet files
+  with carriage returns, so their bytes differed from the template block the
+  test reads line by line; and one fixture written with LF never matched the
+  CRLF template text. `.gitattributes` now pins
+  `crates/greengate-runtime/templates/ci-snippets/*` to LF, as it does the
+  hook shims, and that test normalises the template text; no phase names
+  `.gitattributes`. The comparison itself already ignored `\r`, so no Windows
+  binary was wrong, only build-host dependent. Observed on the final tree:
+  `cargo test -p greengate --test it -- ci_` 64 passed on macOS; the Windows
+  leg is the pull request's own check.
+- 2026-12-14 — The README, `docs/index.md`, `docs/similar-projects.md`,
+  `docs/coding-flow.md`, the fleet's `checks.rs` and `docs_counts.rs` change
+  only for the count of built-in checks and the new check's row.
 
 ## Verification
 
@@ -246,11 +260,11 @@ undoes it.
 
 ## Implementation review
 
-- implementation-review (opus): approve-with-changes (133k, 268 s). Fixed: write discards behind one `emit` with its reason, `write_outcome` and `marker_error`, the vacuous CRLF assertion, the hook's match line after a warning. Delta and confirmation (67k, 49k): resolved; the plan record is this commit.
+- implementation-review (opus): approve-with-changes (133k, 268 s). Fixed: write discards behind one `emit` with its reason, `write_outcome` and `marker_error`, the vacuous CRLF assertion, the hook's match line after a warning. Delta and confirmation (67k, 49k): resolved. After the red `windows` check, round 1 on the rebased tree (125k, 160 s) then Delta (52k, 82 s): approve. Fixed: the `.gitattributes` reason, the names `dir` and `compared_file`. Deliberate: `|ctx|` in the registry, as the table's other closures.
 - backend (sonnet): approve-with-changes (52k, 27 s), then approve. Fixed: an untracked workflow is left alone, a symlink keeps its link, a stale temp file is retried. Deliberate: no unit test for that retry (pid-named file).
 - lang:rust (sonnet): approve-with-changes (48k, 35 s), then approve. Fixed: `Status::Differs { drops_deferred_sentence }`, typed `WorkflowError` and `Exit`, `DirEntry::path()`. Deliberate: the name `UnpairedOrIo` stays, its doc names the no-repository case.
 - unix (sonnet): approve-with-changes (47k, 32 s), then approve. Fixed: exit 3 outside a repository, `--root` usage errors with the `./-x` hint, the `.tmp` note in `docs/ci.md`. Deliberate: `no file was changed`.
-- platform (sonnet): approve (41k, 18 s) on round 1; its files did not change after. ticket-vision's two seats are recorded in its pointer plan.
+- platform (sonnet): approve (41k, 18 s) on round 1; its files did not change after. ticket-vision's two seats are recorded in its pointer plan. All four profiles approved again on the rebased tree (16k to 22k, 7 to 9 s each).
 
 ## Outcome
 
