@@ -558,3 +558,34 @@ mod busy_host {
         let _ = std::fs::remove_dir_all(&slots); // best-effort: a scratch dir
     }
 }
+
+/// A `skip check` line keeps the commit-time declaration out of the commit
+/// stage, not out of its push twin's pairing: `run --stamp check` stamps the
+/// pair on a tree whose push range touches nothing in the gate's scope (f58).
+#[test]
+fn a_skipped_commit_twin_is_still_stamped_by_its_short_name() {
+    if common::missing("node") {
+        return;
+    }
+    let (r, _) = paired_repo("skip check\n");
+    let (code, out) = amont(&r, &["run", "--stamp", "check"], &[], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("no push ref"), "{out}");
+    assert!(
+        note(&r, &tree(&r)).contains("check@"),
+        "tree note: {}",
+        note(&r, &tree(&r))
+    );
+}
+
+/// The skip still removes the gate from a bare `run --stamp`.
+#[test]
+fn a_skipped_commit_twin_is_not_stamped_by_a_bare_run() {
+    if common::missing("node") {
+        return;
+    }
+    let (r, _) = paired_repo("skip check\n");
+    let (_, out) = amont(&r, &["run", "--stamp"], &[], &[]);
+    assert_eq!(runs(&r), 0, "nothing ran: {out}");
+    assert!(!note(&r, &tree(&r)).contains("check@"), "{out}");
+}
