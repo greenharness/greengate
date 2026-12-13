@@ -75,7 +75,7 @@ templates do, and the new test reads them too.
 
 ## Phases
 
-- [ ] Phase 1 — pin and test: `templates/ci/github/go.yaml`, `templates/ci/github/js.yaml`, `templates/ci/github/python.yaml`, `templates/ci/github/rust.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/js.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/forgejo/rust.yaml`, `docs/ci.md`, `crates/greengate/tests/it/ci_templates.rs`, `changes/templates-pin-actions.md`
+- [x] Phase 1 — pin and test: `templates/ci/github/go.yaml`, `templates/ci/github/js.yaml`, `templates/ci/github/python.yaml`, `templates/ci/github/rust.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/js.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/forgejo/rust.yaml`, `docs/ci.md`, `crates/greengate/tests/it/ci_templates.rs`, `changes/templates-pin-actions.md`
   - Rewrite each `uses:` ref by the table above.
   - New test `every_template_action_is_pinned_by_sha` in
     `ci_templates.rs`: reads every `templates/ci/*/*.yaml` (asserting at
@@ -104,6 +104,20 @@ and cache in the Forgejo templates, `github.com` otherwise), shows the
 tag at the pinned sha; the outputs go in the PR body, since the test
 checks the shape, not that a sha belongs to its tag. (e) `grep -rE
 'uses:.*@v[0-9]+\s*$' templates/ci docs/ci.md` finds nothing.
+
+Observed (2026-12-13, tree 4f07783aa689):
+- (a) On `origin/main`'s templates the new test fails: 44 offenders, from `templates/ci/github/go.yaml:18: - uses: actions/checkout@v4` to `docs/ci.md:475`, no `statuses:` line among them. On this tree it passes.
+- (b) `cargo test -p greengate --test it ci_templates`: 11 passed (the two new tests included).
+- (c) actionlint 1.x ran on all eight: GitHub templates 0 findings before and after; Forgejo templates the same count before and after (20, 64, 20, 20), all the pre-existing `docker` runner label and the `https://` action form actionlint does not parse.
+- (d) `git ls-remote --tags`: `code.forgejo.org/actions/checkout` v4.4.0 and `github.com/actions/checkout` v4.4.0 → `11d5960a…`; both hosts' `actions/cache` v4.3.0 → `0057852b…`; setup-node v4.4.0 → `49933ea5…`; setup-go v5.6.0 → `40f1582b…`; setup-python v5.6.0 → `a26af69b…`; greensummit v2.0.0 → `9a54c1db…`. Full lines in the PR body.
+- (e) `grep -rnE 'uses:' templates/ci docs/ci.md | grep -v statuses: | grep -vE '@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$'` prints nothing (exit 1).
+- `pre-commit-clippy` was deferred to CI both times (host busy, 13 waiting); CI runs it.
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes (56k, 49 s). AGENTS.md restored (an older generator had rewritten it); short names renamed; Phase 1 and results recorded here. Delta: approve-with-changes (54k, 33 s), its two remaining items are this commit.
+- lang:rust (sonnet): approve-with-changes (34k, 15 s). Files sorted, `owner/repo` required, one `unquote`, no Vec, floors commented. Delta: approve (34k, 11 s); deliberate: the `parts` counter inside `all` stays (it short-circuits correctly, and the low was optional).
+- platform (sonnet): approve (39k, 15 s). Deliberate: the floating `go-version: stable` and `node-version: lts/*` are toolchains, not actions, outside this ticket; filed with the govulncheck follow-up.
 
 ## Full reviews (reference)
 
