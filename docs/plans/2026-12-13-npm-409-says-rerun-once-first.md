@@ -4,8 +4,16 @@ branch: prog/follow-ups/f61-npm-500-then-409-says-next-patch
 repos: [greengate]
 ticket: greengate:follow-ups/f61-npm-500-then-409-says-next-patch
 adrs: []
+plan-id: p-01M9RRXHPYFSTXJNN8RHDSPD1T
 ---
 # An npm 409 says re-run once before a new version
+
+## Review panel
+
+👉 **Decide:** none — approve if one re-run before burning a version is the right order.
+📍 greengate · 1 phase · next: Phase 1. Panel: backend (sonnet).
+**Changed by review:** Verification names the cases and the listed-case re-run check.
+**Verdicts:** 1 approve-with-changes; 2 carried; words 305 → 340.
 
 ## Picture
 
@@ -19,7 +27,7 @@ for `linux-arm64-gnu`, attempt 2 for `win32-x64`, attempt 3 for
 `linux-arm64-gnu` again. Each next re-run published them. f59's script
 already treats a 500 as transient, so that case is fixed. What is left is a
 409 after a 500 (or alone) on a package `listed()` does not see within its
-about 30 s: npm listed a version about two minutes late in t42 and f60, so
+about 30 s: npm listed a version about two minutes late (t42 run 48789419842, f60), so
 the message can still send a person to burn a version while one more re-run
 (whose publish answers "already published") would succeed.
 
@@ -38,10 +46,20 @@ a longer in-job wait costs runner minutes on every true loss.
 `scripts/test_publish_npm.sh`: the 409-absent and 500-then-409 cases assert
 "re-run the failed job once" and "release the next patch version".
 
+## Phases
+
+- [ ] Phase 1 — message and test: `scripts/publish-npm.sh`, `scripts/test_publish_npm.sh`
+
 ## Verification
 
-`sh scripts/test_publish_npm.sh` -> `publish-npm: ok`, exit 0; actual: `publish-npm: ok`.
+`sh scripts/test_publish_npm.sh` -> `publish-npm: ok`, exit 0; actual: `publish-npm: ok`. Cases: 409 absent and 500-then-409 print "re-run the failed job once" and "release the next patch version" (exit 1); persistent-500 and unreadable-registry cases still print no "next patch version". The re-run claim is the 409-on-listed case (same 409 output, package listed, exit 0).
+
+## Non-goals
+
+No longer in-job wait; no unattested publish (f59).
 
 ## Code review
 
-unix
+- greengate: none — no reviewed file type (a shell script and its test)
+
+<!-- panel: repos=greengate reviewers=backend body-sha=cfe58d74b1e2 -->
