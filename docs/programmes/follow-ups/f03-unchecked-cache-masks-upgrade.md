@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # A cached "unchecked" audit masks a greengate upgrade for an hour
 

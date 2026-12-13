@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # The busy-defers slot handoff test is timing-sensitive
 

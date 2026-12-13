@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # The heartbeat live row overstates its wait bound
 

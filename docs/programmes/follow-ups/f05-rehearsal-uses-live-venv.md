@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # A Python push rehearsal tests against the live checkout's venv
 

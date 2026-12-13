@@ -4,7 +4,7 @@ mode = "afk"
 status = "closed"
 due = "2026-12-03"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Count queue moves seven days after the greengate 5.2.0 install
 

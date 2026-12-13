@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # The journal records holders and hold time
 

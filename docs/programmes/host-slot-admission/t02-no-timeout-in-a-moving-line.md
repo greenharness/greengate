@@ -3,7 +3,7 @@ type = "research"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # A wait times out only when the line stops moving
 

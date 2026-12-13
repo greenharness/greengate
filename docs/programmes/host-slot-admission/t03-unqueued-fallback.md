@@ -3,7 +3,7 @@ type = "grilling"
 mode = "hitl"
 status = "closed"
 blocked_by = ["t02-no-timeout-in-a-moving-line"]
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # What a check does when its wait ends
 

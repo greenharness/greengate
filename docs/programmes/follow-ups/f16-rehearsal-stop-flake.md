@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # `rehearsal::stop_cancels_the_worker_and_removes_its_snapshot` is flaky under load
 

@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "open"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 due = "2026-12-16"
 +++
 # A release bump moves every file the release guard reads

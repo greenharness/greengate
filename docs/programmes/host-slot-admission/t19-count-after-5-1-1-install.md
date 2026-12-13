@@ -4,7 +4,7 @@ mode = "afk"
 status = "closed"
 due = "2026-11-27"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Count the journal 24 hours after the greengate 5.1.1 install
 

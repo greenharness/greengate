@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 due = "2026-12-05"
 +++
 # The venv audit route sends private package names to PyPI

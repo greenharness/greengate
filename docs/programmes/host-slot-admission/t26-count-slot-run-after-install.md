@@ -4,7 +4,7 @@ mode = "afk"
 status = "closed"
 blocked_by = ["t25-release-after-6-0-0"]
 due = "2026-11-29"
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Count `slot run` stalls 24 hours after the t21 release install
 

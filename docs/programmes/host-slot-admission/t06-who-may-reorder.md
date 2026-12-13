@@ -3,7 +3,7 @@ type = "grilling"
 mode = "hitl"
 status = "closed"
 blocked_by = ["t05-reorder-mechanism"]
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # Who may move a job ahead, and how far
 
