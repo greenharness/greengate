@@ -1,0 +1,24 @@
++++
+type = "task"
+mode = "afk"
+status = "open"
+blocked_by = []
+repos = ["greengate"]
++++
+# A failed `publish to npm` burns a version: can it recover?
+
+## Question
+
+The v6.15.1 release run (tag v6.15.1, 2026-12-11) published the GitHub release, crates.io and the Homebrew tap, but its `publish to npm` job failed. A first attempt hit a Sigstore transparency-log 500. A later attempt found `@greenharness/greengate-linux-arm64-gnu@6.15.1` missing from npm while Sigstore had already logged that exact tarball (409), so npm never stored it. The workflow says no re-run can publish it with provenance, so 6.15.1 stays absent from npm and the fix shipped as 6.15.2 (relais #850, greengate#683).
+
+Can `publish to npm` recover from this state without a new version? For example, publish the one missing package without provenance, or retry the store step alone. If not, say why and keep the version burn as the documented path.
+
+## Look at
+
+- greengate run 48761681304 (tag v6.15.1), job `publish to npm`: the first attempt's Sigstore 500 and the later 409.
+- `.github/workflows/release.yaml`, the npm publish step, and what it does when Sigstore already holds the tarball.
+- The `tag-release` skill, and `npm view @greenharness/greengate versions` (6.15.0 is the last version on npm before 6.15.2).
+
+## Answer looks like
+
+A Resolution that decides between two paths: (a) a recovery the workflow can run without a new version, with a test or a dry run that shows it, or (b) the version burn kept as the rule, with the reason. A merged PR for either.
