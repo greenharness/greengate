@@ -34,7 +34,7 @@ asserts the line on the 409-absent case.
 
 ## Verification
 
-`sh scripts/test_publish_npm.sh` passes.
+`sh scripts/test_publish_npm.sh` -> expected `publish-npm: ok`, exit 0; actual: `publish-npm: ok`. On the 409-absent case the script exits 1 and prints "Do not publish it without provenance"; removing that line makes the case fail with `no 'without provenance'`.
 
 ## Code review
 
