@@ -14,7 +14,14 @@ plan-id: p-01M9QEFTEV5VFK9ZDDVVJN1JBS
 📍 greengate · 2 phases · 1 release · next: Phase 1. Panel: backend, lang:rust, tui, unix, po, architect (sonnet).
 **Changed by review:** `adds=contract`; collision-free rotated names (`<at_ms>-<pid>`, link then unlink); budget reads every rotated file in window.
 **Verdicts:** round 1 4 approve-with-changes; round 2 2 approve, 4 approve-with-changes; 14 carried; words 899 → 1214 (×1.35, high/blocking and wrong-statement fixes); remove 0, merge 0.
-📄 Full reviews: below, `## Full reviews (reference)`; codex: not run (drive session).
+📄 Full reviews: below, `## Implementation review
+
+- implementation-review (opus): approve-with-changes, then approve on the delta. Fixed: a budget test over two real rotations, named tests and counts in Verification, legacy file read only. Carried: the rehearsal test does not assert the `slots --json` holder.
+- backend (sonnet): approve-with-changes, then approve. Fixed: the budget reads the live and legacy journals before the rotated ones. Carried: a link-then-unlink-fails test.
+- lang:rust (sonnet): approve-with-changes, then approve. Carried, deliberate: canonicalised twice (idempotent), blind link retry (falls through to an append), one small allocation in `rotated_files`.
+- unix (sonnet): approve-with-changes, then approve. Fixed: both recipes read the same three directories, `LC_ALL=C sort`, `echo` after each file.
+
+## Full reviews (reference)`; codex: not run (drive session).
 
 ## Picture
 
