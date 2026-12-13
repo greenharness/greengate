@@ -16,6 +16,10 @@
 # precisely the file that ends up inside the binary.
 templates/hooks/* text eol=lf
 crates/greengate-runtime/templates/hooks/* text eol=lf
+# The marked CI blocks the binary embeds (`ci_snippets::SNIPPETS`, an
+# `include_str!` each): a CRLF checkout would build a binary whose
+# `ci-snippets` rewrites every block with carriage returns.
+crates/greengate-runtime/templates/ci-snippets/* text eol=lf
 # The 2.3.1 shim the fleet recognises, byte for byte (no .sh: it is frozen,
 # not linted).
 crates/greengate-fleet/src/shim-2.3.1 text eol=lf

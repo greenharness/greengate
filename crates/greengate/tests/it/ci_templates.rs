@@ -201,7 +201,9 @@ fn every_embedded_snippet_equals_the_block_in_both_templates() {
 fn a_changed_byte_in_a_copy_is_reported() {
     use greengate_runtime::ci_snippets::{inspect, Status};
     for (forge, dir) in FORGES {
-        let text = template(forge);
+        // A CRLF checkout (Git for Windows) reads the template with `\r\n`;
+        // the fixture below is written with `\n`.
+        let text = template(forge).replace("\r\n", "\n");
         let clean = inspect(&text, dir).unwrap();
         assert_eq!(clean.found.len(), 6);
         assert!(clean.found.iter().all(|f| f.status == Status::Matches));
