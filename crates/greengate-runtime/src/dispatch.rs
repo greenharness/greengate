@@ -2699,10 +2699,14 @@ fn not_under_warn(
     let mut kept = Vec::new();
     let mut under_warn = Vec::new();
     for name in passed {
-        match checks.iter().find(|c| c.name() == name) {
-            Some(c) if severities.of(*c) == Severity::Warn => under_warn.push(name.clone()),
-            Some(_) => kept.push(name.clone()),
-            None => {}
+        // `passed` is filled from `pre_push_checks` names, so `None` is not
+        // reached today; it stays dropped if that ever changes.
+        let Some(check) = checks.iter().find(|c| c.name() == name) else {
+            continue;
+        };
+        match severities.of(*check) {
+            Severity::Warn => under_warn.push(name.clone()),
+            Severity::Block => kept.push(name.clone()),
         }
     }
     (kept, under_warn)
