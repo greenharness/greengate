@@ -84,6 +84,7 @@ run 1; [ "$rc" = 0 ] || fail "409 on a listed package exited $rc"
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 run 0; [ "$rc" = 1 ] || fail "409 on an absent package exited $rc"
 want_out "Release the next patch version" "409 absent"
+want_out "without provenance" "409 absent"
 [ "$(cat "$tmp/pn")" = 1 ] || fail "409 absent: retried"
 
 # A 500, then a 409 on a package npm does not list: lost (same tarball, same answer).

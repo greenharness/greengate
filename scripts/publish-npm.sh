@@ -12,7 +12,11 @@
 #     version late, so the check is retried);
 #   - Sigstore `(409) an equivalent entry already exists` and NOT listed: the
 #     only lost version. The same tarball gets the same answer forever, so a
-#     new patch version is the way out;
+#     new patch version is the way out. Publishing that one package WITHOUT
+#     provenance is not a way out: it would put an unattested package in a
+#     release whose siblings are attested (an installer cannot tell which
+#     one to trust), and the entry Sigstore holds names bytes npm never
+#     stored. The version burn is the rule (f59);
 #   - a 5xx from the transparency log, or a network error: transient. Retry
 #     with backoff. 6.16.0 met `(500) unexpected result from transparency log`
 #     five times, and 6.15.1 was abandoned on it for nothing.
@@ -110,6 +114,7 @@ while :; do
         echo "::error::$pkg@$ver is NOT on npm, and Sigstore already logs this exact tarball (409)."
         echo "::error::No re-run can publish it with provenance: the tarball is the same, so the log answer is too."
         echo "::error::Release the next patch version; its tarballs are new entries."
+        echo "::error::Do not publish it without provenance: that would leave one unattested package in an attested release."
         exit 1
     fi
     if [ "$transient" = 1 ]; then
