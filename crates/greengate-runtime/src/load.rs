@@ -70,6 +70,25 @@ pub fn read() -> Option<Load> {
     })
 }
 
+/// The five-minute load average over the core count, in thousandths, where
+/// the host can be read: the placement signal of ADR-0024.
+pub fn ratio5_milli() -> Option<u32> {
+    let avg5 = platform::avg5()?;
+    // No core count is no signal: never a guess of one core.
+    let cores = std::thread::available_parallelism().ok()?.get() as f64;
+    Some(ratio_milli(avg5, cores))
+}
+
+/// `avg / cores` in thousandths, saturating; zero cores count as one.
+pub fn ratio_milli(avg: f64, cores: f64) -> u32 {
+    let r = (avg / cores.max(1.0) * 1000.0).round();
+    if r.is_finite() && r >= 0.0 {
+        r.min(f64::from(u32::MAX)) as u32
+    } else {
+        0
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     // libc, which std already links.
@@ -84,11 +103,22 @@ mod platform {
         let n = unsafe { getloadavg_raw(avg.as_mut_ptr(), 3) };
         (n >= 1 && avg[0].is_finite() && avg[0] >= 0.0).then_some(avg[0])
     }
+
+    pub fn avg5() -> Option<f64> {
+        let mut avg = [0f64; 3];
+        // SAFETY: a three-element buffer we own, and we ask for three.
+        let n = unsafe { getloadavg_raw(avg.as_mut_ptr(), 3) };
+        (n >= 2 && avg[1].is_finite() && avg[1] >= 0.0).then_some(avg[1])
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
     pub fn avg1() -> Option<f64> {
+        None
+    }
+
+    pub fn avg5() -> Option<f64> {
         None
     }
 }
@@ -120,6 +150,14 @@ mod tests {
         assert_eq!(scaled_budget(120, load(40.0, 8), 4, None), 480);
         // Zero cores cannot divide by zero.
         assert_eq!(scaled_budget(120, load(2.0, 0), 4, None), 240);
+    }
+
+    #[test]
+    fn the_placement_ratio_is_thousandths_of_load_per_core() {
+        assert_eq!(ratio_milli(6.0, 8.0), 750);
+        assert_eq!(ratio_milli(3.99, 8.0), 499);
+        assert_eq!(ratio_milli(2.0, 0.0), 2000);
+        assert_eq!(ratio_milli(f64::NAN, 8.0), 0);
     }
 
     #[test]
