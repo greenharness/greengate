@@ -151,10 +151,9 @@ fn token_for(
     check: &dyn Check,
 ) -> Option<String> {
     if check.stage() == Stage::PreCommit {
-        if let Some(d) =
-            crate::hooks::run_tests::blocking_commit_decls(settings, &manifest.externals)
-                .into_iter()
-                .find(|d| d.id == check.name())
+        if let Some(d) = crate::hooks::run_tests::paired_commit_decls(settings, &manifest.externals)
+            .into_iter()
+            .find(|d| d.id == check.name())
         {
             return manifest
                 .externals
@@ -176,7 +175,7 @@ fn twin_of(
         return None;
     }
     let short = check.pairing_name();
-    crate::hooks::run_tests::blocking_commit_decls(settings, &manifest.externals)
+    crate::hooks::run_tests::paired_commit_decls(settings, &manifest.externals)
         .into_iter()
         .find(|d| d.script == short)
         .map(|d| d.id)
@@ -465,7 +464,7 @@ fn verdict_ids(
         Stage::PrePush => ids.extend(twin_of(settings, manifest, check)),
         Stage::PreCommit => {
             let declared =
-                crate::hooks::run_tests::blocking_commit_decls(settings, &manifest.externals)
+                crate::hooks::run_tests::paired_commit_decls(settings, &manifest.externals)
                     .into_iter()
                     .any(|d| d.id == check.name());
             if declared {

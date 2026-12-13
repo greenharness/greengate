@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 +++
 # `run --stamp <short name>` misses a skipped commit-time twin
@@ -32,3 +32,11 @@ makes `run --stamp cargo-test` exit 0 on a docs-only tree. Once a release
 carries the fix, file one ticket per repository to move its `relais.toml`
 back to `cargo-test`. If short names should not reach skipped declarations,
 the Resolution says why, and the workaround stays.
+
+## Resolution
+
+gist: a skipped commit-time declaration still pairs with its push twin when stamped by name, so `run --stamp cargo-test` exits 0.
+
+`token_for`, `twin_of` and the PreCommit arm of `verdict_ids` read the new `paired_commit_decls` (the blocking filter without the skip list); stages, `default_gates` and the owed gates keep the skip-aware `blocking_commit_decls`, so a skip still removes the gate from a bare `run --stamp`. Tests in `crates/greengate/tests/it/run_stamp.rs`. Plan: `docs/plans/2026-12-13-stamp-skipped-commit-twin.md`.
+
+Follow-up: once a release carries this, file one ticket per repository (greenbelay, relais, greengate) to move `relais.toml` back from `pre-commit-cargo-test` to `cargo-test`.

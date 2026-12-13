@@ -90,13 +90,37 @@ pub(crate) fn blocking_commit_decls(
     settings: &crate::config::Settings,
     declared: &[crate::manifest::External],
 ) -> Vec<GateDecl> {
+    commit_decls(settings, declared, true)
+}
+
+/// [`blocking_commit_decls`] with the skipped declarations kept: a `skip` line
+/// stops the commit stage running a declaration, but a stamp earned by name
+/// (`run --stamp <short name>`) still pairs it with its push twin and tokens
+/// it (f58). Anything that decides what a stage RUNS or owes uses the
+/// skip-aware form.
+pub(crate) fn paired_commit_decls(
+    settings: &crate::config::Settings,
+    declared: &[crate::manifest::External],
+) -> Vec<GateDecl> {
+    commit_decls(settings, declared, false)
+}
+
+fn commit_decls(
+    settings: &crate::config::Settings,
+    declared: &[crate::manifest::External],
+    honour_skips: bool,
+) -> Vec<GateDecl> {
     // The fast path: pre-commit calls this on every commit to know what to
     // stamp, and most repositories declare nothing — no pre-commit
     // declaration means no git spawns for skips and severity overrides.
     if gate_names_declared(declared).is_empty() {
         return Vec::new();
     }
-    let skips = crate::configured_skips(settings);
+    let skips = if honour_skips {
+        crate::configured_skips(settings)
+    } else {
+        Vec::new()
+    };
     let severities = crate::registry::Overrides::read(settings);
     declared
         .iter()
