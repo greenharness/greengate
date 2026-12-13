@@ -69,6 +69,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 ## Not yet specified
 
+- [f61 placement signal](f61-placement-signal-supersedes-adr-0016.md): relais's homelab-offload t08 has the laptop's load place `platform=any` gates, overturning ADR-0016's executor order; a superseding record and the change, with the x86_64-linux deferral checked against ADR-0013.
+
 ## Out of scope
 
 - Moving the `relais.toml` files of greenbelay, relais and greengate back to `cargo-test`: work in other repositories, gated on a greengate release carrying f58. Filed per repository then, not from this map.
