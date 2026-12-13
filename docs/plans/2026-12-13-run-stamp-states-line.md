@@ -40,8 +40,12 @@ produced a finding a person should see, and only a gate that ran clean under
 
 ## Verification
 
-`cargo test -p greengate --test it run_stamp`; relais unit tests for both
-readers.
+Input: `run --stamp pre-push-advice` on a passing gate set to `warn`.
+Expected: exit 4 and the line `greengate-states {"pre-push-advice":"passed-under-warn"}`.
+Observed: `cargo test -p greengate --test it run_stamp` passed (the warn-pass
+test asserts the line); a unit test pins `state_word` over every `Ended`,
+`NotStamped("warned")` giving `not-stamped`. The relais reader's tests are
+owed by Phase 2 (its own plan).
 
 ## Code review
 

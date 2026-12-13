@@ -707,6 +707,26 @@ pub fn stamps_command(
 mod tests {
     use super::*;
 
+    /// f185: only a push gate that ran clean under `warn` reads as a pass;
+    /// a finding (`warned`) is `not-stamped`.
+    #[test]
+    fn only_a_warn_pass_is_a_passed_under_warn_state() {
+        for (end, word) in [
+            (Ended::Stamped, "stamped"),
+            (Ended::CoveredBy("t".into()), "covered"),
+            (Ended::Failed, "failed"),
+            (Ended::Deferred, "deferred"),
+            (
+                Ended::PassedUnderWarn("passed under warn"),
+                "passed-under-warn",
+            ),
+            (Ended::NotStamped("warned"), "not-stamped"),
+            (Ended::NotStamped("failed, set to warn"), "not-stamped"),
+        ] {
+            assert_eq!(state_word(&end), word);
+        }
+    }
+
     /// The throwaway commit made for a bare tree id is authored by greengate.
     #[test]
     fn a_stamp_commit_is_authored_by_greengate() {

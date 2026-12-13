@@ -75,7 +75,7 @@ const USAGE: &str = concat!(
     "                 (default: every gate the hooks honour a stamp for). Exits 0\n",
     "                 stamped, 1 a gate failed, 2 refused (dirty tree, unknown\n",
     "                 gate), 4 a gate was deferred, could not be judged, or\n",
-    "                 passed under warn (not stamped)\n",
+    "                 passed under warn (not stamped).\n",
     "                 The report ends with one `greengate-states {json}` line,\n",
     "                 gate id to state, for a program to read\n",
     "                 [--quiet | --raw: a captured check's output to a log, one\n",
