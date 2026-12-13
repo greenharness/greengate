@@ -382,7 +382,7 @@ impl Holder {
         Holder {
             pid: std::process::id(),
             tool: tool.to_string(),
-            repo: cwd_repo(),
+            repo: canonical_repo(&cwd_repo()),
             command: command.to_string(),
             session: session_id(),
             started_ms: now_ms(),
@@ -1777,26 +1777,32 @@ pub(crate) fn journal_path_in(
     base.join("greenharness-slots").join(JOURNAL)
 }
 
-/// The journal opened for appending, its directory made (0700) when it is
-/// not the slot directory's own.
+/// [`open_journal_located`] for the journal `path` of slot directory `dir`,
+/// without the path it settled on.
+#[cfg(test)]
+fn open_journal_or_legacy(dir: &Path, path: &Path) -> io::Result<File> {
+    open_journal_located(dir, path).map(|(file, _)| file)
+}
+
+/// The journal `path` of slot directory `dir` opened for appending, its
+/// directory made (0700) when it is not the slot directory's own, with the
+/// path actually opened.
 ///
 /// A state directory that cannot be made or opened (a read-only home, a
 /// sandbox) falls back to `<dir>/waits.jsonl`, which the slot directory
 /// always allows: the journal never costs a slot or a promotion.
-fn open_journal(dir: &Path) -> io::Result<File> {
-    open_journal_or_legacy(dir, &journal_path(dir))
-}
-
-/// [`open_journal`] for the journal `path` of slot directory `dir`.
-fn open_journal_or_legacy(dir: &Path, path: &Path) -> io::Result<File> {
-    open_journal_at(dir, path).or_else(|error| {
-        let legacy = dir.join(JOURNAL);
-        if path == legacy.as_path() {
-            Err(error)
-        } else {
-            open_journal_at(dir, &legacy)
+fn open_journal_located(dir: &Path, path: &Path) -> io::Result<(File, PathBuf)> {
+    match open_journal_at(dir, path) {
+        Ok(file) => Ok((file, path.to_path_buf())),
+        Err(error) => {
+            let legacy = dir.join(JOURNAL);
+            if path == legacy.as_path() {
+                Err(error)
+            } else {
+                open_journal_at(dir, &legacy).map(|file| (file, legacy))
+            }
         }
-    })
+    }
 }
 
 /// The journal `path` of slot directory `dir` opened as it is: a
@@ -1817,19 +1823,36 @@ fn open_journal_at(dir: &Path, path: &Path) -> io::Result<File> {
 /// lives elsewhere: rows an older greengate wrote, and still writes while it
 /// runs. Readers that count rows (the promotion budget) read it too.
 // Kept for good: a state directory that cannot be written falls back to this
-// file ([`open_journal`]), so the budget always reads both.
+// file ([`open_journal_located`]), so the budget always reads both.
 pub(crate) fn legacy_journal(dir: &Path) -> Option<PathBuf> {
     let legacy = dir.join(JOURNAL);
     (journal_path(dir) != legacy).then_some(legacy)
 }
 
-/// `,"repo":"<path>"`: the repository a row is for, JSON-escaped. Empty when
-/// `repo` is: `""` is how [`Holder::repo`] says it does not know.
+/// The canonical form of a `repo` path: `fs::canonicalize` on Unix, converted
+/// lossily, so one checkout is one repository in the journal (`/var` against
+/// `/private/var`, a symlink against its target). A path that cannot be
+/// resolved (a deleted worktree, no permission) is kept as written, so a
+/// reader compares after `realpath` on both sides; elsewhere than Unix the
+/// raw string stands (no `\\?\` paths). `""` stays `""`.
+pub fn canonical_repo(raw: &str) -> String {
+    if raw.is_empty() || !cfg!(unix) {
+        return raw.to_string();
+    }
+    fs::canonicalize(raw).map_or_else(
+        |_| raw.to_string(),
+        |resolved| resolved.to_string_lossy().into_owned(),
+    )
+}
+
+/// `,"repo":"<path>"`: the repository a row is for, in its
+/// [`canonical_repo`] form and JSON-escaped. Empty when `repo` is: `""` is
+/// how [`Holder::repo`] says it does not know.
 pub(crate) fn repo_field(repo: &str) -> String {
     if repo.is_empty() {
         String::new()
     } else {
-        format!(",\"repo\":\"{}\"", escape(repo))
+        format!(",\"repo\":\"{}\"", escape(&canonical_repo(repo)))
     }
 }
 
@@ -1841,15 +1864,148 @@ pub(crate) fn cwd_repo() -> String {
         .unwrap_or_default()
 }
 
-/// Append one line to `waits.jsonl` in a single write. Best-effort.
-// holds-until: t08 finds `waits.jsonl` past 3x its 232-lines-per-12-hours
-// baseline; then rotation becomes its own ticket (the t09 plan's Non-goals).
-// A rotation must keep the last 24 h of `promoted` rows: the promotion
-// budget is counted from them (`reorder::moves_in_window`).
+/// When a journal rotates and how many rotated files it keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rotation {
+    /// The live journal's length, in bytes, at which a writer rotates it.
+    pub limit: u64,
+    /// How many of the newest rotated files are always kept.
+    pub keep: usize,
+}
+
+/// The public rotation: 8 MiB (about 7 weeks of rows), the newest 4 kept.
+const ROTATION: Rotation = Rotation {
+    limit: 8 * 1024 * 1024,
+    keep: 4,
+};
+
+/// The lock a rotating writer takes, beside the journal.
+const ROTATION_LOCK: &str = "waits.lock";
+
+/// A rotated file is removed only when it is beyond the newest `keep` and
+/// older than this: the promotion budget counts `promoted` rows over 24 h,
+/// plus a margin for a clock step.
+const PRUNE_AFTER_MS: u128 = (24 + 1) * 60 * 60 * 1000;
+
+/// The rotated journals of `dir`, `waits.<at_ms>-<pid>.jsonl` (with an
+/// optional `-<n>` after a name collision), as `(at_ms, path)` oldest first.
+/// A stray name (`waits.foo.jsonl`, `waits.jsonl`) is ignored. Shared by the
+/// pruning and the promotion budget.
+pub(crate) fn rotated_files(dir: &Path) -> Vec<(u128, PathBuf)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u128, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let middle = name
+                .to_str()?
+                .strip_prefix("waits.")?
+                .strip_suffix(".jsonl")?;
+            let mut parts = middle.split('-');
+            let at_ms = parts.next()?.parse::<u128>().ok()?;
+            let rest: Vec<&str> = parts.collect();
+            let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+            ((1..=2).contains(&rest.len()) && rest.iter().all(numeric))
+                .then(|| (at_ms, entry.path()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The files the promotion budget reads for `journal` over a window starting
+/// at `since_ms`: its rotated files at or after the window start, the one
+/// rotated just before it, and `journal` itself.
+pub(crate) fn window_files(journal: &Path, since_ms: u128) -> Vec<PathBuf> {
+    let rotated = journal.parent().map(rotated_files).unwrap_or_default();
+    let before = rotated.iter().rposition(|(at, _)| *at < since_ms);
+    rotated
+        .into_iter()
+        .enumerate()
+        .filter(|(i, (at, _))| *at >= since_ms || Some(*i) == before)
+        .map(|(_, (_, path))| path)
+        .chain([journal.to_path_buf()])
+        .collect()
+}
+
+/// Append one line to the journal in a single write. Best-effort.
 fn append_journal(dir: &Path, line: &str) {
-    if let Ok(mut f) = open_journal(dir) {
-        let _ = f.write_all(line.as_bytes()); // best-effort: a lost line costs one sample
-    } // else best-effort: an unopenable log costs one sample, never a slot
+    // best-effort: a lost line costs one sample, an unopenable log never a slot
+    let _ = append_journal_with(dir, line, ROTATION);
+}
+
+/// Append one line to the journal of `dir` in a single write, reporting a
+/// failure to open or write it: the `promoted` row the budget is counted
+/// from must not be lost silently.
+///
+/// When the opened journal is `rotation.limit` bytes or longer, the writer
+/// first rotates it: a non-blocking lock on `waits.lock` beside it (busy:
+/// another writer is rotating, so skip and append), a check that the path
+/// still names the opened file and it is still over the limit, then the file
+/// is moved to `waits.<at_ms>-<pid>.jsonl` (`link` then `unlink`, never over
+/// an existing name), the rotated files beyond the newest `rotation.keep`
+/// that are also older than 24 h plus a margin are removed, and the journal
+/// is reopened. A writer still holding the old descriptor appends to the
+/// rotated file, which readers read. Every rotation step is best-effort: a
+/// failure costs the rotation, never the line. The 24 h condition keeps the
+/// last 24 h of `promoted` rows, which the promotion budget counts
+/// (`reorder::moves_in_window`). The legacy slot-directory file, when
+/// the journal lives elsewhere, is read only and never rotated.
+pub(crate) fn append_journal_with(dir: &Path, line: &str, rotation: Rotation) -> io::Result<()> {
+    let journal = journal_path(dir);
+    let (mut file, opened) = open_journal_located(dir, &journal)?;
+    if opened == journal && file.metadata().is_ok_and(|m| m.len() >= rotation.limit) {
+        if let Some(fresh) = rotate(&journal, &file, rotation) {
+            file = fresh;
+        }
+    }
+    file.write_all(line.as_bytes())
+}
+
+/// Rotate `journal`, opened as `file`, when this writer wins the lock and the
+/// file is still the journal and still over the limit; the file to append to
+/// instead of `file`, or `None` to append to `file` as it is.
+fn rotate(journal: &Path, file: &File, rotation: Rotation) -> Option<File> {
+    let directory = journal.parent()?;
+    let _lock = platform::try_lock(&directory.join(ROTATION_LOCK)).ok()??;
+    let reopen = || OpenOptions::new().create(true).append(true).open(journal);
+    let opened = platform::file_key(&file.metadata().ok()?);
+    if platform::path_key(journal) != Some(opened) {
+        // Another writer rotated first: append to the new journal.
+        return reopen().ok();
+    }
+    if file.metadata().ok()?.len() < rotation.limit {
+        return None;
+    }
+    let at_ms = now_ms();
+    let pid = std::process::id();
+    let target = [
+        directory.join(format!("waits.{at_ms}-{pid}.jsonl")),
+        directory.join(format!("waits.{at_ms}-{pid}-1.jsonl")),
+    ]
+    .into_iter()
+    .find(|candidate| fs::hard_link(journal, candidate).is_ok())?;
+    if fs::remove_file(journal).is_err() {
+        // best-effort: undo the link so no duplicate stays
+        let _ = fs::remove_file(&target);
+        return None;
+    }
+    prune_rotated(directory, rotation.keep, at_ms);
+    reopen().ok()
+}
+
+/// Remove the rotated files of `dir` beyond the newest `keep` that are older
+/// than [`PRUNE_AFTER_MS`] at `now_ms`. Best-effort.
+fn prune_rotated(dir: &Path, keep: usize, now_ms: u128) {
+    let rotated = rotated_files(dir);
+    let beyond = rotated.len().saturating_sub(keep);
+    for (at_ms, path) in rotated.into_iter().take(beyond) {
+        if at_ms.saturating_add(PRUNE_AFTER_MS) < now_ms {
+            let _ = fs::remove_file(path); // best-effort: a file left costs disk, not rows
+        }
+    }
 }
 
 /// The slots held now and the jobs of the distinct leases holding them, from
@@ -4000,6 +4156,190 @@ mod tests {
                 .find(|(key, _)| *key == k)
                 .map(|(_, v)| std::ffi::OsString::from(*v))
         }
+    }
+
+    /// A directory made fresh, with `link` a symlink to `target` inside it.
+    fn linked_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = scratch(tag);
+        let target = base.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        (base, target, link)
+    }
+
+    #[test]
+    fn canonical_repo_resolves_a_symlinked_directory_and_keeps_the_rest() {
+        let (base, target, link) = linked_dirs("canonical-repo");
+        assert_eq!(
+            canonical_repo(link.to_str().unwrap()),
+            fs::canonicalize(&target).unwrap().to_string_lossy()
+        );
+        let gone = base.join("deleted");
+        assert_eq!(
+            canonical_repo(gone.to_str().unwrap()),
+            gone.to_str().unwrap()
+        );
+        assert_eq!(canonical_repo(""), "");
+    }
+
+    #[test]
+    fn a_journal_row_from_a_symlinked_directory_carries_the_canonical_target() {
+        let (base, target, link) = linked_dirs("canonical-row");
+        let dir = base.join("slots");
+        safe_dir(&dir).unwrap();
+        let context = WaitContext {
+            repo: link.to_str(),
+            ..WaitContext::default()
+        };
+        record_wait_named(&dir, "t", context, 1, None, 0, "admitted");
+        let rows = journal(&dir);
+        let want = format!(
+            ",\"repo\":\"{}\"",
+            escape(&fs::canonicalize(&target).unwrap().to_string_lossy())
+        );
+        assert!(rows.iter().any(|r| r.contains(&want)), "{rows:?}");
+    }
+
+    fn rows_in(dir: &Path) -> usize {
+        let mut files: Vec<PathBuf> = rotated_files(dir).into_iter().map(|(_, p)| p).collect();
+        files.push(dir.join(JOURNAL));
+        files
+            .iter()
+            .filter_map(|f| fs::read_to_string(f).ok())
+            .map(|t| t.lines().count())
+            .sum()
+    }
+
+    fn row(n: usize) -> String {
+        format!("{{\"at_ms\":{n},\"outcome\":\"admitted\"}}\n")
+    }
+
+    /// A rotated file named `at_ms`, holding one row.
+    fn seed_rotated(dir: &Path, at_ms: u128) {
+        fs::write(dir.join(format!("waits.{at_ms}-1.jsonl")), row(0)).unwrap();
+    }
+
+    fn rotation_dir(tag: &str) -> PathBuf {
+        let dir = scratch(tag);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_journal_over_the_limit_rotates_and_keeps_every_row() {
+        let dir = rotation_dir("rotate");
+        let small = Rotation {
+            limit: 100,
+            keep: 4,
+        };
+        for n in 0..12 {
+            append_journal_with(&dir, &row(n), small).unwrap();
+        }
+        let rotated = rotated_files(&dir);
+        assert!(!rotated.is_empty(), "no rotation happened");
+        assert_eq!(rows_in(&dir), 12);
+        for (_, path) in &rotated {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.contains(&format!("-{}", std::process::id())), "{name}");
+            for line in fs::read_to_string(path).unwrap().lines() {
+                assert!(
+                    line.starts_with("{\"at_ms\":") && line.ends_with('}'),
+                    "{line}"
+                );
+            }
+        }
+        assert!(fs::metadata(dir.join(JOURNAL)).unwrap().len() < 200);
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_four_that_are_old_and_every_one_inside_the_window() {
+        let dir = rotation_dir("prune-old");
+        for at in 1..=6 {
+            seed_rotated(&dir, at);
+        }
+        fs::write(dir.join(JOURNAL), row(1)).unwrap();
+        append_journal_with(&dir, &row(2), Rotation { limit: 1, keep: 4 }).unwrap();
+        let kept: Vec<u128> = rotated_files(&dir).iter().map(|(at, _)| *at).collect();
+        assert_eq!(kept.len(), 4, "{kept:?}");
+        assert!(kept.iter().all(|at| *at > 3), "{kept:?}");
+
+        let dir = rotation_dir("prune-window");
+        let now = now_ms();
+        for at in 1..=5 {
+            seed_rotated(&dir, now - at);
+        }
+        fs::write(dir.join(JOURNAL), row(1)).unwrap();
+        append_journal_with(&dir, &row(2), Rotation { limit: 1, keep: 4 }).unwrap();
+        assert_eq!(rotated_files(&dir).len(), 6);
+    }
+
+    #[test]
+    fn a_busy_rotation_lock_skips_rotation_and_still_appends() {
+        let dir = rotation_dir("busy");
+        fs::write(dir.join(JOURNAL), row(1)).unwrap();
+        let _held = platform::try_lock(&dir.join(ROTATION_LOCK))
+            .unwrap()
+            .unwrap();
+        append_journal_with(&dir, &row(2), Rotation { limit: 1, keep: 4 }).unwrap();
+        assert!(rotated_files(&dir).is_empty());
+        assert_eq!(rows_in(&dir), 2);
+    }
+
+    #[test]
+    fn a_journal_replaced_since_it_was_opened_is_reopened() {
+        let dir = rotation_dir("inode");
+        let path = dir.join(JOURNAL);
+        fs::write(&path, row(1)).unwrap();
+        let old = OpenOptions::new().append(true).open(&path).unwrap();
+        fs::rename(&path, dir.join("waits.5-5.jsonl")).unwrap();
+        fs::write(&path, row(2)).unwrap();
+        let fresh = rotate(&path, &old, Rotation { limit: 1, keep: 4 }).unwrap();
+        let mut fresh = fresh;
+        fresh.write_all(row(3).as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        assert_eq!(rotated_files(&dir).len(), 1);
+    }
+
+    #[test]
+    fn stray_names_are_not_rotated_files() {
+        let dir = rotation_dir("stray");
+        for name in [
+            "waits.foo.jsonl",
+            "waits.jsonl",
+            "waits.lock",
+            "waits.12.jsonl.bak",
+            "waits.-5.jsonl",
+            "waits.1-2-3-4.jsonl",
+            "waits.7-x.jsonl",
+        ] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        seed_rotated(&dir, 9);
+        fs::write(dir.join("waits.3-4-1.jsonl"), "").unwrap();
+        let at: Vec<u128> = rotated_files(&dir).iter().map(|(a, _)| *a).collect();
+        assert_eq!(at, vec![3, 9]);
+    }
+
+    #[test]
+    fn the_window_reads_the_rotations_inside_it_and_the_one_before() {
+        let dir = rotation_dir("window");
+        for at in [10, 20, 30, 40] {
+            seed_rotated(&dir, at);
+        }
+        let names: Vec<String> = window_files(&dir.join(JOURNAL), 25)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "waits.20-1.jsonl",
+                "waits.30-1.jsonl",
+                "waits.40-1.jsonl",
+                "waits.jsonl"
+            ]
+        );
     }
 
     #[test]

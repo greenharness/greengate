@@ -10,11 +10,11 @@
 //! journalled as a `promoted` row with its reason.
 
 use super::{
-    append_journal, cwd_repo, escape, journal_path, legacy_journal, open_journal, platform, raw,
-    repo_field, ticket_parts, unescape, Holder,
+    append_journal, append_journal_with, cwd_repo, escape, journal_path, legacy_journal, platform,
+    raw, repo_field, ticket_parts, unescape, window_files, Holder, ROTATION,
 };
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -635,12 +635,20 @@ fn judge(
 /// journal row begins so, and a best-effort writer's cut-short line would
 /// otherwise swallow the row appended after it.
 fn moves_in_window(dir: &Path, session: &str, since_ms: u128) -> io::Result<Vec<u128>> {
-    // The journal, then the legacy one an older greengate still writes.
-    let paths: Vec<PathBuf> = [Some(journal_path(dir)), legacy_journal(dir)]
+    // The live journal and the legacy one an older greengate still writes are
+    // read first, the rotated files of the window after: a rotation between
+    // the two reads then shows a row twice (refusing a move too early), never
+    // not at all (allowing one the budget should refuse).
+    let journal = journal_path(dir);
+    let mut paths = vec![journal.clone()];
+    paths.extend(legacy_journal(dir));
+    let mut moves = moves_in_files(&paths, session, since_ms)?;
+    let rotated: Vec<PathBuf> = window_files(&journal, since_ms)
         .into_iter()
-        .flatten()
+        .filter(|path| *path != journal)
         .collect();
-    moves_in_files(&paths, session, since_ms)
+    moves.extend(moves_in_files(&rotated, session, since_ms)?);
+    Ok(moves)
 }
 
 /// [`moves_in_window`] over these journal files, rows summed: a missing file
@@ -717,17 +725,18 @@ fn record_refusal(dir: &Path, request: &Promote<'_>, now: u128, refused: &Refuse
     }
 }
 
-/// Append one line to `waits.jsonl` in a single write, reporting failure:
-/// the `promoted` row the budget is counted from must not be lost silently.
+/// Append one line to the journal in a single write, rotating it by size as
+/// [`append_journal_with`] says, reporting failure: the `promoted` row the
+/// budget is counted from must not be lost silently.
 fn append_strict(dir: &Path, line: &str) -> io::Result<()> {
-    let mut file = open_journal(dir)?;
-    file.write_all(line.as_bytes())
+    append_journal_with(dir, line, ROTATION)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::{find_ticket, now_ms, ticket_json, Holder, Lease, Poll, Sizing, Waiter};
     use super::*;
+    use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const ME: &str = "session-me-0001";
@@ -928,6 +937,28 @@ mod tests {
         // One file without a trailing newline does not swallow the next file's row.
         fs::write(&old, row(10).trim_end()).unwrap();
         assert_eq!(moves_in_files(&[old, new], ME, 0).unwrap().len(), 2);
+    }
+
+    /// Two rotations inside the window: the budget still counts every
+    /// `promoted` row, in the rotated files and in the live journal.
+    #[test]
+    fn the_budget_counts_promoted_rows_across_two_rotations() {
+        use super::super::{append_journal_with, rotated_files, Rotation};
+        let d = scratch("budget-rotations");
+        fs::create_dir_all(&d).unwrap();
+        let small = Rotation { limit: 1, keep: 4 };
+        let since = now_ms();
+        for _ in 0..3 {
+            let row = format!(
+                "{{\"at_ms\":{},\"tool\":\"t\",\"pid\":1,\"session\":\"{ME}\",\"outcome\":\"promoted\"}}\n",
+                now_ms()
+            );
+            append_journal_with(&d, &row, small).unwrap();
+            // Distinct rotated names: each rotation is named by its millisecond.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(rotated_files(&d).len(), 2, "two rotations");
+        assert_eq!(moves_in_window(&d, ME, since).unwrap().len(), 3);
     }
 
     /// The same move to 1: the old `unwrap_or(0)` read a lost ticket as the

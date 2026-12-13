@@ -493,6 +493,74 @@ fn snapshot_prepare_is_told_the_source_worktree() {
     assert!(note(&r, "HEAD").contains("pre-push-suite"));
 }
 
+/// A push rehearsal started from a worktree reached through a symlink
+/// journals the source worktree's canonical path as `repo`, not the
+/// snapshot's: one checkout is one repository in the journal.
+#[test]
+#[cfg(unix)]
+fn a_rehearsal_journals_the_source_worktrees_canonical_path() {
+    use std::os::unix::fs::PermissionsExt;
+    if missing("node") {
+        return;
+    }
+    let r = Repo::new();
+    r.stage("gate.js", "process.exit(0);\n");
+    r.stage("a.txt", "seed\n");
+    r.commit("chore: base");
+    let base = head(&r);
+    r.stage(
+        "amont.conf",
+        "pre-push    suite  *.txt  block  heavy node gate.js\n",
+    );
+    r.commit("chore: the gate");
+    trust_and_install(&r);
+    r.git(&["checkout", "-q", "--no-track", "-b", "feat/x"]);
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    r.stage("a.txt", "hello\n");
+    r.commit("feat: something to push");
+
+    let scratch =
+        std::env::temp_dir().join(format!("greengate-rehearsal-repo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch); // a stale scratch directory is replaced
+    let slots = scratch.join("slots");
+    std::fs::create_dir_all(&slots).unwrap();
+    std::fs::set_permissions(&slots, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let link = scratch.join("link");
+    std::os::unix::fs::symlink(&r.dir, &link).unwrap();
+
+    let mut cmd = crate::common::amont_cmd();
+    cmd.arg("rehearse")
+        .arg("--wait")
+        .current_dir(&link)
+        .stdin(Stdio::null());
+    Repo::strip_git_env_impl(&mut cmd);
+    cmd.env("GIT_CONFIG_GLOBAL", r.dir.join("fake-gitconfig"))
+        .env("GREENHARNESS_SLOT_DIR", &slots)
+        .env("GREENGATE_HOST_SLOTS", "1");
+    let out = cmd.output().expect("run amont rehearse");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+
+    let journal = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
+    let want = format!(
+        "\"repo\":\"{}\"",
+        std::fs::canonicalize(&r.dir).unwrap().display()
+    );
+    let rows: Vec<&str> = journal
+        .lines()
+        .filter(|l| l.contains("\"rehearsal\":true"))
+        .collect();
+    assert!(!rows.is_empty(), "no rehearsal row in:\n{journal}\n{said}");
+    for row in rows {
+        assert!(row.contains(&want), "want {want} in {row}");
+    }
+    let _ = std::fs::remove_dir_all(&scratch); // best-effort: scratch under the temp dir
+}
+
 /// A release commit bumps `Cargo.toml` and `Cargo.lock` and no `.rs` file.
 /// `cargo test` runs for it, so the rehearsal must run it too, and the push
 /// must then skip it on the stamp. Before, the built-in declared `.rs` only:
