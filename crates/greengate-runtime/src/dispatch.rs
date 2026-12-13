@@ -1456,7 +1456,8 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
     // What actually PASSED, for the attestation at the bottom. `Warned` and
     // `Unavailable` stay out — "could not run" is not "passed" — and a
     // commit-time-gated pair counts, because its stamps say the check ran on
-    // every pushed tree.
+    // every pushed tree. A pass under `warn` is collected here and dropped at
+    // the attestation (f168, `not_under_warn`).
     let mut passed: Vec<String> = Vec::new();
     // Accumulated rather than written per check: one append at the end costs a
     // single file open, and the loop below can leave early.
@@ -2174,6 +2175,18 @@ pub fn pre_push(ctx: &Ctx) -> Verdict {
             .map(|a| a.to_string_lossy().into_owned())
             .unwrap_or_default();
         let changed = crate::pushrefs::changed_files(ctx.push.get());
+        // A pass under `warn` is not attested (f168), for the reason it is
+        // not stamped (f129): an advisory gate may read more than the tree,
+        // and the attestation is keyed by tree and never expires. Filtered
+        // before the partition, so a cluster-judged warn pass is dropped too.
+        let (passed, under_warn) = not_under_warn(&pre_push_checks, &severities, &passed);
+        if !under_warn.is_empty() {
+            crate::hooks::common::say(&crate::tree_lint::fit_line(
+                "  not attested (warn): ",
+                &under_warn.join(" "),
+                " — CI will run",
+            ));
+        }
         // Only local passes enter the laptop's attestation (ADR-0016); the
         // cluster's go to the linux block, which `attest_push` narrows per tip
         // to the trees the cluster actually judged.
@@ -2674,6 +2687,31 @@ impl TipWitness {
     }
 }
 
+/// Of the checks that passed, the ones not under `warn` (kept), and the names
+/// of those dropped because they are (f168). A name no check answers to is
+/// dropped without being listed: not attesting costs a redundant CI run,
+/// never a skipped one, and listing it would call it a warn gate.
+fn not_under_warn(
+    checks: &[&dyn Check],
+    severities: &Overrides,
+    passed: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut under_warn = Vec::new();
+    for name in passed {
+        // `passed` is filled from `pre_push_checks` names, so `None` is not
+        // reached today; it stays dropped if that ever changes.
+        let Some(check) = checks.iter().find(|c| c.name() == name) else {
+            continue;
+        };
+        match severities.of(*check) {
+            Severity::Warn => under_warn.push(name.clone()),
+            Severity::Block => kept.push(name.clone()),
+        }
+    }
+    (kept, under_warn)
+}
+
 fn attestable(checks: &[&dyn Check], passed: &[String], changed: &[String]) -> Vec<String> {
     checks
         .iter()
@@ -2892,6 +2930,36 @@ mod tests {
         // A check that did NOT pass is never vouched for, whatever its scope.
         let only_rust_passed = vec!["pre-push-cargo-test".to_string()];
         assert!(attestable(&checks, &only_rust_passed, &changed).is_empty());
+    }
+
+    /// f168: a pass under `warn` is not attested, whether the gate declares
+    /// `warn` or is downgraded to it; a name no check answers to is dropped
+    /// and not listed.
+    #[test]
+    fn a_pass_under_warn_is_not_attested() {
+        let block = stub("pre-push-lint", Severity::Block);
+        let warn = stub("pre-push-suite", Severity::Warn);
+        let downgraded = stub("pre-push-other", Severity::Block);
+        let checks: Vec<&dyn Check> = vec![&block, &warn, &downgraded];
+        let passed: Vec<String> = [
+            "pre-push-lint",
+            "pre-push-suite",
+            "pre-push-other",
+            "pre-push-gone",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+        let (kept, under_warn) = not_under_warn(&checks, &none(), &passed);
+        assert_eq!(kept, vec!["pre-push-lint", "pre-push-other"]);
+        assert_eq!(under_warn, vec!["pre-push-suite"]);
+
+        let overrides =
+            Overrides::from_config(Some("greengate.severity.pre-push-other warn\n".into()));
+        let (kept, under_warn) = not_under_warn(&checks, &overrides, &passed);
+        assert_eq!(kept, vec!["pre-push-lint"]);
+        assert_eq!(under_warn, vec!["pre-push-suite", "pre-push-other"]);
     }
 
     /// No overrides configured. `report` takes them as a VALUE now, so its

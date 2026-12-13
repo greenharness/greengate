@@ -149,8 +149,10 @@ pub fn key_move_hint_in(home: &Path) -> Option<String> {
 ///
 /// `gates` is what the dispatcher saw actually PASS — `Warned` and
 /// `Unavailable` never appear in it, because "could not run" is not
-/// "passed". Empty means nothing testlike ran, and an attestation listing
-/// no gates would be a signed way of saying nothing.
+/// "passed", and neither does a pass under `warn` (f168: its verdict may
+/// read more than the tree, and an attestation never expires).
+/// Empty means nothing testlike ran, and an attestation listing no gates
+/// would be a signed way of saying nothing.
 ///
 /// `cluster_gates` are the attestable `platform=any` gates the cluster passed
 /// (ADR-0016). Each pushed tip gets, besides the laptop's block, a second

@@ -1,0 +1,1 @@
+A pre-push gate that passes under `warn` is no longer named in the CI attestation, so CI runs its job instead of skipping it on a signed, never-expiring record (the reason a warn pass earns no stamp, f129). The push prints `not attested (warn): <gates> — CI will run` when it drops one.

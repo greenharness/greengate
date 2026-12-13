@@ -237,7 +237,12 @@ hold:
 3. the step's own gate is **named** in `gates`. The list holds only checks
    that PASSED — `Warned` and `Unavailable` never appear, because "could
    not run" is not "passed" — so a CI step with no local mirror (an e2e
-   suite, an image build) is never skippable by construction;
+   suite, an image build) is never skippable by construction. A push gate
+   that passed under `warn` is left out too, and the push says
+   `not attested (warn): … — CI will run`: an advisory gate may read more
+   than the tree (decisions' `follow-ups` gate reads `origin/main`), and an
+   attestation never expires. A tree gate is listed from its commit-time
+   proof, as before;
 4. the attestation's **platform** is the platform asking. A pass is a pass
    *on something*.
 
