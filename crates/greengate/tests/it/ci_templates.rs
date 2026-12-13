@@ -970,3 +970,142 @@ fn only_a_verified_ci_main_js_ships_the_release() {
         }
     }
 }
+
+/// The ref of an action line (`uses: <ref>` or `- uses: <ref>`), or `None`
+/// for any other line. Matched on the key, not a substring: the templates'
+/// `statuses: write` lines contain `uses:`.
+fn action_ref(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let key = trimmed
+        .strip_prefix("- ")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    Some(key.strip_prefix("uses:")?.trim())
+}
+
+/// `text` without the quotes YAML allows around a scalar.
+fn unquote(text: &str) -> &str {
+    text.trim().trim_matches(['"', '\''])
+}
+
+/// Whether `reference` is `<owner>/<repo>[/<path>]@<40 lowercase hex> # vX.Y.Z`,
+/// quotes allowed around the part before the comment.
+fn pinned(reference: &str) -> bool {
+    let Some((action, comment)) = reference.split_once(" # ") else {
+        return false;
+    };
+    let Some((name, sha)) = unquote(action).rsplit_once('@') else {
+        return false;
+    };
+    let sha_ok = sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let tag_ok = comment.trim().strip_prefix('v').is_some_and(|version| {
+        let mut parts = 0;
+        version.split('.').all(|part| {
+            parts += 1;
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+        }) && parts == 3
+    });
+    name.contains('/') && sha_ok && tag_ok
+}
+
+/// Every action a template (or the docs' copy of one) names is pinned to a
+/// commit sha with its exact tag as a comment, so a repository that copies
+/// it runs the code it copied, not whatever the tag points at later.
+#[test]
+fn every_template_action_is_pinned_by_sha() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for forge in std::fs::read_dir(root.join("templates/ci")).unwrap() {
+        let forge = forge.unwrap().path();
+        if !forge.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&forge).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "yaml" || e == "yml") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    // A floor, so an emptied or moved directory cannot pass with nothing read.
+    assert!(
+        files.len() >= 8,
+        "found {} templates under templates/ci, expected at least 8",
+        files.len()
+    );
+    files.push(root.join("docs/ci.md"));
+
+    let mut scanned = 0;
+    let mut offenders = Vec::new();
+    for template_path in &files {
+        let text = std::fs::read_to_string(template_path)
+            .unwrap_or_else(|e| panic!("{}: {e}", template_path.display()));
+        for (index, line) in text.lines().enumerate() {
+            let Some(reference) = action_ref(line) else {
+                continue;
+            };
+            let bare = unquote(reference);
+            if bare.starts_with("./") || bare.starts_with("docker://") {
+                continue;
+            }
+            scanned += 1;
+            if !pinned(reference) {
+                let shown = template_path.strip_prefix(&root).unwrap_or(template_path);
+                offenders.push(format!(
+                    "{}:{}: {}",
+                    shown.display(),
+                    index + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    // A floor, so a matcher that stops matching cannot pass with nothing read.
+    assert!(
+        scanned >= 30,
+        "scanned only {scanned} action lines, expected at least 30"
+    );
+    assert!(
+        offenders.is_empty(),
+        "{} action line(s) not pinned by sha:\n{}\n\nexpected: uses: <owner>/<repo>[/<path>]@<40 hex sha> # vX.Y.Z\n\
+         read the sha with: git ls-remote --tags <host>/<owner>/<repo> 'refs/tags/vX.Y.Z'\n\
+         (the repository is the action's first two path segments: actions/cache/restore is actions/cache)",
+        offenders.len(),
+        offenders.join("\n")
+    );
+}
+
+#[test]
+fn the_pin_check_reads_the_key_not_a_substring() {
+    assert_eq!(
+        action_ref("      statuses: write # greensummit/push-gate"),
+        None
+    );
+    assert_eq!(
+        action_ref("      - uses: actions/checkout@v4"),
+        Some("actions/checkout@v4")
+    );
+    assert!(!pinned("actions/checkout@v4"));
+    assert!(!pinned(
+        "@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0"
+    ));
+    assert!(!pinned(
+        "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0.1"
+    ));
+    assert!(!pinned(
+        "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    ));
+    assert!(!pinned(
+        "actions/checkout@11D5960A326750D5838078E36CF38B85AF677262 # v4.4.0"
+    ));
+    assert!(!pinned(
+        "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4"
+    ));
+    assert!(pinned(
+        "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0"
+    ));
+    assert!(pinned(
+        "https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0"
+    ));
+}
