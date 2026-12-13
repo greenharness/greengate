@@ -271,7 +271,7 @@ line that is committed and reviewed like any other:
 
 ```yaml
 - id: attest
-  uses: greenharness/greensummit@v2
+  uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
   with:
     platform: any
 ```
@@ -472,7 +472,7 @@ attested as `tree-<name>`:
 
 ```yaml
 - id: attest
-  uses: greenharness/greensummit@v2
+  uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
   with:
     anywhere: tree-eslint     # formatting and lint do not depend on the platform
 
