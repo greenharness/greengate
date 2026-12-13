@@ -62,7 +62,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-13: f58 closed (greengate#710, merged 2026-12-13; unreleased, ships with the next greengate release). Its follow-up waits on that release, so it is not filed yet: once a release carries the fix, file one ticket per repository (greenbelay, relais, greengate) to move `relais.toml` back from `pre-commit-cargo-test` to `cargo-test`.
 
-2026-12-13: filed f59 (a failed `publish to npm` burns a version: can it recover without one?) and f60 (the post-release npm check reads the registry at once; npm listed 6.15.2 about two minutes after publish), from relais programme f81 (relais #850; greengate 6.15.2 on npm). Next, in order: f59, then f60.
+2026-12-13: filed f59 (a failed `publish to npm` burns a version: can it recover without one?) and f60 (a read of npm right after publish saw the old version; npm listed 6.15.2 about two minutes after the publish job ended), from relais programme f81 (relais #850; greengate 6.15.2 on npm). Next, in order: f59, then f60.
 
 ## Not yet specified
 
