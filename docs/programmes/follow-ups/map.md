@@ -23,6 +23,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f55 tree-parity skipped step](f55-tree-parity-skipped-step.md): tree-parity also compares a step skipped on a built-in test gate with the blocking `pre-commit` declaration the gate defers to, and warns on a difference. greengate#695, unreleased.
 - [f56 failed gate did not block](f56-failed-gate-did-not-block.md): a `failed` owed gate blocks a land only when declared `block`; a `warn` gate that fails is shown and the land goes through (relais PR 870's probe gate is `warn`). `docs/configuration.md` says so; no code change. greengate#698.
 - [f58 stamp skipped twin](f58-stamp-skipped-commit-twin.md): `token_for`, `twin_of` and the PreCommit arm of `verdict_ids` pair a skipped commit-time declaration with its push twin (`paired_commit_decls`), so `run --stamp cargo-test` exits 0 on a docs-only tree; stages, `default_gates` and owed gates keep the skip. greengate#710, unreleased.
+- [f60 post-release npm check](f60-post-release-npm-check-retries.md): no greengate change. The immediate npm read is step 5 of the user's `tag-release` skill, a single `npm view` right after the run's `conclusion` check; its retry bound is 5 minutes, every 10 s, a timeout meaning "not yet published". greengate#714, merged 2026-12-13.
 
 ## Handoff
 
@@ -64,8 +65,11 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-13: filed f59 (a failed `publish to npm` burns a version: can it recover without one?) and f60 (a read of npm right after publish saw the old version; npm listed 6.15.2 about two minutes after the publish job ended), from relais programme f81 (relais #850; greengate 6.15.2 on npm). Next, in order: f59, then f60.
 
+2026-12-13: f60 closed (greengate#714, merged 2026-12-13; no greengate change: the immediate npm read is the user's `tag-release` skill step 5, outside any repository). Its one follow-up is the step 5 retry wording in `~/.claude/skills/tag-release/SKILL.md`, which no repository versions, so it is out of scope here (below). Nothing else is open on f60.
+
 ## Not yet specified
 
 ## Out of scope
 
 - Moving the `relais.toml` files of greenbelay, relais and greengate back to `cargo-test`: work in other repositories, gated on a greengate release carrying f58. Filed per repository then, not from this map.
+- The `tag-release` skill's step 5 (`npm view <pkg>@<version>`) retrying for up to 5 minutes, every 10 s, a timeout meaning "not yet published" (f60's Resolution): the file is `~/.claude/skills/tag-release/SKILL.md`, a user-global file that no repository versions, so no greengate PR can change it. The person makes that one-line edit.
