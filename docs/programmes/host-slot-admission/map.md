@@ -101,6 +101,9 @@ Steps left to the person: none.
   2026-12-11 held 8 days (from 12-03): enough for a workday; whether a
   seven-day count can rely on it is still open (t32, t08).
 
+- Whether the hook rows in `waits.jsonl` (`host_slots.rs`) should carry `why`
+  as `slot run` timeout rows do since t39; they do not yet.
+
 - Whether outside load the queue does not own (many agent sessions, swap
   pressure) needs its own defence beyond the load test, such as memory pressure
   as an admission input.
