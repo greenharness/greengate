@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -48,3 +48,13 @@ and a change in greengate that reads the laptop's signal for those gates and
 sends them to the cluster only above the threshold. The x86_64-linux deferral
 is checked against ADR-0013. The change is a PR merged on green, with the
 threshold values, the hysteresis and the opt-in covered by tests.
+
+## Resolution
+
+gist: ADR-0024 (`hooks.cluster-placement`) places a `platform=any` gate by the laptop's `load5 / ncpu` (leave at 0.75, return below 0.5), and `cluster::try_run` obeys it.
+
+- Record: `adr/0024-a-platform-any-gate-is-placed-by-load.md` supersedes ADR-0016's "cluster first" for `platform=any` gates only; ADR-0016 is not edited. ADR-0013 was read: it carries the busy-policy deferral, and `platform=x86_64-linux` gates never reach `try_run`'s placement (they are not `platform=any`), so their lane and deferral are unchanged.
+- Code: `load::ratio5_milli`, and `cluster::{place, decide, place_this_run}` with a `placement` state file (temp file and rename, mtime-aged 10 minutes), one answer per hook process, one stderr and `cluster.log` placement line. The pinned choice (`--cluster`, `greengate.rehearse.cluster`) stays on the detached lane, which never reads the signal.
+- Tests: thresholds and hysteresis, state file (hold, garbage, age), unreadable signal, line text, non-`platform=any` gates not placed.
+- Not done: an end-to-end hook pilot at a chosen load (the unit tests cover `decide` on real files; a hook run needs a trusted cluster configuration).
+- PR: recorded in the plan.

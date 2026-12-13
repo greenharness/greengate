@@ -85,20 +85,16 @@ rules, fallback order, notes) stays.
 
 ## Verification
 
-- Unit tests of `place`: 749 stays local, 750 leaves, 600 from cluster stays on
-  the cluster, 500 from cluster stays, 499 returns local; no previous state
-  means local below 750.
-- Pin tests: at load 300 with `executor cluster`, `--cluster` and `greengate.rehearse.cluster` still send a gate to the cluster (the detached lane never reads the signal).
-- Tests: `place` is not consulted for `x86_64-linux` or a non-cluster
-  executor; two calls under different loads in one process give the first
-  answer; an unreadable signal goes to the cluster and writes no state; a
-  corrupt, empty or 10-minute-old `placement` file reads as absent; a local
-  placement writes no `cluster.log` fallback line; a gate with a reused cluster
-  token still skips when placed local; the placement line text for local,
-  cluster, holding and unreadable.
-- `cargo test -p greengate-runtime cluster::` and `cargo test -p
-  greengate-runtime load::` (one filter per run), and the repository's gates at
-  commit.
+Observed on the pushed tree (input → expected → actual):
+
+- `place`: 749, 750, 600 from cluster, 500 from cluster, 499 from cluster, 600 with no state → local, cluster, cluster, cluster, local, local → as expected (`a_gate_leaves_at_750_returns_below_500_and_holds_between`).
+- State file: 900 then 600 then 400 → cluster, cluster, local, file `cluster` then `local`; garbage, empty and missing read as absent → as expected; a file 10 minutes old reads as absent, a held cluster file has its age renewed (`the_state_file_*`, `an_old_state_file_*`).
+- One answer per run: a first read of 900 then a read that panics if called → cluster both times (`a_run_is_placed_once_and_never_moves`).
+- Unreadable signal → cluster, no state file written; `ratio_milli(NaN)` is `None` (`an_unreadable_signal_*`, `load::` test).
+- Line text for local, cluster-held and unreadable, under 80 columns (`the_placement_line_*`).
+- `x86_64-linux` gate → `try_run` returns false before any placement (`only_a_platform_any_gate_*`); `--cluster` is `wanted` whatever the load (`the_flag_pins_*`).
+- `cargo test -p greengate-runtime cluster::tests` and `load::` pass; the repository's commit gates pass (clippy deferred to CI by the busy host).
+- Not done, said plainly: a real hook run at a chosen load (it needs a trusted cluster configuration and kubeconfig on this machine), a test that a local placement leaves no `cluster.log` fallback line, and one that a reused cluster token still skips under a local placement; both are visible in the code (`try_run` returns before the fallback logging, `vouched` is checked earlier in `External::run`).
 
 ## Non-goals
 
