@@ -39,13 +39,33 @@ are in `<slot dir>/waits.jsonl` (`/tmp/greenharness-slots-<uid>/`, or
 directory that cannot be made or written falls back to `<slot dir>/waits.jsonl`,
 so the journal never costs a slot. Growth: the
 journal held about 3,500 lines (840 KB) from 2026-11-27 to 2026-12-02, about
-170 KB a day; `repo` adds the path length (about 60 bytes) to each line. Rotation is still
-open; a rotation must keep the last 24 h of `promoted` lines.
+170 KB a day; `repo` adds the path length (about 60 bytes) to each line.
+
+**Rotation.** A writer that opens the journal and finds it 8 MiB or longer
+(about 7 weeks at that rate) moves it to `waits.<at_ms>-<pid>.jsonl` in the same
+directory and starts a new `waits.jsonl`. It first takes a non-blocking lock on
+`waits.lock`, beside the journal (busy: another writer is rotating, so it skips
+the rotation and appends), and checks the path still names the file it opened.
+The newest 4 rotated files are kept; an older one is removed only when it is
+also more than 24 h old (plus a margin), so the last 24 h of `promoted` lines
+are always there: the move budget is counted from them. A writer that still
+holds the old file appends to the rotated one. Plain JSONL throughout, no
+compression. The legacy `<slot dir>/waits.jsonl` is read only and never
+rotated. A journal that stays large past 8 MiB means rotation is not running:
+look at `waits.lock` and the directory's permissions. Readers read the rotated
+files, oldest first, then the live one (recipes below).
 
 **`repo` (from 6.4)** is on every line: the worktree's absolute path the line
 is for (for a push rehearsal, the worktree its snapshot was taken from; for a
 `promote_refused` or marker line, the directory the caller ran in). A line
 from before 6.4 has none: treat it as unknown.
+
+**`repo` is canonical from this release** (the journal's rows and the holder
+`repo` in `greengate slots --json`): the path after `realpath`, so one checkout
+is one repository whether it was reached as `/var/…` or `/private/var/…`, or
+through a symlink. A path that cannot be resolved (a deleted worktree, no
+permission) is kept as written, so a reader compares after `realpath` on both
+sides. Older rows may hold either form: the raw path, or the canonical one.
 
 **Wait lines**, one per acquisition: `at_ms`, `tool`, `pid`, `weight`,
 `cores`, `waited_ms`, `load1`, `outcome` (`admitted`, `deferred`,
@@ -84,27 +104,34 @@ the slot is freed, so a successor's line can come before it: order by
 `tool`, `pid`, `session`, `"outcome":"promoted"`, `id`, `from`, `to`,
 `passed`, `command`, `reason`. A refused move writes one
 `"outcome":"promote_refused"` line with `id`, `session` and `limit` (and `source` for `off`). Neither
-has `waited_ms`. A rotation of the journal must keep the last 24 h of
-`promoted` lines: the move budget is counted from them.
+has `waited_ms`.
 
 Wait lines only (a release line has no `waited_ms`; `-R` with `fromjson?`
-skips a half-appended last line):
+skips a half-appended last line). `$d` is a journal directory; the pipeline has
+no shell glob, so zsh's `nomatch` never fires when nothing is rotated yet
+(`waits.<digits>` sorts before `waits.jsonl`, so the live file comes last), and
+`-H` follows a `$d` that is a symlink:
 
 ```sh
-cat -- /tmp/greenharness-slots-$(id -u)/waits.jsonl "${XDG_RUNTIME_DIR:-/nonexistent}/greenharness-slots/waits.jsonl" "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots/waits.jsonl" 2>/dev/null \
-  | jq -cR 'fromjson? | select(has("waited_ms"))'
+for d in /tmp/greenharness-slots-$(id -u) "${XDG_RUNTIME_DIR:-/nonexistent}/greenharness-slots" "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots"; do
+  find -H "$d" -maxdepth 1 -name 'waits*.jsonl' 2>/dev/null | sort | while IFS= read -r f; do cat -- "$f"; done
+done | jq -cR 'fromjson? | select(has("waited_ms"))'
 ```
 
 Each release with the first `admitted` line of the same `pid` and `tool` at
 or after its `granted_ms`:
 
 ```sh
-jq -sR '[split("\n")[] | fromjson? ] | sort_by(.at_ms) as $rows
+for d in /tmp/greenharness-slots-$(id -u) "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots"; do
+  find -H "$d" -maxdepth 1 -name 'waits*.jsonl' 2>/dev/null | sort | while IFS= read -r f; do cat -- "$f"; done
+done | jq -sR '[split("\n")[] | fromjson? ] | sort_by(.at_ms) as $rows
   | $rows[] | select(.outcome == "released") as $r
   | {release: $r, admitted: ([$rows[] | select(.outcome == "admitted"
-      and .pid == $r.pid and .tool == $r.tool and .at_ms >= $r.granted_ms)][0])}' \
-  /tmp/greenharness-slots-$(id -u)/waits.jsonl "${XDG_STATE_HOME:-$HOME/.local/state}/greenharness-slots/waits.jsonl"
+      and .pid == $r.pid and .tool == $r.tool and .at_ms >= $r.granted_ms)][0])}'
 ```
+
+To pick one repository, compare `.repo` with `realpath` of your path (rows
+before this release may hold the raw path: match either).
 
 ## Admission
 

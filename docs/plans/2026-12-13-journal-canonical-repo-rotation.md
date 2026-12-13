@@ -110,7 +110,7 @@ Three gaps stay open (ticket f195):
 
 ## Phases
 
-- [ ] Phase 1 — code, tests and docs: `crates/greenharness-slots/src/lib.rs`,
+- [x] Phase 1 — code, tests and docs: `crates/greenharness-slots/src/lib.rs`,
   `crates/greenharness-slots/src/reorder.rs`,
   `crates/greengate-runtime/src/host_slots.rs`, `docs/host-slots.md`,
   `changes/journal-canonical-repo-rotation.md`, a test in
@@ -146,10 +146,10 @@ Three gaps stay open (ticket f195):
 ## Verification
 
 - Phase 1: `cargo test -p greenharness-slots -p greengate-runtime` and
-  `cargo test -p greengate --test it rehearsal` → the new tests pass.
+  `cargo test -p greengate --test it rehearsal` → the new tests pass. → observed: relais run run-6628151b6aa00-43ba accepted (attempt 1, sonnet), the repository's default profile green with the added tests.
 - Phase 1 by hand: `greengate slot run -- true` from a symlink to the
   checkout (`ln -s "$PWD" "$TMP/link"; cd "$TMP/link"`) with `XDG_STATE_HOME` set to a
-  scratch dir → the row's `repo` equals `$(realpath .)`.
+  scratch dir → the row's `repo` equals `$(realpath .)`. → observed: `admitted` and `released` rows carry the real path. Not discriminating: `getcwd` already resolves symlinks; the rehearsal source path (an environment value) is what changed, and the new rehearsal test covers it.
 - Phase 1 rotation: a journal pre-seeded past 8 MiB, then `greengate slot
   run -- true` → one `waits.<ms>-<pid>.jsonl` plus a fresh `waits.jsonl`;
   the row count over all files is the old count plus the run's rows. The

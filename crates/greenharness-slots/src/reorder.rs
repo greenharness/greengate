@@ -10,11 +10,11 @@
 //! journalled as a `promoted` row with its reason.
 
 use super::{
-    append_journal, cwd_repo, escape, journal_path, legacy_journal, open_journal, platform, raw,
-    repo_field, ticket_parts, unescape, Holder,
+    append_journal, append_journal_with, cwd_repo, escape, journal_path, legacy_journal, platform,
+    raw, repo_field, ticket_parts, unescape, window_files, Holder, ROTATION,
 };
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -635,11 +635,10 @@ fn judge(
 /// journal row begins so, and a best-effort writer's cut-short line would
 /// otherwise swallow the row appended after it.
 fn moves_in_window(dir: &Path, session: &str, since_ms: u128) -> io::Result<Vec<u128>> {
-    // The journal, then the legacy one an older greengate still writes.
-    let paths: Vec<PathBuf> = [Some(journal_path(dir)), legacy_journal(dir)]
-        .into_iter()
-        .flatten()
-        .collect();
+    // The rotated files of the window and the journal, then the legacy one an
+    // older greengate still writes.
+    let mut paths = window_files(&journal_path(dir), since_ms);
+    paths.extend(legacy_journal(dir));
     moves_in_files(&paths, session, since_ms)
 }
 
@@ -717,17 +716,18 @@ fn record_refusal(dir: &Path, request: &Promote<'_>, now: u128, refused: &Refuse
     }
 }
 
-/// Append one line to `waits.jsonl` in a single write, reporting failure:
-/// the `promoted` row the budget is counted from must not be lost silently.
+/// Append one line to the journal in a single write, rotating it by size as
+/// [`append_journal_with`] says, reporting failure: the `promoted` row the
+/// budget is counted from must not be lost silently.
 fn append_strict(dir: &Path, line: &str) -> io::Result<()> {
-    let mut file = open_journal(dir)?;
-    file.write_all(line.as_bytes())
+    append_journal_with(dir, line, ROTATION)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::{find_ticket, now_ms, ticket_json, Holder, Lease, Poll, Sizing, Waiter};
     use super::*;
+    use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const ME: &str = "session-me-0001";

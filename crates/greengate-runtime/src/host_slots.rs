@@ -377,7 +377,7 @@ fn between_gates() -> greenharness_slots::Holder {
 fn holder_for(command: &str) -> greenharness_slots::Holder {
     let mut holder = greenharness_slots::Holder::here(crate::names::SLOT_HOLDER, command);
     if let Some(src) = crate::rehearsal::source_worktree() {
-        holder.repo = src.to_string_lossy().into_owned();
+        holder.repo = greenharness_slots::canonical_repo(&src.to_string_lossy());
     }
     holder
 }
