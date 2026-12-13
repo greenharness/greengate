@@ -257,6 +257,11 @@ fn a_warn_pass_is_not_stamped_but_completed() {
     assert_eq!(code, 4, "{out}");
     assert_eq!(runs(&repo), 1, "the gate ran: {out}");
     assert!(out.contains("passed under warn"), "{out}");
+    // f185: the same pass as a machine state, one line, whatever the prose says.
+    assert!(
+        out.contains(r#"greengate-states {"pre-push-advice":"passed-under-warn"}"#),
+        "{out}"
+    );
     assert!(
         !note(&repo, &tree(&repo)).contains("advice@"),
         "no stamp: {}",
