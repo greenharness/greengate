@@ -146,6 +146,84 @@ fn every_copy_of_the_snippets_is_identical() {
     }
 }
 
+/// The two forges, with the directory each one's workflows live under.
+const FORGES: [(&str, &str); 2] = [("github", ".github"), ("forgejo", ".forgejo")];
+
+/// Every name a `# >>> greengate <name> (keep every copy identical)` line of
+/// `text` opens.
+fn marker_names(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("# >>> greengate ")?
+                .strip_suffix(" (keep every copy identical)")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// The names the templates mark are the names the binary knows: a block a
+/// template gained without a snippet file would never be compared, and a
+/// snippet file no template marks would compare against nothing.
+#[test]
+fn the_templates_mark_exactly_the_known_names() {
+    let known: std::collections::BTreeSet<String> = greengate_runtime::ci_snippets::SNIPPETS
+        .iter()
+        .map(|s| s.name.to_string())
+        .collect();
+    assert_eq!(known.len(), 6);
+    for (forge, _) in FORGES {
+        assert_eq!(marker_names(&template(forge)), known, "{forge}/js.yaml");
+    }
+}
+
+/// Each embedded snippet file is the block in both templates, with the forge's
+/// directory in place of `{forge_dir}`.
+#[test]
+fn every_embedded_snippet_equals_the_block_in_both_templates() {
+    for (forge, dir) in FORGES {
+        let text = template(forge);
+        for snippet in &greengate_runtime::ci_snippets::SNIPPETS {
+            let wanted = snippet.body.replace("{forge_dir}", dir);
+            assert_eq!(
+                between(&text, &format!("greengate {}", snippet.name)),
+                wanted,
+                "{} differs between its snippet file and {forge}/js.yaml",
+                snippet.name
+            );
+        }
+    }
+}
+
+/// The binary's own comparison reads both templates as in step, and reports a
+/// block of which one byte changed.
+#[test]
+fn a_changed_byte_in_a_copy_is_reported() {
+    use greengate_runtime::ci_snippets::{inspect, Status};
+    for (forge, dir) in FORGES {
+        let text = template(forge);
+        let clean = inspect(&text, dir).unwrap();
+        assert_eq!(clean.found.len(), 6);
+        assert!(clean.found.iter().all(|f| f.status == Status::Matches));
+        assert_eq!(clean.rewritten, text, "{forge}: a match rewrites nothing");
+
+        let changed = text.replacen(
+            "return 1\n          }\n          # <<< greengate verified gate",
+            "return 2\n          }\n          # <<< greengate verified gate",
+            1,
+        );
+        assert_ne!(changed, text, "the fixture changes a byte");
+        let got = inspect(&changed, dir).unwrap();
+        let differing: Vec<&str> = got
+            .found
+            .iter()
+            .filter(|f| f.status == Status::Differs)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(differing, ["verified gate"], "{forge}");
+    }
+}
+
 /// The snippet agrees with the strict parser on every fixture, except where
 /// it is stricter: it never reads `rnd` where greengate would not.
 #[cfg(unix)]

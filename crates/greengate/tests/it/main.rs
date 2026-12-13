@@ -29,6 +29,7 @@ mod busy_defers;
 mod changelog;
 mod check_verb;
 mod ci_attest_scripts;
+mod ci_snippets;
 mod ci_templates;
 mod cli_dispatch;
 // The fake `kubectl` is a POSIX shell script.

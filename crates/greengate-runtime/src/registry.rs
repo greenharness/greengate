@@ -184,6 +184,19 @@ pub const CHECKS: &[Builtin] = &[
         reach: Reach::Convention,
         run: |ctx| hooks::branch_protect::early(ctx.settings),
     },
+    // The marked blocks of a repository's CI workflows, checked against the
+    // copies this binary embeds. Warn: two machines on two greengate versions
+    // would otherwise block each other. Not during a rebase, for the same
+    // reason as `pre-commit-agents-md`.
+    Builtin {
+        name: "pre-commit-ci-snippets",
+        stage: Stage::PreCommit,
+        scope: Scope::ALWAYS.not_during(MID_OPERATION),
+        severity: Severity::Warn,
+        fix: Fix::Rewrite,
+        reach: Reach::Convention,
+        run: |ctx| hooks::ci_snippets_drift::run(ctx.settings),
+    },
     Builtin {
         name: "pre-commit-cargo-fmt",
         stage: Stage::PreCommit,
@@ -1341,6 +1354,7 @@ mod tests {
         ("pre-commit-branch-pattern", false),
         ("pre-commit-branch-protect", false),
         ("pre-commit-cargo-fmt", true),
+        ("pre-commit-ci-snippets", true),
         ("pre-commit-clippy", false),
         ("pre-commit-go-vet", false),
         ("pre-commit-gofmt", true),
@@ -1435,7 +1449,7 @@ mod tests {
 
     #[test]
     fn every_check_declares_a_stage_and_a_scope() {
-        assert_eq!(CHECKS.len(), 39);
+        assert_eq!(CHECKS.len(), 40);
         let pre_commit = super::stage_checks(Stage::PreCommit).count();
         let pre_push = super::stage_checks(Stage::PrePush).count();
         assert_eq!(

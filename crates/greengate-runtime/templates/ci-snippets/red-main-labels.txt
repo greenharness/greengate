@@ -1,0 +1,62 @@
+node - <<'GG_LABEL'
+const fs = require("fs"), path = require("path");
+const sha = process.env.GITHUB_SHA, outcome = process.env.TEST_OUTCOME || "skipped";
+const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+const report = read(".ci/test-report.json"), base = read(".ci/baseline/failures.json");
+const lines = [];
+let state, desc, save = null;
+const failing = [];
+for (const f of (report && report.testResults) || []) {
+  const file = path.relative(process.cwd(), f.name || "");
+  const failed = (f.assertionResults || []).filter((a) => a.status === "failed");
+  for (const a of failed) failing.push(clean(`${file} > ${a.fullName}`));
+  if (!failed.length && f.status === "failed") failing.push(clean(file));
+}
+if (!report) {
+  state = "failure";
+  desc = `no report (test step ${outcome}); see the run summary`;
+} else if (!failing.length && outcome === "success") {
+  state = "success";
+  desc = "main green";
+  save = { sha, red_since: null, failing: {} };
+} else if (!failing.length) {
+  state = "failure";
+  desc = `no failing test id (test step ${outcome}); see the run summary`;
+} else {
+  const prev = base && base.failing, out = {}, fresh = [], still = [];
+  for (const id of failing) {
+    if (prev && prev[id]) {
+      out[id] = prev[id];
+      still.push(id);
+      lines.push(`still failing since ${prev[id].slice(0, 7)}: ${id}`);
+    } else {
+      out[id] = sha;
+      fresh.push(id);
+      lines.push(base ? `new since ${base.sha.slice(0, 7)}: ${id}` : `new (no baseline): ${id}`);
+    }
+  }
+  const since = (base && base.red_since) || sha;
+  const shown = fresh.length ? fresh : still;
+  let text = `red main since ${since.slice(0, 7)}:`, n = 0;
+  for (const id of shown) {
+    const more = ` +${shown.length - n} more`;
+    if ((text + " " + id).length + (n + 1 < shown.length ? more.length : 0) > 140) {
+      text += more;
+      break;
+    }
+    text += " " + id;
+    n++;
+  }
+  state = "failure";
+  desc = text.slice(0, 140);
+  save = { sha, red_since: since, failing: out };
+}
+lines.unshift(`greensummit/main-tests: ${state}: ${desc}`);
+console.log(lines.join("\n"));
+if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+fs.mkdirSync(".ci/baseline", { recursive: true });
+fs.writeFileSync(".ci/status.json", JSON.stringify({ state, context: "greensummit/main-tests", description: desc }));
+if (save) fs.writeFileSync(".ci/baseline/failures.json", JSON.stringify(save));
+fs.appendFileSync(process.env.GITHUB_OUTPUT || "/dev/null", `save=${save ? "true" : "false"}\n`);
+GG_LABEL

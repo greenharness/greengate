@@ -1,0 +1,29 @@
+mode=$(gg_mode HEAD)
+why="greengate.conf of this commit"
+base_why=""
+if [ "$EVENT" = pull_request ]; then
+  # A base that cannot be fetched is judged in maintenance too, and
+  # says so: it is not a base that does not declare rnd. git's own
+  # error stays on the log.
+  if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF"; then
+    base=$(gg_mode FETCH_HEAD)
+    base_why="base does not declare rnd yet"
+  else
+    base=maintenance
+    base_why="base branch $BASE_REF could not be fetched"
+  fi
+  if [ "$mode" = rnd ] && [ "$base" != rnd ]; then
+    mode=maintenance
+    why=$base_why
+  fi
+fi
+full=true
+if [ "$mode" = rnd ] && [ "$EVENT" = pull_request ]; then full=false; fi
+echo "mode=$mode" >> "$GITHUB_OUTPUT"
+echo "full=$full" >> "$GITHUB_OUTPUT"
+echo "mode: $mode ($why)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+if [ "$full" = false ]; then
+  # ci.a-deferred-job-says-so: what this pull request leaves to main.
+  echo "deferred to main: ${DEFERRED_TO_MAIN:-every job but this one}" \
+    | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+fi

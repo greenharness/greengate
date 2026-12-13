@@ -1,0 +1,12 @@
+case "$STATUS" in
+  pushed | already-present)
+    echo "ci-main-js signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
+    ;;
+  *)
+    echo "::error::ci-main-js not signed (status: ${STATUS:-none}); releases of this tree refuse"
+    echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
+    echo "  {forge_dir}/allowed_signers, then re-run this job; see" >&2
+    echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
+    exit 1
+    ;;
+esac
