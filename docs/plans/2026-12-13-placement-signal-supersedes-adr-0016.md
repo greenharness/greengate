@@ -92,7 +92,7 @@ Observed on the pushed tree (input → expected → actual):
 - One answer per run: a first read of 900 then a read that panics if called → cluster both times (`a_run_is_placed_once_and_never_moves`).
 - Unreadable signal → cluster, no state file written; `ratio_milli(NaN)` is `None` (`an_unreadable_signal_*`, `load::` test).
 - Line text for local, cluster-held and unreadable, under 80 columns (`the_placement_line_*`).
-- A non-cluster executor → `try_run` returns false before any placement (`only_a_platform_any_gate_asks_for_a_placement`; the `platform=any` test itself is `is_platform_any`, checked in `a_linux_gate_rides_the_lane_and_has_no_laptop_token`); `--cluster` is `wanted`, and `wanted` reads no load (`the_flag_pins_*`).
+- An `x86_64-linux` gate under default settings → `try_run` returns false (`only_a_platform_any_gate_asks_for_a_placement`). That test cannot tell the platform guard from the executor guard, and no test observes that no placement was asked; the platform guard itself is `is_platform_any`, covered in `a_linux_gate_rides_the_lane_and_has_no_laptop_token`. `--cluster` is `wanted`, and `wanted` reads no load (`the_flag_pins_*`).
 - A future mtime reads as absent and a failed rename leaves no staged file (`a_future_mtime_*`).
 - Not done, said plainly: a real hook run at a chosen load (it needs a trusted cluster configuration and kubeconfig on this machine), a test that a local placement leaves no `cluster.log` fallback line, and one that a reused cluster token still skips under a local placement; both are visible in the code (`try_run` returns before the fallback logging, `vouched` is checked earlier in `External::run`).
 
@@ -100,7 +100,8 @@ Observed on the pushed tree (input → expected → actual):
 
 - implementation-review (opus): round 1 approve-with-changes (tests, seam, `tmp`, same-line reason); delta approve-with-changes, its same-line reason, the platform test wording and the flag entry fixed here. 82k, 84 s.
 - backend (sonnet): round 1 approve-with-changes (missing tests, seam, temp file, future mtime); delta approve-with-changes, the two fault-path tests added. 38k.
-- lang:rust (sonnet): round 1 approve-with-changes (global in a test, `cfg!(test)`, repeated mapping); delta approve-with-changes, `ratio_milli` private and `placed` renamed. Deliberate: scratch dirs under the temp dir. 40k.
+- lang:rust (sonnet): round 1 approve-with-changes (global in a test, `cfg!(test)`, repeated mapping); delta approve-with-changes, `ratio_milli` private and `placed` renamed. Deliberate: scratch dirs under the temp dir.
+- Second delta (tree d2790a9): implementation-review approve-with-changes, deliberate: the platform test cannot separate the two guards, said in Verification; backend and lang:rust approve. 40k.
 
 ## Non-goals
 
