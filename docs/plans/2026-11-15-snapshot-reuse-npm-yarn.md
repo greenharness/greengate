@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/snapshot-reuse-npm
-repos: [greengate]
+repos: [amont]
 adrs: []
 ---
 # `snapshotDeps reuse` for npm and yarn 1

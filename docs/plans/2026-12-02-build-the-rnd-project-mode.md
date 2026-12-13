@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/set-mode-rnd
-repos: [greengate, skills]
+repos: [amont, skills]
 adrs: [ADR-0094, ADR-0009, ADR-0017, ADR-0029, ADR-0053, ADR-0087]
 ticket: decisions:project-modes/t09-build-pilots
 plan-id: p-01M8W4C0KQM1EK6R47VRQHR9DR

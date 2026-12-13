@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/gates-before-the-connection
-repos: [greengate, greenharness-skills]
+repos: [amont, greenharness-skills]
 adrs: [ADR-0010, ADR-0013, ADR-0014, ADR-0015, ADR-0016]
 ---
 # Gates run before the push connection

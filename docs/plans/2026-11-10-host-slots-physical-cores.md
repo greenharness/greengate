@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/physical-core-slots
-repos: [greengate, relais]
+repos: [amont, relais]
 adrs: [ADR-0014, ADR-0021]
 ---
 # Host slots count physical cores

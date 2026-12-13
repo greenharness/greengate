@@ -2,7 +2,7 @@
 status: active
 plan-id: p-01M8S8X0R7RFTTB371WNBKXHQS
 branch: prog/drive-only/t18-changelog-fragments
-repos: [greengate, skills, relais]
+repos: [amont, skills, relais]
 adrs: []
 ticket: relais:drive-only/t18-changelog-fragments
 ---

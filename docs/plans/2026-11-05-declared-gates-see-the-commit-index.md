@@ -1,7 +1,7 @@
 ---
 status: active
 branch: fix/staged-gate-sees-commit-index
-repos: [greengate]
+repos: [amont]
 adrs: [ADR-0010]
 ---
 # Declared pre-commit gates see the index being committed

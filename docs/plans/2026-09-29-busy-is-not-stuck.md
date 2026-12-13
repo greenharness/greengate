@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/busy-is-not-stuck
-repos: [greengate]
+repos: [amont]
 adrs: [ADR-0001, ADR-0008, decisions:ADR-0020]
 ---
 # Busy is not stuck: CPU-aware silence budget

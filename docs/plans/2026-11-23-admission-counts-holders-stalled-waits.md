@@ -1,7 +1,7 @@
 ---
 status: active
 branch: fix/hsa-t11
-repos: [greengate, relais, greenbelay]
+repos: [amont, relais, greenbelay]
 adrs: [ADR-0022]
 plan-id: p-01M83QVZ0P9JBMHBJP5R88YRME
 ---

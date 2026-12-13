@@ -3,7 +3,7 @@ canonical: fredericrous/decisions docs/plans/2026-11-08-amont-moves-to-greenharn
 phases: [4, 5]
 status: active
 branch: fix/repo-moved-greengate
-repos: [greengate]
+repos: [amont]
 ---
 # amont and amont-agent move to greenharness (pointer)
 

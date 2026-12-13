@@ -3,7 +3,7 @@ status: active
 branch: feat/tree-lint-attest
 canonical: https://github.com/fredericrous/decisions/blob/feat/attested-skip/docs/plans/2026-09-30-attested-whole-tree-lint-signed.md
 phases: [2]
-repos: [decisions, greengate]
+repos: [decisions, amont]
 adrs: [ADR-0024]
 ---
 # Attested whole-tree lint, signed only when warm (pointer)
