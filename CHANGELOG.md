@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.17.1
+
+The generated AGENTS.md block no longer tells an agent whose tooling caps a foreground command to run a long land in the background (the greenbelay implementation-review hook refuses that, since the result is unknown when the call returns); it names the detached land and its `--wait` instead.
+
 ## v6.17.0
 
 A `v*` tag push reads `.greengate-audit-waivers` from the tagged commit, not the checkout it starts from, so a tag lands from any clean worktree as the rehearsal judged it; without the commit in the repository the working tree is read as before.
