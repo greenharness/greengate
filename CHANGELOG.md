@@ -8,6 +8,16 @@ missing here.
 
 ## Unreleased
 
+## v6.18.0
+
+A pre-push gate that passes under `warn` is no longer named in the CI attestation, so CI runs its job instead of skipping it on a signed, never-expiring record (the reason a warn pass earns no stamp, f129). The push prints `not attested (warn): <gates> — CI will run` when it drops one.
+
+`run --stamp` ends its report with one machine line, `greengate-states {"<gate id>":"<state>",…}`, where a state is `stamped`, `covered`, `failed`, `deferred`, `passed-under-warn` or `not-stamped`. A reader that must tell a warn pass (exit 4, not a failure) from another unstamped gate reads it instead of the prose (f185). A `warned` finding is `not-stamped`, never a pass.
+
+`greengate changelog collect` keeps `changes/`: when the collected fragments leave it empty it writes an empty `changes/.gitkeep` (printing `kept changes/ (wrote changes/.gitkeep)`), so a gate input that names `changes` still resolves after a release; before, the directory was removed and the release PR needed a hand-added `.gitkeep`. A failed write exits 1 and names the `touch` that fixes it.
+
+The CI templates under `templates/ci/` (and the snippets in `docs/ci.md`) pin every action to a commit sha with its exact tag as a comment, so a repository that copies one runs the code it copied: `actions/checkout` v4.4.0, `actions/cache` v4.3.0, `actions/setup-node` v4.4.0, `actions/setup-go` and `actions/setup-python` v5.6.0, `greensummit` v2.0.0. A test refuses an unpinned `uses:` line.
+
 ## v6.17.1
 
 The generated AGENTS.md block no longer tells an agent whose tooling caps a foreground command to run a long land in the background (the greenbelay implementation-review hook refuses that, since the result is unknown when the call returns); it names the detached land and its `--wait` instead.
