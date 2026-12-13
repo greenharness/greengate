@@ -594,12 +594,17 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
     match mode {
         Mode::Check => {
             let mut differing = false;
-            for c in &compared {
-                for found in c.inspection.found.iter().filter(|f| f.status.is_differs()) {
+            for compared_file in &compared {
+                for found in compared_file
+                    .inspection
+                    .found
+                    .iter()
+                    .filter(|f| f.status.is_differs())
+                {
                     differing = true;
                     emit(
                         err,
-                        format_args!("{}", differs_line(&c.file.relative, found)),
+                        format_args!("{}", differs_line(&compared_file.file.relative, found)),
                     );
                 }
             }
@@ -617,8 +622,11 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
                 return Exit::UnpairedOrIo;
             }
             let mut written: Vec<&str> = Vec::new();
-            for c in compared.iter().filter(|c| c.differs()) {
-                if let Err(e) = write_atomically(&c.file.path, &c.inspection.rewritten) {
+            for compared_file in compared.iter().filter(|file| file.differs()) {
+                if let Err(e) = write_atomically(
+                    &compared_file.file.path,
+                    &compared_file.inspection.rewritten,
+                ) {
                     let done = if written.is_empty() {
                         "none".to_string()
                     } else {
@@ -628,16 +636,21 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
                         err,
                         format_args!(
                             "{BIN}: ci-snippets: {}: could not be written: {e}; already written: {done}",
-                            c.file.relative
+                            compared_file.file.relative
                         ),
                     );
                     return Exit::UnpairedOrIo;
                 }
-                written.push(&c.file.relative);
-                for found in c.inspection.found.iter().filter(|f| f.status.is_differs()) {
+                written.push(&compared_file.file.relative);
+                for found in compared_file
+                    .inspection
+                    .found
+                    .iter()
+                    .filter(|f| f.status.is_differs())
+                {
                     emit(
                         out,
-                        format_args!("{}: rewrote {}", c.file.relative, found.name),
+                        format_args!("{}: rewrote {}", compared_file.file.relative, found.name),
                     );
                     if let Status::Differs {
                         drops_deferred_sentence: true,
@@ -648,7 +661,7 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
                             format_args!(
                                 "note: {}:{}: the replaced {} held a literal \"{OLD_SENTENCE}\" sentence; \
                                  the block now reads {SENTENCE_VARIABLE} from the step's env: set it there to keep the sentence",
-                                c.file.relative, found.line, found.name
+                                compared_file.file.relative, found.line, found.name
                             ),
                         );
                     }

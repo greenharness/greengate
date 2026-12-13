@@ -1725,22 +1725,22 @@ fn ci_snippets(args: &[OsString]) -> i32 {
         match word.to_str() {
             Some("--check") => mode = Mode::Check,
             Some("--root") => match words.next() {
-                Some(value) if value.to_string_lossy().starts_with('-') => {
+                Some(dir) if dir.to_string_lossy().starts_with('-') => {
                     return usage_error(&format!(
-                        "--root requires a directory, not {value:?} (write ./-x for a name that starts with a dash)"
+                        "--root requires a directory, not {dir:?} (write ./-x for a name that starts with a dash)"
                     ));
                 }
-                Some(value) => root = Some(PathBuf::from(value)),
+                Some(dir) => root = Some(PathBuf::from(dir)),
                 None => return usage_error("--root requires a value"),
             },
             Some(other) if other.starts_with("--root=") => {
-                let value = &other["--root=".len()..];
-                if value.starts_with('-') {
+                let dir = &other["--root=".len()..];
+                if dir.starts_with('-') {
                     return usage_error(&format!(
-                        "--root requires a directory, not {value:?} (write ./-x for a name that starts with a dash)"
+                        "--root requires a directory, not {dir:?} (write ./-x for a name that starts with a dash)"
                     ));
                 }
-                root = Some(PathBuf::from(value));
+                root = Some(PathBuf::from(dir));
             }
             _ => return usage_error(&format!("unexpected argument {word:?}")),
         }
