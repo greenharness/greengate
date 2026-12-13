@@ -81,7 +81,7 @@ pub(crate) fn ratio5_milli() -> Option<u32> {
 
 /// `avg / cores` in thousandths, saturating; zero cores count as one.
 /// `None` for a value that is not a finite, non-negative number.
-pub(crate) fn ratio_milli(avg: f64, cores: f64) -> Option<u32> {
+fn ratio_milli(avg: f64, cores: f64) -> Option<u32> {
     let r = (avg / cores.max(1.0) * 1000.0).round();
     (r.is_finite() && r >= 0.0).then(|| r.min(f64::from(u32::MAX)) as u32)
 }

@@ -818,8 +818,7 @@ fn write_placement(path: &Path, place: Place) {
         let staged_path = dir.join(format!("{PLACEMENT_FILE}.{}", std::process::id()));
         std::fs::write(&staged_path, place.as_str())?;
         std::fs::rename(&staged_path, path).inspect_err(|_| {
-            // nothing else removes the staged file; best effort
-            std::fs::remove_file(&staged_path).ok();
+            std::fs::remove_file(&staged_path).ok(); // the rename error is the one reported; a leftover is inert
         })
     })();
     if let Err(e) = written {
@@ -2293,10 +2292,32 @@ mod tests {
     }
 
     #[test]
+    fn a_future_mtime_reads_as_absent_and_a_failed_rename_leaves_nothing() {
+        let path = scratch("faults");
+        std::fs::write(&path, "cluster").unwrap();
+        let ahead = std::time::SystemTime::now() + Duration::from_secs(3600);
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(ahead).unwrap();
+        drop(f);
+        assert_eq!(read_placement(&path), None);
+        // the target is a directory, so the rename fails: nothing is left behind
+        let blocked = path.with_file_name("blocked");
+        std::fs::create_dir_all(blocked.join("inner")).unwrap();
+        write_placement(&blocked, Place::Local);
+        let leftovers: Vec<_> = std::fs::read_dir(blocked.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(PLACEMENT_FILE))
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from(PLACEMENT_FILE)]);
+    }
+
+    #[test]
     fn an_unreadable_signal_keeps_the_cluster_and_writes_nothing() {
         let path = scratch("unreadable");
-        let (place, line) = decide(None, Some(&path));
-        assert_eq!(place, Place::Cluster);
+        let (placed, line) = decide(None, Some(&path));
+        assert_eq!(placed, Place::Cluster);
         assert_eq!(
             line,
             "greengate: placement: cluster (load unreadable, using cluster)"
