@@ -423,9 +423,7 @@ pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
         write_outcome = std::fs::remove_file(&temporary).and_then(|()| write_once());
     }
     if write_outcome.is_err() {
-        // The write's own error is the one reported; a leftover temporary
-        // file that cannot be removed adds nothing to it.
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(&temporary); // the write's own error is the one reported
     }
     write_outcome
 }
@@ -454,7 +452,8 @@ pub enum Exit {
     Match,
     /// A block differs (`--check`).
     Differs,
-    /// An unpaired marker, or a file that could not be read or written.
+    /// An unpaired marker, a file that could not be read or written, or no
+    /// git repository to take the root from.
     UnpairedOrIo,
 }
 
@@ -470,7 +469,7 @@ impl Exit {
 }
 
 /// Write one line to `to`.
-fn emit(to: &mut impl Write, line: std::fmt::Arguments) {
+fn emit(to: &mut impl Write, line: std::fmt::Arguments<'_>) {
     let _ = writeln!(to, "{line}"); // EPIPE: the reader is gone; the exit status carries the result
 }
 

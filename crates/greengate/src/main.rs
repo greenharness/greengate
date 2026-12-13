@@ -1726,7 +1726,9 @@ fn ci_snippets(args: &[OsString]) -> i32 {
             Some("--check") => mode = Mode::Check,
             Some("--root") => match words.next() {
                 Some(value) if value.to_string_lossy().starts_with('-') => {
-                    return usage_error(&format!("--root requires a directory, not {value:?}"));
+                    return usage_error(&format!(
+                        "--root requires a directory, not {value:?} (write ./-x for a name that starts with a dash)"
+                    ));
                 }
                 Some(value) => root = Some(PathBuf::from(value)),
                 None => return usage_error("--root requires a value"),
@@ -1734,7 +1736,9 @@ fn ci_snippets(args: &[OsString]) -> i32 {
             Some(other) if other.starts_with("--root=") => {
                 let value = &other["--root=".len()..];
                 if value.starts_with('-') {
-                    return usage_error(&format!("--root requires a directory, not {value:?}"));
+                    return usage_error(&format!(
+                        "--root requires a directory, not {value:?} (write ./-x for a name that starts with a dash)"
+                    ));
                 }
                 root = Some(PathBuf::from(value));
             }

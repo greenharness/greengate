@@ -123,9 +123,14 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
             git::succeeds_in(root, &["ls-files", "--error-unmatch", "--", &file.relative]);
         if !tracked || !git::succeeds_in(root, &["diff", "--quiet", "--", &file.relative]) {
             left_alone = true;
+            let (why, next) = if tracked {
+                ("has unstaged changes", "stage or stash them")
+            } else {
+                ("is not tracked by git", "add it")
+            };
             warn(&format!(
-                "{} differs from {} {} but has unstaged changes, so it is left alone: \
-                 stage or stash them, then run {}",
+                "{} differs from {} {} but {why}, so it is left alone: \
+                 {next}, then run {}",
                 file.relative,
                 crate::names::BIN,
                 env!("CARGO_PKG_VERSION"),

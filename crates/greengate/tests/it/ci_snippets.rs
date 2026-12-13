@@ -530,6 +530,7 @@ fn with_fixing_on_an_untracked_file_is_left_alone() {
     r.git(&["config", "greengate.fix", "true"]);
     let run = r.hook("pre-commit-ci-snippets", &[]);
     assert!(run.passed(), "{}", run.output());
+    assert!(run.says("is not tracked by git"), "{}", run.output());
     assert_eq!(
         read(&r, WORKFLOW),
         stale("verified gate").as_bytes(),
