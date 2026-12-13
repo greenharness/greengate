@@ -18,6 +18,11 @@ fn head(r: &Repo) -> String {
 /// bare `origin`, and one `.txt` commit to push. The repo, the base sha and
 /// the origin's path. `None` where node or ssh-keygen is missing.
 fn signing_repo() -> Option<(Repo, String, std::path::PathBuf)> {
+    signing_repo_with("pre-push    suite  *.txt  block  node gate.js\n")
+}
+
+/// [`signing_repo`] with `conf` as its `amont.conf`.
+fn signing_repo_with(conf: &str) -> Option<(Repo, String, std::path::PathBuf)> {
     if missing("node") || missing("ssh-keygen") {
         return None;
     }
@@ -26,10 +31,7 @@ fn signing_repo() -> Option<(Repo, String, std::path::PathBuf)> {
     r.commit("chore: base");
     let base = head(&r);
     r.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    r.stage(
-        "amont.conf",
-        "pre-push    suite  *.txt  block  node gate.js\n",
-    );
+    r.stage("amont.conf", conf);
     r.commit("chore: the gate");
     crate::tree_gates::trust_and_install(&r);
     r.stage("a.txt", "hello\n");
@@ -137,6 +139,32 @@ fn a_gate_that_passed_in_a_clean_tree_is_attested() {
     assert_eq!(code, 0, "{out}");
     let gates = attested_gates(&origin, &head(&r));
     assert!(gates.contains("pre-push-suite"), "{gates}\n{out}");
+}
+
+/// f168: a pass under `warn` is not attested, for the reason it is not
+/// stamped (f129): its verdict may read more than the tree, and the
+/// attestation never expires. The block gate beside it proves a note was
+/// written, so the absence is the filter's, not a missing note.
+#[test]
+fn a_gate_that_passed_under_warn_is_not_attested() {
+    let Some((r, base, origin)) = signing_repo_with(
+        "pre-push    suite  *.txt  warn   node gate.js\n\
+         pre-push    lint   *.txt  block  node gate.js\n",
+    ) else {
+        return;
+    };
+    let (code, out) = push_hook(&r, &base, &origin);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("not attested (warn): pre-push-suite"),
+        "the drop is announced: {out}"
+    );
+    let gates = attested_gates(&origin, &head(&r));
+    assert!(gates.contains("pre-push-lint"), "{gates}\n{out}");
+    assert!(
+        !gates.contains("pre-push-suite"),
+        "a warn pass was signed onto the tree: {gates}\n{out}"
+    );
 }
 
 /// Every ref under `refs/notes` that `git` in `dir` lists, one per line.
