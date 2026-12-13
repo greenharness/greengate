@@ -79,18 +79,21 @@ want_out "is on npm" "unlisted"
 # A 409 on a package npm lists: continue.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 run 1; [ "$rc" = 0 ] || fail "409 on a listed package exited $rc"
+want_out "is on npm" "409 listed"; no_out "next patch version" "409 listed"
 
 # A 409 on a package npm does not have: the only lost version.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 run 0; [ "$rc" = 1 ] || fail "409 on an absent package exited $rc"
-want_out "Release the next patch version" "409 absent"
+want_out "release the next patch version" "409 absent"
 want_out "without provenance" "409 absent"
+want_out "re-run the failed job once" "409 absent"
 [ "$(cat "$tmp/pn")" = 1 ] || fail "409 absent: retried"
 
 # A 500, then a 409 on a package npm does not list: lost (same tarball, same answer).
 reset; printf '%s\n' "$S500" > "$tmp/publish.1"; printf '%s\n' "$S409" > "$tmp/publish.last"
 run 0; [ "$rc" = 1 ] || fail "500 then 409 exited $rc"
-want_out "Release the next patch version" "500 then 409"
+want_out "release the next patch version" "500 then 409"
+want_out "re-run the failed job once" "500 then 409"
 [ "$(cat "$tmp/pn")" = 2 ] || fail "500 then 409: publish ran $(cat "$tmp/pn") times"
 
 # A network error then success: retried.
@@ -107,7 +110,7 @@ no_out "next patch version" "409, registry unreadable"; want_out "Re-run the fai
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 (VIEW_404=1; export VIEW_404; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
 [ "$rc" = 1 ] || fail "409 absent under E404 exited $rc"
-want_out "Release the next patch version" "409 absent under E404"
+want_out "release the next patch version" "409 absent under E404"
 reset; printf '%s\n' "$S500" > "$tmp/publish.last"
 (VIEW_404=1; export VIEW_404; run 0; echo "$rc" > "$tmp/rc"); rc=$(cat "$tmp/rc")
 [ "$rc" = 1 ] || fail "500 persistent under E404 exited $rc"
