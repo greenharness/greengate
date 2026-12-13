@@ -13,8 +13,9 @@
 #   - Sigstore `(409) an equivalent entry already exists` and NOT listed: the
 #     only lost version. The same tarball gets the same answer forever, so a
 #     new patch version is the way out, after one re-run a few minutes
-#     later: npm lists a version late, and a re-run then continues (f61). Publishing that one package WITHOUT
-#     provenance is not a way out: it would put an unattested package in a
+#     later: npm lists a version late, and a re-run then continues (f61).
+#     Publishing that one package WITHOUT provenance is not a way out: it
+#     would put an unattested package in a
 #     release whose siblings are attested (an installer cannot tell which
 #     one to trust), and the entry Sigstore holds names bytes npm never
 #     stored. The version burn is the rule (f59);
