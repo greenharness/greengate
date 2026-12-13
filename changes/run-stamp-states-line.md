@@ -1,0 +1,1 @@
+`run --stamp` ends its report with one machine line, `greengate-states {"<gate id>":"<state>",…}`, where a state is `stamped`, `covered`, `failed`, `deferred`, `passed-under-warn` or `not-stamped`. A reader that must tell a warn pass (exit 4, not a failure) from another unstamped gate reads it instead of the prose (f185). A `warned` finding is `not-stamped`, never a pass.

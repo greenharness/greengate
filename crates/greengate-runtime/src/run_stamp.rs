@@ -56,7 +56,27 @@ pub enum Ended {
     Deferred,
     /// Could not run, warned, repaired files, not opted in, or judged nothing.
     NotStamped(&'static str),
+    /// A push gate that passed while its severity is `warn` (f129): not
+    /// stamped, exit 4, but a pass. The text is the reason `report` prints.
+    PassedUnderWarn(&'static str),
 }
+
+/// The word `report`'s states line gives an [`Ended`] (f185): a stable
+/// vocabulary a reader matches instead of the prose.
+fn state_word(end: &Ended) -> &'static str {
+    match end {
+        Ended::Stamped => "stamped",
+        Ended::CoveredBy(_) => "covered",
+        Ended::Failed => "failed",
+        Ended::Deferred => "deferred",
+        Ended::PassedUnderWarn(_) => "passed-under-warn",
+        // Anything else that exits 4 without a verdict worth a pass.
+        Ended::NotStamped(_) => "not-stamped",
+    }
+}
+
+/// Prefix of the one machine line `report` ends with.
+pub const STATES_PREFIX: &str = "greengate-states ";
 
 /// How `amont stamps` prints its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,12 +390,14 @@ fn finish(
                     crate::gate_stamp::Completion::PassedUnderWarn,
                 )
             }) {
-                Some(Ok(())) => Ended::NotStamped("passed under warn"),
+                Some(Ok(())) => Ended::PassedUnderWarn("passed under warn"),
                 Some(Err(why)) => {
                     eprintln!("{BIN}: {why}");
-                    Ended::NotStamped("passed under warn; completion not recorded")
+                    Ended::PassedUnderWarn("passed under warn; completion not recorded")
                 }
-                None => Ended::NotStamped("passed under warn; its identity cannot be worked out"),
+                None => {
+                    Ended::PassedUnderWarn("passed under warn; its identity cannot be worked out")
+                }
             }
         }
         // The cluster recorded it in its own ref (ADR-0016); a local token
@@ -438,7 +460,7 @@ fn report(tree: &str, ended: &[(String, Ended)]) -> i32 {
                     code = EXIT_UNSTAMPED;
                 }
             }
-            Ended::NotStamped(why) => {
+            Ended::NotStamped(why) | Ended::PassedUnderWarn(why) => {
                 println!("{} {} not stamped: {why}", warning_sign(), highlight(name));
                 if code == EXIT_STAMPED {
                     code = EXIT_UNSTAMPED;
@@ -446,6 +468,13 @@ fn report(tree: &str, ended: &[(String, Ended)]) -> i32 {
             }
         }
     }
+    // The machine-readable twin of the lines above (f185): one JSON line,
+    // gate id to state word, so a reader never matches the prose.
+    let gates: Vec<String> = ended
+        .iter()
+        .map(|(id, end)| crate::json::string_field(id, state_word(end)))
+        .collect();
+    println!("{STATES_PREFIX}{}", crate::json::object(&gates));
     code
 }
 
