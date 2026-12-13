@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f207-ticket-vision-vendored-ci-snippets
 repos: [greengate, ticket-vision]
 adrs: []
@@ -161,7 +161,7 @@ undoes it.
 
 ## Phases
 
-- [ ] Phase 1 — snippets as files, held equal to the templates:
+- [x] Phase 1 — snippets as files, held equal to the templates:
   `crates/greengate-runtime/templates/ci-snippets/project-mode.sh`,
   `crates/greengate-runtime/templates/ci-snippets/pull-request-mode.sh`,
   `crates/greengate-runtime/templates/ci-snippets/red-main-labels.sh`,
@@ -170,7 +170,7 @@ undoes it.
   `crates/greengate-runtime/templates/ci-snippets/sign-evidence.sh`,
   `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`,
   `crates/greengate/tests/it/ci_templates.rs`
-- [ ] Phase 2 — the module, the subcommand and the built-in, with every table
+- [x] Phase 2 — the module, the subcommand and the built-in, with every table
   that lists a check name (`downgrade.rs` and the fleet's `downgrades.rs` name
   `pre-commit-agents-md`) checked for the new one:
   `crates/greengate-runtime/src/ci_snippets.rs`,
@@ -179,10 +179,10 @@ undoes it.
   `crates/greengate-runtime/src/hooks/mod.rs`,
   `crates/greengate-runtime/src/registry.rs`, `crates/greengate/src/main.rs`,
   `crates/greengate/tests/it/ci_snippets.rs`, `crates/greengate/tests/it/main.rs`
-- [ ] Phase 3 — documentation (the exit-code table included) and release note:
+- [x] Phase 3 — documentation (the exit-code table included) and release note:
   `docs/ci.md`, `docs/checks.md`, `changes/ci-snippets-match-the-binary.md`,
   `AGENTS.md`
-- [ ] Phase 4 — ticket-vision takes the bodies (its own PR, with a pointer
+- [x] Phase 4 — ticket-vision takes the bodies (its own PR, with a pointer
   plan): `.forgejo/workflows/ci.yaml`, `.forgejo/workflows/release.yaml`
 
 ## Decision log
@@ -195,6 +195,23 @@ undoes it.
   the templates by a test, because `include_str!` cannot reach outside a
   published crate (the hook shim is embedded the same way).
 - 2026-12-13 — Severity `warn`, decided by the agent: see Behaviour.
+- 2026-12-13 — The snippet files are `<slug>.txt`, not `.sh` as Phase 1 and
+  the Picture name them: `pre-commit-shellcheck` refused shebang-less
+  fragments, and `red-main-labels` is JavaScript. They were never checked by
+  shellcheck while they lived only in YAML.
+- 2026-12-13 — Three differences from Behaviour, each a round-2 panel finding
+  carried into implementation: the unknown-name warning is one short line per
+  block plus one closing line with the known names (tui 3); the
+  unpaired-marker text ends `no file was changed` (tui 1); exit 3 also means a
+  file that could not be read or written, or no git repository (backend 1,
+  unix code review 1). `--root` naming a missing directory, or a value that
+  starts with `-`, is a usage error, exit 2.
+- 2026-12-13 — `.adr/packs/decisions.pack` and `adr/HEADS.md` change in this
+  branch through its first commit, the fleet pack refresh worktree-task asks
+  for at start; no phase names them.
+- 2026-12-13 — Two tests held the count of pre-commit checks (27, now 28):
+  `dispatchers.rs` and the fleet's `tui.rs`. Each was found by a failed
+  verification run, not by a search, and both are in this branch.
 - 2026-12-13 — Review: the consumer's sentence moves to an environment
   variable instead of out of the block, so no rewrite deletes a consumer's
   lines (backend 2). No `--strict` (unix 4): the warning and the count protect
@@ -207,26 +224,50 @@ undoes it.
   names equals the six known names. One compares each snippet file, with
   `{forge_dir}` substituted per forge, with both templates. One changes a byte
   of a copy of `verified-gate.sh` and asserts the comparison reports it.
-  Observed:
+  Observed: `cargo test -p greengate --test it -- ci_ dispatchers docs_counts` exit 0, 90 passed (the three template tests among them); `cargo test -p greengate-runtime --lib ci_snippets` 9 passed.
 - Phase 2: `cargo test -p greengate --test it ci_snippets`, with fixtures for
   tabs, CRLF, blank lines, a file with no trailing newline, a partly staged
   file under `greengate.fix true`, an unknown name, and `--help` naming the
-  four exit codes. Observed:
+  four exit codes. Observed: the same run, 64 tests under `ci_` after the review fixes, exit 0. The full suite ran twice in relais verification: run-6628862248fa6-848d passed 980 of 981 integration tests (the one failure was the hard-coded count in `dispatchers.rs`, fixed), and run-6628a4808b237-4421 failed on an unused import and the fleet's hard-coded count, both fixed; the push gate runs it again.
 - Phase 2: the built binary in a scratch repository holding ticket-vision's
   current `ci.yaml` and `release.yaml`: `ci-snippets --check` exits 1 naming
   `pull-request mode` at its marker line; `ci-snippets` exits 0 with one
   `rewrote` line; `--check` again exits 0 with `6 block(s) in 2 file(s)`. A
   file with an opening marker only exits 3 and is unchanged. A repository with
-  no workflows exits 0 with `no marked block`. Observed:
+  no workflows exits 0 with `no marked block`. Observed: as expected on each. `--check`: exit 1, `.forgejo/workflows/ci.yaml:66: pull-request mode differs from greengate 6.19.0: run greengate ci-snippets`. Rewrite: exit 0, `rewrote pull-request mode`, the note about the literal `deferred to main:` sentence, then `ci-snippets: 6 block(s) in 2 file(s) match greengate 6.19.0`; one line differs in the file. `--check` again: exit 0. Opening marker only: exit 3, `ci.yaml:53: unpaired marker project mode: … no file was changed`, file byte-identical. Empty repository: exit 0, `ci-snippets: no marked block`.
 - Phase 2: `greengate run pre-commit-ci-snippets` in that scratch repository
-  before the rewrite warns naming the block and exits 0. Observed:
+  before the rewrite warns naming the block and exits 0. Observed: exit 0, `! .forgejo/workflows/ci.yaml:66: pull-request mode differs from greengate 6.19.0: set greengate.fix true or run greengate ci-snippets`.
 - Phase 4: in the ticket-vision worktree, the built binary's
   `ci-snippets --check` exits 0 with `7 block(s) in 2 file(s)` (four in
   `ci.yaml`, three in `release.yaml`); `git diff` touches only the
   `pull-request mode` sentence and its `env:`, the `sign evidence` markers,
   the `docs/ci.md` comment and the header comments; `actionlint` on both files
-  exits 0. Observed:
+  exits 0. Observed: `--check` exit 0, `ci-snippets: 7 block(s) in 2 file(s) match greengate 6.19.0`; the diff is `ci.yaml` only, those lines and no other; `release.yaml` needed no change. `actionlint` exits 1 before and after with the same 17 findings (runner labels, Forgejo action URLs, shellcheck notes), none from the change. ticket-vision#64 merged (`aaccc24`): its `mode`, `sign` and build checks and `greensummit/push-gate` read success.
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes (133k, 268 s). Fixed: write discards behind one `emit` with its reason, `write_outcome` and `marker_error`, the vacuous CRLF assertion, the hook's match line after a warning. Delta and confirmation (67k, 49k): resolved; the plan record is this commit.
+- backend (sonnet): approve-with-changes (52k, 27 s), then approve. Fixed: an untracked workflow is left alone, a symlink keeps its link, a stale temp file is retried. Deliberate: no unit test for that retry (pid-named file).
+- lang:rust (sonnet): approve-with-changes (48k, 35 s), then approve. Fixed: `Status::Differs { drops_deferred_sentence }`, typed `WorkflowError` and `Exit`, `DirEntry::path()`. Deliberate: the name `UnpairedOrIo` stays, its doc names the no-repository case.
+- unix (sonnet): approve-with-changes (47k, 32 s), then approve. Fixed: exit 3 outside a repository, `--root` usage errors with the `./-x` hint, the `.tmp` note in `docs/ci.md`. Deliberate: `no file was changed`.
+- platform (sonnet): approve (41k, 18 s) on round 1; its files did not change after. ticket-vision's two seats are recorded in its pointer plan.
 
 ## Outcome
+
+Shipped: `greengate ci-snippets [--check] [--root <dir>]`, the built-in
+`pre-commit-ci-snippets` (warn, rewrites under `greengate.fix true`), six
+embedded snippets held equal to both `js.yaml` templates by tests, the
+`DEFERRED_TO_MAIN` form of the `pull-request mode` sentence, the `sign
+evidence` block, and ticket-vision synced to them with its dangling
+`docs/ci.md` reference fixed.
+
+Not shipped: a release, so no installed greengate has the check yet; and the
+`block` severity in ticket-vision that makes a difference fail a commit there.
+Both are the follow-up ticket this plan's ticket files.
+
+What surprised: the repository's own gates shaped the change twice
+(shellcheck on the fragment files, two hard-coded check counts), and on a
+loaded machine each full verification took over an hour.
+
 
 <!-- panel: repos=greengate,ticket-vision adds=contract reviewers=backend,lang:rust,platform,tui,unix,architect,po body-sha=6adbfef28b61 -->
