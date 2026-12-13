@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f198-greengate-suite-flakes-under-load
 repos: [greengate]
 ticket: decisions:follow-ups/f198-greengate-suite-flakes-under-load
@@ -109,6 +109,9 @@ another worktree on main's version of both tests); "new" is this branch.
 - Item 1, final version with a unit bug injected (`to_ns` divided by 24,
   as mach ticks read as ns on Apple Silicon; restored after) → fails →
   "reaped child CPU only 29 ms".
+- Item 1, renamed `the_platform_carries_a_reaped_childs_cpu`, once → passes
+  → ok, 0.85 s. Its cap path was not forced on the perl version; the guard
+  is the one the forced `yes` run proved.
 - Item 2, old, host load 165–240 → fails at least once → 1 of 10 failed at
   `tree_gates.rs:575`: "slowish — still running when the commit was
   ready", unstamped. This names one of greengate f18's two tests.
@@ -142,6 +145,12 @@ another worktree on main's version of both tests); "new" is this branch.
   mach-ticks-as-ns bug still fails" holds (proved by the injected bug
   above). Item 1's polling of the child's CPU is gone; the 120 s cap now
   bounds the wait for the child to exit.
+
+## Implementation review
+
+- implementation-review (opus): rework → approve-with-changes → approve. Fixed: the burn stopped on proctree's own reading (blocking); same-line discard reasons; plan item 1; rename. 54k+32k+26k, 134+47+56 s.
+- code-review lang:rust (sonnet): approve ×3. Fixed: `try_wait` errors panic; no `unwrap_or(0)`; guard moved to the top. 32k+15k+14k.
+- Carried: the perl version's cap path is not forced (the guard is unchanged from the forced `yes` run).
 
 ## Non-goals
 
