@@ -4,7 +4,7 @@ mode = "afk"
 status = "closed"
 due = "2026-11-28"
 blocked_by = []
-repos = ["relais", "amont"]
+repos = ["relais", "greengate"]
 +++
 # Live-check that a relais job belongs to its session after v0.96.1
 

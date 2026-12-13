@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # greengate's top-level flag allowlist hides new `slot` flags
 

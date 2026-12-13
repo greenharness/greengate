@@ -3,7 +3,7 @@ type = "research"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # How heavy work gets past the queue
 

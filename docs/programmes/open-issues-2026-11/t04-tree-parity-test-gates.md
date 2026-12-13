@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t03-ci-parity-survey"]
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Extend tree-parity to the built-in test gates
 

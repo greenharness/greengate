@@ -4,7 +4,7 @@ mode = "afk"
 status = "closed"
 due = "2026-12-01"
 blocked_by = ["t10-held-marker-is-trusted"]
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # Build: the held marker names a live lease
 

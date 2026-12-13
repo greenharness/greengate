@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # `a_stdout_held_open_after_the_child_exits_is_a_failure_not_an_empty_answer` flakes on CI
 

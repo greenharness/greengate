@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t06-who-may-reorder"]
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # Build: an agent can move a job ahead
 

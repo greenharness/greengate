@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t19-count-after-5-1-1-install", "t11-build-admission-and-waits", "t12-build-relais-setup-lease", "t13-build-reorder", "t15-build-held-marker-lease"]
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Measure one workday of the queue after the builds
 

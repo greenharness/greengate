@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/one-host-slot-queue
-repos: [amont, relais, amont-agent, decisions]
+repos: [greengate, relais, amont-agent, decisions]
 adrs: [ADR-0013, ADR-0014, decisions:ADR-0049]
 ---
 # Every heavy job on the host shares one slot queue

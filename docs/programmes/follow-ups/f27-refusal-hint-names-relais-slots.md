@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # The marker refusal hint names `relais slots`, which does not exist
 

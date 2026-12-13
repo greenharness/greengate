@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # `slot_run::a_session_moves_its_own_waiting_job_to_the_head` is flaky on macOS CI
 

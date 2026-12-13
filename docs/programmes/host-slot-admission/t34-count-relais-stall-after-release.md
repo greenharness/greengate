@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t33-relais-stall-at-admission-budget"]
-repos = ["relais", "amont"]
+repos = ["relais", "greengate"]
 +++
 # Count relais's host-slot stalls a workday after the t33 release
 

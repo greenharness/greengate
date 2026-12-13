@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # The journal holds up a day after the 4.13 install
 

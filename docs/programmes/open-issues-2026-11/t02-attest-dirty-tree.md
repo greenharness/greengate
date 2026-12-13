@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t01-attest-dirty-tree-count"]
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Attest only the tree a gate ran on
 

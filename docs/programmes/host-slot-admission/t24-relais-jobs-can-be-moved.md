@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t12-build-relais-setup-lease"]
-repos = ["relais", "amont"]
+repos = ["relais", "greengate"]
 +++
 # Can an agent move its own relais job ahead?
 

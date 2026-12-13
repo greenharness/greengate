@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = ["t09-journal-holders-and-hold-time", "t03-unqueued-fallback"]
-repos = ["amont", "relais"]
+repos = ["greengate", "relais"]
 +++
 # Build: admission counts holders, waits end on a stalled line
 

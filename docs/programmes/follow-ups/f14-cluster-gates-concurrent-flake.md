@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # `cluster_gates::concurrent_gates_each_get_their_own_job` is flaky on CI
 

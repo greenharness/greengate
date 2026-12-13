@@ -3,7 +3,7 @@ type = "research"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont", "greenbelay"]
+repos = ["greengate", "greenbelay"]
 +++
 # A hand-set held marker skips the queue
 

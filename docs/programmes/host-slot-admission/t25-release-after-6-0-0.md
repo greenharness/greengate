@@ -4,7 +4,7 @@ mode = "afk"
 status = "closed"
 due = "2026-11-28"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Release greengate with `slot run` waiting to its `--max-wait`
 

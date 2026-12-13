@@ -3,7 +3,7 @@ type = "task"
 mode = "hitl"
 status = "closed"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Plan greengate 5.0.1: no stalled-line deferral on the hook path
 

@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "open"
 blocked_by = []
-repos = ["amont"]
+repos = ["greengate"]
 +++
 # Two linter integration tests fail under load and pass alone
 
