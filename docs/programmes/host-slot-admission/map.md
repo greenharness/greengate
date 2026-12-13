@@ -1,3 +1,7 @@
++++
+status = "approved"
+approved = "2026-12-13"
++++
 # Host slots: a fair, measured queue
 
 ## Destination
