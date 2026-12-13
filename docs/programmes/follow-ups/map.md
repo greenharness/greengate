@@ -22,6 +22,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f34 land shows unpassed owed gates](f34-land-shows-unpassed-owed-gates.md): land keeps `gates.owed` and adds `gates.unpassed` (gate and outcome) for owed gates that did not pass, one stderr line each, exit codes unchanged; relais needs no change. greengate#611, released in 6.11.0.
 - [f55 tree-parity skipped step](f55-tree-parity-skipped-step.md): tree-parity also compares a step skipped on a built-in test gate with the blocking `pre-commit` declaration the gate defers to, and warns on a difference. greengate#695, unreleased.
 - [f56 failed gate did not block](f56-failed-gate-did-not-block.md): a `failed` owed gate blocks a land only when declared `block`; a `warn` gate that fails is shown and the land goes through (relais PR 870's probe gate is `warn`). `docs/configuration.md` says so; no code change. greengate#698.
+- [f58 stamp skipped twin](f58-stamp-skipped-commit-twin.md): `token_for`, `twin_of` and the PreCommit arm of `verdict_ids` pair a skipped commit-time declaration with its push twin (`paired_commit_decls`), so `run --stamp cargo-test` exits 0 on a docs-only tree; stages, `default_gates` and owed gates keep the skip. greengate#710, unreleased.
 
 ## Handoff
 
@@ -59,6 +60,10 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-13: filed f58 from the inbox: `run --stamp <short name>` misses a skipped commit-time twin, so `relais.toml` files name `pre-commit-cargo-test` (decisions ADR-0100 plan).
 
+2026-12-13: f58 closed (greengate#710, merged 2026-12-13; unreleased, ships with the next greengate release). Its follow-up waits on that release, so it is not filed yet: once a release carries the fix, file one ticket per repository (greenbelay, relais, greengate) to move `relais.toml` back from `pre-commit-cargo-test` to `cargo-test`.
+
 ## Not yet specified
 
 ## Out of scope
+
+- Moving the `relais.toml` files of greenbelay, relais and greengate back to `cargo-test`: work in other repositories, gated on a greengate release carrying f58. Filed per repository then, not from this map.
