@@ -29,7 +29,7 @@ already treats a 500 as transient, so that case is fixed. What is left is a
 409 after a 500 (or alone) on a package `listed()` does not see within its
 about 30 s: npm listed a version about two minutes late (t42 run 48789419842, f60), so
 the message can still send a person to burn a version while one more re-run
-(whose publish answers "already published") would succeed.
+(which then continues) would succeed.
 
 ## Decision
 
@@ -48,7 +48,7 @@ a longer in-job wait costs runner minutes on every true loss.
 
 ## Phases
 
-- [ ] Phase 1 — message and test: `scripts/publish-npm.sh`, `scripts/test_publish_npm.sh`
+- [x] Phase 1 — message and test: `scripts/publish-npm.sh`, `scripts/test_publish_npm.sh`
 
 ## Verification
 
@@ -62,4 +62,7 @@ No longer in-job wait; no unattested publish (f59).
 
 - greengate: none — no reviewed file type (a shell script and its test)
 
-<!-- panel: repos=greengate reviewers=backend body-sha=cfe58d74b1e2 -->
+## Implementation review
+
+- implementation-review: approve-with-changes; 4 findings fixed (re-run wording, header wrap, listed-case assertion, phase ticked).
+<!-- panel: repos=greengate reviewers=backend body-sha=856ae6947b4b -->

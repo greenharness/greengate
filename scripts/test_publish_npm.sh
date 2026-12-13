@@ -79,6 +79,7 @@ want_out "is on npm" "unlisted"
 # A 409 on a package npm lists: continue.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
 run 1; [ "$rc" = 0 ] || fail "409 on a listed package exited $rc"
+want_out "is on npm" "409 listed"; no_out "next patch version" "409 listed"
 
 # A 409 on a package npm does not have: the only lost version.
 reset; printf '%s\n' "$S409" > "$tmp/publish.last"
