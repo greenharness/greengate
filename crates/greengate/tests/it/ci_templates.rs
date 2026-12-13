@@ -217,7 +217,7 @@ fn a_changed_byte_in_a_copy_is_reported() {
         let differing: Vec<&str> = got
             .found
             .iter()
-            .filter(|f| f.status == Status::Differs)
+            .filter(|f| f.status.is_differs())
             .map(|f| f.name.as_str())
             .collect();
         assert_eq!(differing, ["verified gate"], "{forge}");

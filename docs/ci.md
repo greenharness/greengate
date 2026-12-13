@@ -122,12 +122,14 @@ ci-snippets --help` lists them. A name this greengate does not know is warned
 about and counted, never a difference: a newer template may carry a name an
 older binary predates. A rewrite validates every file first, then replaces each
 file whole (a temporary file in the same directory, renamed over the original),
-so an interrupt leaves the old bytes or the new. The body is written at the
+so an interrupt leaves the old bytes or the new; an interrupted rewrite can
+leave a `.<name>.greengate-<pid>.tmp` file beside the workflow, safe to delete.
+The body is written at the
 opening marker's indentation and with the opening marker's line ending.
 
 Exit codes: 0 every block matches or was rewritten, 1 a block differs under
-`--check`, 2 usage, 3 an unpaired marker (nothing is written) or a file that
-could not be read or written; 3 wins over 1. A file that is not UTF-8 is skipped
+`--check`, 2 usage, 3 an unpaired marker (nothing is written), a file that
+could not be read or written, or no git repository to take the root from; 3 wins over 1. A file that is not UTF-8 is skipped
 with a warning.
 
 Only `.github/workflows` and `.forgejo/workflows` are scanned, `*.yaml` and

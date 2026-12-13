@@ -522,3 +522,71 @@ fn with_fixing_on_a_file_with_unstaged_changes_is_left_alone() {
         "nothing was staged"
     );
 }
+
+#[test]
+fn with_fixing_on_an_untracked_file_is_left_alone() {
+    let r = Repo::new();
+    r.write(WORKFLOW, &stale("verified gate"));
+    r.git(&["config", "greengate.fix", "true"]);
+    let run = r.hook("pre-commit-ci-snippets", &[]);
+    assert!(run.passed(), "{}", run.output());
+    assert_eq!(
+        read(&r, WORKFLOW),
+        stale("verified gate").as_bytes(),
+        "the file is untouched"
+    );
+    let staged = r.git(&["diff", "--cached", "--name-only"]);
+    assert_eq!(staged.stdout, b"", "nothing was staged");
+}
+
+#[test]
+fn outside_a_git_repository_exits_3() {
+    let outside =
+        std::env::temp_dir().join(format!("greengate-ci-snippets-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    let mut cmd = common::amont_cmd();
+    cmd.args(["ci-snippets", "--check"]).current_dir(&outside);
+    let out = cmd.output().unwrap();
+    std::fs::remove_dir_all(&outside).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_root_that_is_a_flag_or_not_a_directory_exits_2() {
+    let r = Repo::new();
+    let missing = r.path("no-such-directory");
+    let missing = missing.to_str().unwrap();
+    for args in [&["--root", "--check"][..], &["--root", missing][..]] {
+        let run = ci(&r, args);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        assert_eq!(run.stdout, "");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_workflow_is_rewritten_through_its_link() {
+    let r = Repo::new();
+    r.write("shared/ci.yaml", &stale("verified gate"));
+    std::fs::create_dir_all(r.path(".forgejo/workflows")).unwrap();
+    std::os::unix::fs::symlink(r.path("shared/ci.yaml"), r.path(WORKFLOW)).unwrap();
+    let run = ci(&r, &[]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        std::fs::symlink_metadata(r.path(WORKFLOW))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is still a link"
+    );
+    assert_eq!(ci(&r, &["--check"]).code, 0);
+    assert_ne!(
+        read(&r, "shared/ci.yaml"),
+        stale("verified gate").as_bytes()
+    );
+}

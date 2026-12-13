@@ -114,7 +114,8 @@ pub fn help() -> String {
          \x20 0  every block matches, or was rewritten\n\
          \x20 1  a block differs (--check)\n\
          \x20 2  usage error\n\
-         \x20 3  an unpaired marker, or a file could not be read or written; wins over 1\n",
+         \x20 3  an unpaired marker, a file that could not be read or written, or no git\n\
+         \x20    repository to take the root from; wins over 1\n",
         version = env!("CARGO_PKG_VERSION"),
         names = known_names(),
     )
@@ -124,10 +125,21 @@ pub fn help() -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Matches,
-    Differs,
+    /// `drops_deferred_sentence`: the replaced body held a literal
+    /// `deferred to main:` sentence and no `DEFERRED_TO_MAIN`, so the sentence
+    /// is gone from the rewritten block.
+    Differs {
+        drops_deferred_sentence: bool,
+    },
     /// A name this binary does not know: not a difference, a newer template
     /// may carry a name this binary predates.
     Unknown,
+}
+
+impl Status {
+    pub fn is_differs(self) -> bool {
+        matches!(self, Status::Differs { .. })
+    }
 }
 
 /// One marked block of a file.
@@ -137,9 +149,6 @@ pub struct Found {
     /// The opening marker's line, counted from 1.
     pub line: usize,
     pub status: Status,
-    /// The replaced body held a literal `deferred to main:` sentence and no
-    /// `DEFERRED_TO_MAIN`: the sentence is gone from the rewritten block.
-    pub dropped_deferred_sentence: bool,
 }
 
 /// A marker with no partner, named by the line of the one that has none.
@@ -266,7 +275,6 @@ pub fn inspect(text: &str, forge_dir: &str) -> Result<Inspection, Unpaired> {
                     name: name.to_string(),
                     line: open + 1,
                     status: Status::Unknown,
-                    dropped_deferred_sentence: false,
                 };
                 match snippet_for(name) {
                     None => body.iter().for_each(|l| rewritten.push_str(l)),
@@ -277,10 +285,11 @@ pub fn inspect(text: &str, forge_dir: &str) -> Result<Inspection, Unpaired> {
                             entry.status = Status::Matches;
                             body.iter().for_each(|l| rewritten.push_str(l));
                         } else {
-                            entry.status = Status::Differs;
                             let old = body.concat();
-                            entry.dropped_deferred_sentence =
-                                old.contains(OLD_SENTENCE) && !old.contains(SENTENCE_VARIABLE);
+                            entry.status = Status::Differs {
+                                drops_deferred_sentence: old.contains(OLD_SENTENCE)
+                                    && !old.contains(SENTENCE_VARIABLE),
+                            };
                             let indent = indent_of(lines[open]);
                             let eol = if lines[open].ends_with("\r\n") {
                                 "\r\n"
@@ -311,30 +320,67 @@ pub struct Workflow {
     pub text: Option<String>,
 }
 
+/// Why the workflow files could not be listed or read.
+#[derive(Debug)]
+pub enum WorkflowError {
+    /// The workflow directory could not be opened.
+    Directory {
+        dir: &'static str,
+        source: std::io::Error,
+    },
+    /// An entry of the workflow directory could not be read.
+    Entry {
+        dir: &'static str,
+        source: std::io::Error,
+    },
+    /// A workflow file could not be read.
+    File {
+        relative: String,
+        source: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for WorkflowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkflowError::Directory { dir, source } | WorkflowError::Entry { dir, source } => {
+                write!(f, "{dir}: {source}")
+            }
+            WorkflowError::File { relative, source } => write!(f, "{relative}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for WorkflowError {}
+
 /// Every `*.yaml` and `*.yml` directly under the two workflow directories of
 /// `root`, in a fixed order. A directory that does not exist has none.
-pub fn workflows(root: &Path) -> Result<Vec<Workflow>, String> {
+pub fn workflows(root: &Path) -> Result<Vec<Workflow>, WorkflowError> {
     let mut all = Vec::new();
     for (forge_dir, dir) in DIRS {
         let entries = match std::fs::read_dir(root.join(dir)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("{dir}: {e}")),
+            Err(source) => return Err(WorkflowError::Directory { dir, source }),
         };
-        let mut names = Vec::new();
+        // The lossy name only sorts and is shown; the file is read by the
+        // path the directory entry gave.
+        let mut found: Vec<(String, PathBuf)> = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|e| format!("{dir}: {e}"))?;
+            let entry = entry.map_err(|source| WorkflowError::Entry { dir, source })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_yaml = name.ends_with(".yaml") || name.ends_with(".yml");
             if is_yaml && entry.path().is_file() {
-                names.push(name);
+                found.push((name, entry.path()));
             }
         }
-        names.sort();
-        for name in names {
-            let path = root.join(dir).join(&name);
+        found.sort();
+        for (name, path) in found {
             let relative = format!("{dir}/{name}");
-            let bytes = std::fs::read(&path).map_err(|e| format!("{relative}: {e}"))?;
+            let bytes = std::fs::read(&path).map_err(|source| WorkflowError::File {
+                relative: relative.clone(),
+                source,
+            })?;
             all.push(Workflow {
                 relative,
                 path,
@@ -348,30 +394,40 @@ pub fn workflows(root: &Path) -> Result<Vec<Workflow>, String> {
 
 /// Write `text` over `path` so an interrupt leaves the old bytes or the new:
 /// to a temporary file in the same directory, with the original's mode, then
-/// renamed over it.
+/// renamed over it. A symlink is followed, so the link stays a link and its
+/// target is rewritten. A stale temporary file of the same name (an earlier
+/// interrupted run of this process id) is removed and the write retried once.
+///
+/// Each file is replaced atomically; a rewrite of several files is atomic per
+/// file, not as a set.
 pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
+    let target = std::fs::canonicalize(path)?;
+    let dir = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let temporary = dir.join(format!(".{name}.{BIN}-{}.tmp", std::process::id()));
-    let result = (|| {
+    let write_once = || {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        std::fs::set_permissions(&temporary, std::fs::metadata(path)?.permissions())?;
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
+        std::fs::set_permissions(&temporary, std::fs::metadata(&target)?.permissions())?;
+        std::fs::rename(&temporary, &target)
+    };
+    let mut write_outcome = write_once();
+    if matches!(&write_outcome, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+        write_outcome = std::fs::remove_file(&temporary).and_then(|()| write_once());
+    }
+    if write_outcome.is_err() {
         // The write's own error is the one reported; a leftover temporary
         // file that cannot be removed adds nothing to it.
         let _ = std::fs::remove_file(&temporary);
     }
-    result
+    write_outcome
 }
 
 /// `ci-snippets` without or with `--check`.
@@ -391,6 +447,33 @@ fn differs_line(file: &str, found: &Found) -> String {
     )
 }
 
+/// How `ci-snippets` ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// Every block matches, or was rewritten.
+    Match,
+    /// A block differs (`--check`).
+    Differs,
+    /// An unpaired marker, or a file that could not be read or written.
+    UnpairedOrIo,
+}
+
+impl Exit {
+    /// The process exit status.
+    pub fn code(self) -> i32 {
+        match self {
+            Exit::Match => 0,
+            Exit::Differs => 1,
+            Exit::UnpairedOrIo => 3,
+        }
+    }
+}
+
+/// Write one line to `to`.
+fn emit(to: &mut impl Write, line: std::fmt::Arguments) {
+    let _ = writeln!(to, "{line}"); // EPIPE: the reader is gone; the exit status carries the result
+}
+
 /// What the comparison found in one file.
 struct Compared<'a> {
     file: &'a Workflow,
@@ -399,10 +482,7 @@ struct Compared<'a> {
 
 impl Compared<'_> {
     fn differs(&self) -> bool {
-        self.inspection
-            .found
-            .iter()
-            .any(|f| f.status == Status::Differs)
+        self.inspection.found.iter().any(|f| f.status.is_differs())
     }
 }
 
@@ -424,16 +504,19 @@ fn summary(known: usize, files: usize, unknown: usize, skipped: usize) -> String
     line
 }
 
-/// Run `ci-snippets` over `root` and return the exit status: 0 every block
-/// matches (or was rewritten), 1 a block differs under `--check`, 3 an
-/// unpaired marker or a file that could not be read or written (3 wins over
-/// 1). Standard output carries the result lines; standard error the findings.
-pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) -> i32 {
+/// Run `ci-snippets` over `root` and say how it ended: every block matches (or
+/// was rewritten), a block differs under `--check`, or an unpaired marker or a
+/// file that could not be read or written (which wins over a difference).
+/// Standard output carries the result lines; standard error the findings.
+pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) -> Exit {
     let files = match workflows(root) {
         Ok(files) => files,
         Err(why) => {
-            let _ = writeln!(err, "{BIN}: ci-snippets: {why}; no file was changed");
-            return 3;
+            emit(
+                err,
+                format_args!("{BIN}: ci-snippets: {why}; no file was changed"),
+            );
+            return Exit::UnpairedOrIo;
         }
     };
     let mut compared: Vec<Compared> = Vec::new();
@@ -443,16 +526,21 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
     for file in &files {
         let Some(text) = &file.text else {
             skipped += 1;
-            let _ = writeln!(err, "warning: {}: not UTF-8, not compared", file.relative);
+            emit(
+                err,
+                format_args!("warning: {}: not UTF-8, not compared", file.relative),
+            );
             continue;
         };
         match inspect(text, file.forge_dir) {
-            Err(u) => {
+            Err(marker_error) => {
                 unpaired += 1;
-                let _ = writeln!(
+                emit(
                     err,
-                    "{}:{}: unpaired marker {}: add the matching marker or remove this line; no file was changed",
-                    file.relative, u.line, u.name
+                    format_args!(
+                        "{}:{}: unpaired marker {}: add the matching marker or remove this line; no file was changed",
+                        file.relative, marker_error.line, marker_error.name
+                    ),
                 );
             }
             Ok(inspection) => {
@@ -462,10 +550,12 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
                     .filter(|f| f.status == Status::Unknown)
                 {
                     unknown += 1;
-                    let _ = writeln!(
+                    emit(
                         err,
-                        "warning: {}:{}: unknown snippet {}",
-                        file.relative, found.line, found.name
+                        format_args!(
+                            "warning: {}:{}: unknown snippet {}",
+                            file.relative, found.line, found.name
+                        ),
                     );
                 }
                 compared.push(Compared { file, inspection });
@@ -473,10 +563,12 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
         }
     }
     if unknown > 0 {
-        let _ = writeln!(
+        emit(
             err,
-            "warning: this {BIN} knows: {}; a typo is the usual cause",
-            known_names()
+            format_args!(
+                "warning: this {BIN} knows: {}; a typo is the usual cause",
+                known_names()
+            ),
         );
     }
     let known: usize = compared
@@ -504,28 +596,26 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
         Mode::Check => {
             let mut differing = false;
             for c in &compared {
-                for found in c
-                    .inspection
-                    .found
-                    .iter()
-                    .filter(|f| f.status == Status::Differs)
-                {
+                for found in c.inspection.found.iter().filter(|f| f.status.is_differs()) {
                     differing = true;
-                    let _ = writeln!(err, "{}", differs_line(&c.file.relative, found));
+                    emit(
+                        err,
+                        format_args!("{}", differs_line(&c.file.relative, found)),
+                    );
                 }
             }
             if unpaired > 0 {
-                return 3;
+                return Exit::UnpairedOrIo;
             }
             if differing {
-                return 1;
+                return Exit::Differs;
             }
-            let _ = writeln!(out, "{tally}");
-            0
+            emit(out, format_args!("{tally}"));
+            Exit::Match
         }
         Mode::Rewrite => {
             if unpaired > 0 {
-                return 3;
+                return Exit::UnpairedOrIo;
             }
             let mut written: Vec<&str> = Vec::new();
             for c in compared.iter().filter(|c| c.differs()) {
@@ -535,33 +625,38 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
                     } else {
                         written.join(", ")
                     };
-                    let _ = writeln!(
+                    emit(
                         err,
-                        "{BIN}: ci-snippets: {}: could not be written: {e}; already written: {done}",
-                        c.file.relative
+                        format_args!(
+                            "{BIN}: ci-snippets: {}: could not be written: {e}; already written: {done}",
+                            c.file.relative
+                        ),
                     );
-                    return 3;
+                    return Exit::UnpairedOrIo;
                 }
                 written.push(&c.file.relative);
-                for found in c
-                    .inspection
-                    .found
-                    .iter()
-                    .filter(|f| f.status == Status::Differs)
-                {
-                    let _ = writeln!(out, "{}: rewrote {}", c.file.relative, found.name);
-                    if found.dropped_deferred_sentence {
-                        let _ = writeln!(
+                for found in c.inspection.found.iter().filter(|f| f.status.is_differs()) {
+                    emit(
+                        out,
+                        format_args!("{}: rewrote {}", c.file.relative, found.name),
+                    );
+                    if let Status::Differs {
+                        drops_deferred_sentence: true,
+                    } = found.status
+                    {
+                        emit(
                             err,
-                            "note: {}:{}: the replaced {} held a literal \"{OLD_SENTENCE}\" sentence; \
-                             the block now reads {SENTENCE_VARIABLE} from the step's env: set it there to keep the sentence",
-                            c.file.relative, found.line, found.name
+                            format_args!(
+                                "note: {}:{}: the replaced {} held a literal \"{OLD_SENTENCE}\" sentence; \
+                                 the block now reads {SENTENCE_VARIABLE} from the step's env: set it there to keep the sentence",
+                                c.file.relative, found.line, found.name
+                            ),
                         );
                     }
                 }
             }
-            let _ = writeln!(out, "{tally}");
-            0
+            emit(out, format_args!("{tally}"));
+            Exit::Match
         }
     }
 }
@@ -633,10 +728,13 @@ mod tests {
             "\t{OPEN_PREFIX}verified gate{OPEN_SUFFIX}\r\n\told\r\n\t{CLOSE_PREFIX}verified gate\r\n"
         );
         let got = inspect(&text, ".github").unwrap();
-        assert_eq!(got.found[0].status, Status::Differs);
+        assert!(got.found[0].status.is_differs());
         assert!(got.rewritten.lines().all(|l| !l.ends_with(' ')));
         assert!(got.rewritten.contains("\r\n\tgg_verified_gate() {"));
-        assert!(!got.rewritten.contains("\n\n"), "blank lines stay empty");
+        assert!(
+            !got.rewritten.contains("\r\n\r\n"),
+            "the snippet has no blank line, so none is written"
+        );
         let again = inspect(&got.rewritten, ".github").unwrap();
         assert_eq!(again.found[0].status, Status::Matches);
         assert_eq!(again.rewritten, got.rewritten);
@@ -644,14 +742,20 @@ mod tests {
 
     #[test]
     fn a_dropped_deferred_sentence_is_flagged_unless_the_variable_is_read() {
+        let drops = |text: &str| {
+            inspect(text, ".github").unwrap().found[0].status
+                == Status::Differs {
+                    drops_deferred_sentence: true,
+                }
+        };
         let old = "echo \"deferred to main: lint\"\n";
         let text = block("pull-request mode", old);
-        assert!(inspect(&text, ".github").unwrap().found[0].dropped_deferred_sentence);
+        assert!(drops(&text));
         let kept = block(
             "pull-request mode",
             "echo \"deferred to main: ${DEFERRED_TO_MAIN}\"\n",
         );
-        assert!(!inspect(&kept, ".github").unwrap().found[0].dropped_deferred_sentence);
+        assert!(!drops(&kept));
     }
 
     #[test]

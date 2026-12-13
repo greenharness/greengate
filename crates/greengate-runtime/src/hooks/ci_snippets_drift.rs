@@ -8,8 +8,8 @@
 //! and a repository raises the severity with a `severity` line.
 //!
 //! With `greengate.fix true` it rewrites, re-stages and reports `Fixed`, as
-//! `pre-commit-agents-md` does — except for a file with unstaged changes,
-//! which it warns about and leaves alone, so that `git add` stages nothing
+//! `pre-commit-agents-md` does — except for a file that is untracked or has
+//! unstaged changes, which it warns about and leaves alone, so that `git add` stages nothing
 //! else of the user's.
 //!
 //! ## Cost
@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::check::Outcome;
-use crate::ci_snippets::{self, Found, Status};
+use crate::ci_snippets::{self, Found};
 use crate::git;
 use crate::hooks::common::{fail, fixing_enabled, hl, ok, repo_root, restage, warn, Restaged};
 
@@ -47,6 +47,7 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
     };
     let mut drifted: Vec<Drifted> = Vec::new();
     let mut compared = false;
+    let mut unpaired = false;
     for file in &files {
         let Some(text) = &file.text else { continue };
         if !ci_snippets::has_marker(text) {
@@ -55,15 +56,18 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
         compared = true;
         match ci_snippets::inspect(text, file.forge_dir) {
             // A hand-edit gone wrong; say so once and let the commit through.
-            Err(u) => warn(&format!(
-                "{}:{}: unpaired marker {}: add the matching marker or remove this line",
-                file.relative, u.line, u.name
-            )),
+            Err(marker_error) => {
+                unpaired = true;
+                warn(&format!(
+                    "{}:{}: unpaired marker {}: add the matching marker or remove this line",
+                    file.relative, marker_error.line, marker_error.name
+                ));
+            }
             Ok(inspection) => {
                 let blocks: Vec<Found> = inspection
                     .found
                     .into_iter()
-                    .filter(|f| f.status == Status::Differs)
+                    .filter(|f| f.status.is_differs())
                     .collect();
                 if !blocks.is_empty() {
                     drifted.push(Drifted {
@@ -80,6 +84,9 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
         return Outcome::Passed;
     }
     if drifted.is_empty() {
+        if unpaired {
+            return Outcome::Warned;
+        }
         ok(
             settings,
             &format!(
@@ -110,8 +117,11 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
     let mut written: Vec<String> = Vec::new();
     let mut left_alone = false;
     for file in &drifted {
-        // Unstaged changes: `git add` would stage them with the rewrite.
-        if !git::succeeds_in(root, &["diff", "--quiet", "--", &file.relative]) {
+        // Untracked, or with unstaged changes: `git add` would stage the whole
+        // file, the user's own lines with the rewrite.
+        let tracked =
+            git::succeeds_in(root, &["ls-files", "--error-unmatch", "--", &file.relative]);
+        if !tracked || !git::succeeds_in(root, &["diff", "--quiet", "--", &file.relative]) {
             left_alone = true;
             warn(&format!(
                 "{} differs from {} {} but has unstaged changes, so it is left alone: \

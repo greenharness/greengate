@@ -1725,22 +1725,32 @@ fn ci_snippets(args: &[OsString]) -> i32 {
         match word.to_str() {
             Some("--check") => mode = Mode::Check,
             Some("--root") => match words.next() {
+                Some(value) if value.to_string_lossy().starts_with('-') => {
+                    return usage_error(&format!("--root requires a directory, not {value:?}"));
+                }
                 Some(value) => root = Some(PathBuf::from(value)),
                 None => return usage_error("--root requires a value"),
             },
             Some(other) if other.starts_with("--root=") => {
-                root = Some(PathBuf::from(&other["--root=".len()..]));
+                let value = &other["--root=".len()..];
+                if value.starts_with('-') {
+                    return usage_error(&format!("--root requires a directory, not {value:?}"));
+                }
+                root = Some(PathBuf::from(value));
             }
             _ => return usage_error(&format!("unexpected argument {word:?}")),
         }
     }
     let root = match root {
+        Some(root) if !root.is_dir() => {
+            return usage_error(&format!("--root {}: not a directory", root.display()));
+        }
         Some(root) => root,
         None => match greengate_runtime::hooks::common::repo_root_checked() {
             Ok(root) => PathBuf::from(root),
             Err(e) => {
                 eprintln!("{BIN}: {e}");
-                return 2;
+                return ci_snippets::Exit::UnpairedOrIo.code();
             }
         },
     };
@@ -1750,6 +1760,7 @@ fn ci_snippets(args: &[OsString]) -> i32 {
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
     )
+    .code()
 }
 
 /// Where the CLAUDE.md signpost goes, given where the block went.
