@@ -1,3 +1,7 @@
++++
+status = "done"
+approved = "2026-11-06"
++++
 # Open amont and amont-agent issues, fixed and released
 
 ## Destination
