@@ -43,7 +43,7 @@ The local logs of those builds are gone with their worktrees. CI history,
 
 ## Phases
 
-- [ ] Phase 1 — the two tests: `crates/greengate-runtime/src/proctree.rs`, `crates/greengate/tests/it/tree_gates.rs`; item 3 is an investigation that edits `crates/greengate/tests/it/cluster_gates.rs` only if a failure is reproduced and its fix is test-only
+- [x] Phase 1 — the two tests: `crates/greengate-runtime/src/proctree.rs`, `crates/greengate/tests/it/tree_gates.rs`; item 3 is an investigation that edits `crates/greengate/tests/it/cluster_gates.rs` only if a failure is reproduced and its fix is test-only
 
 1. `proctree::tests::the_platform_sees_a_burning_child_and_its_reaped_time`
    runs `yes` for one fixed second of wall time and asserts the reaped
@@ -99,10 +99,16 @@ another worktree on main's version of both tests); "new" is this branch.
 - Item 1, old, host load 120–128 → fails → 10 of 10 failed, reaped 127–345 ms.
 - Item 1, old, 48 busy loops, load 106–209 → fails → 10 of 10 failed,
   reaped 108–164 ms. New, same batch → passes → 10 of 10, 5–8 s each.
-- Item 1, new, load 41–52 → passes → 10 of 10, 1–2 s each.
-- Item 1, cap forced to 0 s → fails with the reading, no `yes` left →
-  "`yes` reached only 0 ms of CPU of the 700 ms wanted in 120 s: …";
-  `pgrep -x yes` 0 before, 0 after. File restored, the cap reads 120 s.
+- Item 1, first version (stop on proctree's reading), load 41–52 → passes →
+  10 of 10, 1–2 s each. Cap forced to 0 s (not the planned 1 s: it fails on
+  the first poll, the same path) → the message and no `yes` left → "`yes`
+  reached only 0 ms of CPU …"; `pgrep -x yes` 0 before, 0 after.
+- Item 1, final version (the child stops on its own clock, see the
+  Decision log), 48 busy loops, load 56–160 → passes → 10 of 10, 6–7 s each;
+  `pgrep -x perl` 0 after.
+- Item 1, final version with a unit bug injected (`to_ns` divided by 24,
+  as mach ticks read as ns on Apple Silicon; restored after) → fails →
+  "reaped child CPU only 29 ms".
 - Item 2, old, host load 165–240 → fails at least once → 1 of 10 failed at
   `tree_gates.rs:575`: "slowish — still running when the commit was
   ready", unstamped. This names one of greengate f18's two tests.
@@ -114,11 +120,28 @@ another worktree on main's version of both tests); "new" is this branch.
   module 3 runs, 29 of 29 each, 140–151 s. Not reproduced: filed to
   greengate's inbox with the suspects and the command to keep the output.
   `pgrep -f FAKE_KUBE` 0 after the runs.
-- `cargo fmt --all -- --check` → clean → exit 0. `cargo clippy --locked
-  -p greengate-runtime -p greengate --all-targets --features
-  greengate-runtime/test-hooks -- -D warnings` → clean → exit 0.
+- `cargo fmt --all -- --check` → clean → exit 0. Clippy on the two crates
+  this touches, not the whole workspace: `cargo clippy --locked -p
+  greengate-runtime -p greengate --all-targets --features
+  greengate-runtime/test-hooks -- -D warnings` → clean → exit 0, and again
+  on `greengate-runtime` after the final version → exit 0. CI runs the
+  workspace.
+- Builds and runs went through `greengate slot run`; three small
+  single-crate builds used `--now` while the queue waited on stalled
+  holders at host load 13–28.
 - `git diff --stat origin/main` → the two test files and this plan, with its
   `.reviews.md` sidecar → as expected.
+
+### Decision log
+
+- 2026-12-13, implementation review round 1 (blocking): stopping the burn on
+  proctree's own reading of the child made the test blind to a unit bug,
+  since target and reaped total shrink together. The child is now
+  `perl -e '1 while do { my @t = times; $t[0] + $t[1] } < 0.7'`: it stops on
+  the kernel's rusage, with no proctree conversion, so item 1's "a
+  mach-ticks-as-ns bug still fails" holds (proved by the injected bug
+  above). Item 1's polling of the child's CPU is gone; the 120 s cap now
+  bounds the wait for the child to exit.
 
 ## Non-goals
 
