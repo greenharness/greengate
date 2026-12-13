@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f196-greengate-release-changes-dir
 repos: [greengate]
 ticket: decisions:follow-ups/f196-greengate-release-changes-dir
@@ -57,8 +57,7 @@ spec says; `journal_path_in` in `greenharness-slots`).
   prints `kept changes/ (wrote changes/.gitkeep)` on stdout; a dry run
   writes nothing and prints `dry run: would write changes/.gitkeep` when it
   would. A failed write exits 1 after the fold, since the release PR would
-  fail CI's input check: `greengate: changelog collect: cannot write
-  changes/.gitkeep: <error>; run touch changes/.gitkeep before committing`.
+  fail CI's input check, with a cause line (`CHANGELOG.md is updated, but changes/.gitkeep could not be checked or written: <error>`) and `next: touch changes/.gitkeep && git add -A -- CHANGELOG.md changes (the notes are already folded: do not rerun collect)`; a dry run's read failure prints `dry run: cannot read changes/: <error>`.
   Doc comment and the `collect` line of `help()` say the directory stays.
 - `crates/greengate/tests/it/changelog.rs`: the sibling-merge test asserts
   an empty `changes/.gitkeep` and the `kept` line instead of
@@ -89,9 +88,15 @@ with the branch binary) lists the fragments and writes nothing. (c) A real
 collect in a scratch clone of this branch with `.gitkeep` removed, then
 `git add -A -- CHANGELOG.md changes`: `git ls-files changes` prints
 `changes/.gitkeep`. (d) The repository gates at commit, and
-`greengate changelog check` passes with the edited v6.4.0 section. (e) After
-the merge, the diff of the v6.4.0 release body shows only the replaced
-sentence.
+`greengate changelog check` passes with the edited v6.4.0 section.
+
+Observed (2026-12-13, this tree):
+- (a) `cargo test -p greengate --test it changelog`: 16 passed; `cargo test -p greengate-runtime --lib changelog`: 15 passed (`keep_dir_writes_once_and_reports_a_failed_write` included). With main's `changelog.rs` put back, 2 fail: the sibling-merge test (`changes/.gitkeep` NotFound, line 62) and `dry_run_writes_nothing` (no `would write` line).
+- (b) The branch binary's `changelog collect 9.9.9 --dry-run` printed two `dry run: collected` lines and `dry run: nothing written`, exit 0, no `would write` line (this repository already holds `.gitkeep`); `git status` showed no change.
+- (c) A scratch worktree of this branch with `.gitkeep` removed: `collect 9.9.9` printed `kept changes/ (wrote changes/.gitkeep)`, exit 0; after `git add -A -- CHANGELOG.md changes`, `git ls-files changes` printed `changes/.gitkeep` and the file is 0 bytes.
+- (d) `greengate changelog check` exit 0; the commit gates passed (26 checks), `pre-commit-clippy` deferred to CI both times (host busy), `cargo fmt --check` clean.
+
+The v6.4.0 GitHub release body is edited after the merge (Phase 1); its before/after diff is reported in the ticket's Resolution, not here.
 
 ## Non-goals
 
@@ -103,6 +108,14 @@ sentence.
 ## Code review
 
 - greengate: backend, lang:rust, unix, tui
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes (61k, 38 s): dry-run swallowed entry errors (fixed, `nothing_else_in`), dry-run message (fixed), plan rows (this commit). Delta: approve-with-changes (27k, 44 s), plan-only, this commit.
+- backend (sonnet): approve-with-changes (43k, 18 s). Delta approve (16k, 19 s). Deliberate: exit-1 branch has no CLI test (no fixture lets the deletes pass and the write fail); a crash mid-collect is out of scope.
+- lang:rust (sonnet): approve-with-changes (34k, 19 s). Delta approve (16k, 16 s). Deliberate: no `tempfile` dev-dependency, the pid path stays.
+- unix (sonnet): approve-with-changes (35k, 16 s), both messages fixed. Delta approve (15k, 15 s).
+- tui (sonnet): approve-with-changes (32k, 22 s): `next:` with git add, help under 80 columns. Delta approve-with-changes (16k, 16 s); deliberate: the error lines run past 80 with the error text, like the leftovers lines beside them.
 
 ## Full reviews (reference)
 
