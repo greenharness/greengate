@@ -961,33 +961,71 @@ mod tests {
 
     // --- the real platform source ----------------------------------------
 
-    /// A child that burns CPU shows it while alive, and its parent carries
-    /// it after reaping — on the platforms that measure at all. On Apple
-    /// Silicon this is the test that catches reading mach ticks as ns.
+    /// A child that burns CPU is carried by its parent after reaping — on
+    /// the platforms that measure at all. On Apple Silicon this is the test
+    /// that catches reading mach ticks as ns: 700 ms by the child's own
+    /// clock would read as about 29 ms here.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn the_platform_sees_a_burning_child_and_its_reaped_time() {
+    fn the_platform_carries_a_reaped_childs_cpu() {
         use std::process::Command;
+
+        /// Kills and reaps the child on every way out of the test, a failed
+        /// assertion included: a leaked burner would spin a core on the very
+        /// loaded host this test has to survive.
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill(); // no panic in drop: while unwinding it aborts the binary
+                let _ = self.0.wait(); // the same: reaping here is best-effort
+            }
+        }
+
         let me = std::process::id();
-        let before = match snapshot(me, &[], &Limits::default()) {
-            Snapshot::Complete(v) => v.iter().find(|p| p.id.pid == me).unwrap().cpu_ns,
-            s => panic!("{s:?}"),
+        // The walk's 500 ms default deadline is the shipped sampler's; on a
+        // loaded host one pass over /proc can exceed it and come back
+        // partial, which says nothing about the time units under test.
+        let limits = Limits {
+            deadline: Duration::from_secs(30),
+            ..Limits::default()
         };
-        // `yes` into /dev/null is pure CPU: one second of it is ~one core-
-        // second. (A shell loop that forks `date` to watch the clock spends
-        // most of its wall time creating processes, and on a fast Apple
-        // Silicon runner read as barely 0.2 s — too weak to test with.)
-        let mut hog = Command::new("yes")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let _ = hog.kill();
-        let _ = hog.wait(); // reaped: its CPU is now in our children's time
-        let after = match snapshot(me, &[], &Limits::default()) {
-            Snapshot::Complete(v) => v.iter().find(|p| p.id.pid == me).unwrap().cpu_ns,
-            s => panic!("{s:?}"),
+        let cpu_of = |pid: u32| match snapshot(me, &[], &limits) {
+            Snapshot::Complete(v) => v.iter().find(|p| p.id.pid == pid).map(|p| p.cpu_ns),
+            s => panic!("snapshot was not complete despite a 30 s deadline: {s:?}"),
         };
+        let before = cpu_of(me).unwrap();
+
+        // The child burns until ITS OWN clock, perl's `times` (the kernel's
+        // rusage, never this module's conversion), says 700 ms of CPU, then
+        // exits. Not one wall second of `yes`: at load 55 on 12 cores that
+        // gave the child about a fifth of a core, under the 500 ms asserted
+        // below (f198). And not until this module's own reading says 700 ms:
+        // a unit bug would shrink that target and the reaped total alike,
+        // and pass. 700 against 500 leaves room for tick rounding. The wait
+        // is silent; the 120 s cap only bounds a host that never schedules
+        // the child.
+        let mut burner = Reaped(
+            Command::new("perl")
+                .args(["-e", "1 while do { my @t = times; $t[0] + $t[1] } < 0.7"])
+                .spawn()
+                .expect("perl is on every Linux and macOS host this runs on"),
+        );
+        let started = Instant::now();
+        let status = loop {
+            match burner.0.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(e) => panic!("cannot wait for the burner: {e}"),
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "the burner did not reach 700 ms of CPU in 120 s: rerun on a quieter host"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        assert!(status.success(), "the burner failed: {status}");
+        drop(burner); // already reaped: its CPU is now in our children's time
+        let after = cpu_of(me).unwrap();
         let reaped = after.saturating_sub(before);
         assert!(
             reaped >= 500 * MS,
