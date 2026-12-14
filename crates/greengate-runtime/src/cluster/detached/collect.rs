@@ -1224,11 +1224,12 @@ pub(in crate::cluster::detached) mod tests {
         for line in wait.iter().chain(&defer) {
             assert!(!line.contains('\n') && !line.contains('\u{1b}'), "{line:?}");
         }
+        assert_eq!(wait[0], describe_record(&record));
         assert!(!wait[0].starts_with(' '), "{wait:?}");
     }
 
     #[test]
-    fn status_lines_flat_map_one_printed_line_per_entry() {
+    fn two_waiting_linux_gates_print_two_lines_in_order() {
         let mut record = queued_with(true, true);
         let mut second = record.gates[0].clone();
         second.id = "pre-push-two".into();

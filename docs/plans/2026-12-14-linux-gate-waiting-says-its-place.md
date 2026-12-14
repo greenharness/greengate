@@ -102,9 +102,9 @@ Observed on the pushed tree (input → expected → actual), filled at F7:
   under the record line → the unit tests above.
 - same record, `defer` → the `place deferred  reason deferred-to-ci` line.
 - running record, `platform=any` gate, passed gate → no place line.
-- the real `greengate rehearse --status` on a fixture record is run once if a
-  pending file can be written by hand; the defer line wraps at 80 columns
-  (pinned text), accepted.
+- no end-to-end run of `rehearse --status` on a hand-written record: the claim
+  rests on the unit tests; the defer line wraps at 80 columns (pinned text),
+  accepted.
 
 ## Non-goals
 
