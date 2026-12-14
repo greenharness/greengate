@@ -8,6 +8,20 @@ missing here.
 
 ## Unreleased
 
+## v6.20.0
+
+`greengate ci-snippets [--check] [--root <dir>]` compares the marked `# >>> greengate <name>` blocks of a repository's `.github` and `.forgejo` workflows with the copies the binary embeds: `--check` exits 1 naming `<file>:<line>` and the block, a plain run rewrites the differing bodies atomically, an unpaired marker exits 3 and writes nothing (see docs/ci.md). The new built-in `pre-commit-ci-snippets` (warn, fixes with `greengate.fix true`, leaves a file with unstaged changes alone) reports the same difference at commit time, and the built-in count is now forty. The `pull-request mode` block of both `js.yaml` templates now reads its `deferred to main:` sentence from `DEFERRED_TO_MAIN` in the step's `env:` (default text `every job but this one`), so a consumer that edited the sentence in place gets the default text until it sets `DEFERRED_TO_MAIN`; the templates also point to https://greenharness.github.io/greengate/ci.html instead of `docs/ci.md`, and a new `sign evidence` marked block covers the `sign` job's last step.
+
+A `platform=any` gate in a repository that says `set executor cluster` now leaves the laptop only when its `load5 / ncpu` is 0.75 or more, and runs here again below 0.5 (ADR-0024, superseding ADR-0016's "cluster first" for these gates). Each hook process says its placement once on stderr. `--cluster` and `greengate.rehearse.cluster` still pin a rehearsal to the cluster; `platform=x86_64-linux` gates are unchanged.
+
+`greengate ship` behind mutual TLS now reads its client certificate from `SSL_CLIENT_CERT` when `greengate.ship.client-cert` is unset (the git config pair still wins), and a curl-backed forge request (anything but GitHub) that fails in TLS with no certificate configured now says to set `greengate.ship.client-cert` and `greengate.ship.client-key`, or export `SSL_CLIENT_CERT`, instead of showing curl's bare error (docs/ship.md).
+
+`greengate rehearse --status` now says where a waiting `platform=x86_64-linux` gate of a queued cluster run is: an indented line `<gate>: place cluster  reason cluster-unavailable: lane quota full, waiting`, or `place deferred  reason deferred-to-ci: ...` under `onBusy defer` (relais's placement policy, homelab-offload t08/t40). A line with two leading spaces belongs to the record above it; these lines are for people, not an interface to parse, and the place is inferred from the queued phase, not read from the quota.
+
+A trusted `greengate.conf` with no `set mode` line now runs in project mode `rnd` instead of `maintenance` (ADR-0111), and the stage says so on stderr with how to choose. A manifest that is missing, not trusted, unreadable, invalid or sets the mode twice stays `maintenance`, and the CI mode snippets read it the same way. Add `set mode maintenance` to keep running the tests at push.
+
+This is a behaviour change: a trusted repository with no `set mode` line moves from `maintenance` to `rnd`, and a repeated or malformed mode line (including `set mode`, `set mode=rnd` and `set modes rnd`) is now `maintenance`.
+
 ## v6.19.0
 
 The slot journal's `repo` is now the canonical path (`fs::canonicalize` on Unix; an unresolvable path is kept as written), through one function, `pub canonical_repo` in greenharness-slots, so one checkout is one repository in the journal; the holder `repo` in `greengate slots --json` is canonical too, which is a visible change. The journal now rotates by size: at 8 MiB a writer moves `waits.jsonl` to `waits.<at_ms>-<pid>.jsonl` (lock `waits.lock` beside it), keeps the newest 4 rotated files and removes older ones only past 24 h, and the promotion budget reads the rotated files of its window. Readers read `waits*.jsonl`, oldest first (see docs/host-slots.md). The t07 baseline script needs both changes: the glob for the rotated files and the canonical path (the old `amont` symlink path no longer matches new rows).
