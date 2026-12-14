@@ -1104,8 +1104,10 @@ gate goes to the cluster; below 0.5 it runs here; between the two it stays
 where it last ran (the file `placement` in the common git directory's
 `greengate/` directory, which counts as absent after 10 minutes). One hook
 process decides once, says `greengate: placement: local (load5/ncpu 0.310, …)`
-on stderr and in `cluster.log`, and keeps the answer. No readable load keeps
-the old order: cluster. `platform=x86_64-linux` gates are not placed by load,
+on stderr, and keeps the answer. No readable load keeps
+the old order: cluster. A machine with no cluster configured (no
+`greengate.cluster.kubeconfig` or image) is not placed and says nothing.
+`platform=x86_64-linux` gates are not placed by load,
 and the pinned choice (`greengate rehearse --cluster`,
 `greengate.rehearse.cluster`) overrides the signal. Precedence: the flag, then
 the machine key, then `set executor`, then the load.

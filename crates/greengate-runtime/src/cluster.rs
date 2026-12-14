@@ -856,8 +856,7 @@ fn decide(ratio_milli: Option<u32>, path: Option<&Path>) -> (Place, String) {
 
 static PLACED: std::sync::OnceLock<Place> = std::sync::OnceLock::new();
 
-/// The first caller reads the signal and the state, decides, says the line and
-/// logs it; every later caller gets that answer, whatever the load has done
+/// The first caller reads the signal and the state, decides and says the line; every later caller gets that answer, whatever the load has done
 /// since: a run never moves. Everything is inside the `get_or_init` closure,
 /// so parallel gates cost one read and one write.
 fn place_once(
@@ -869,18 +868,26 @@ fn place_once(
         let (chosen, line) = decide(read_ratio(), path);
         // stderr, never stdout: a hook's stdout belongs to git.
         eprintln!("{line}");
-        log_line("-", &line);
         chosen
     })
 }
 
 /// This hook process's placement.
 fn place_this_run() -> Place {
-    place_once(
-        &PLACED,
-        crate::load::ratio5_milli,
-        placement_path().as_deref(),
-    )
+    place_once(&PLACED, signal, placement_path().as_deref())
+}
+
+/// The placement signal, in thousandths. `GREENGATE_PLACEMENT_RATIO` stands in
+/// for the host's `load5 / ncpu` (a test, or an operator reproducing a
+/// placement); anything that is not a whole number is ignored.
+fn signal() -> Option<u32> {
+    match std::env::var("GREENGATE_PLACEMENT_RATIO")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+    {
+        Some(milli) => Some(milli),
+        None => crate::load::ratio5_milli(),
+    }
 }
 
 /// Run `ext` on the cluster if it is the cluster's to run. `true`: it passed
@@ -898,10 +905,13 @@ pub fn try_run(
     if !is_platform_any(ext) || !executor_is_cluster(settings) {
         return false;
     }
-    if place_this_run() == Place::Local {
+    // A machine with no cluster configured is not placed: it says nothing
+    // (no placement line) and logs its one fallback line, as before ADR-0024.
+    let config = cluster_config(settings);
+    if !matches!(config, Err(Fallback::Unconfigured(_))) && place_this_run() == Place::Local {
         return false;
     }
-    let outcome = cluster_config(settings).and_then(|config| {
+    let outcome = config.and_then(|config| {
         // Not announced once the apiserver has not answered: `run` refuses
         // it at once and the gate runs here.
         if !UNREACHABLE.load(Ordering::SeqCst) {

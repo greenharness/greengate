@@ -12,7 +12,7 @@ plan-id: p-01M9RRRZ26AWRNDNDXC9FF5ZCZ
 
 👉 **Decide:** none — approve if a platform=any gate may stay on the laptop below 0.75 load, under a new ADR.
 📍 greengate · 1 phase · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet).
-**Changed by review:** atomic state file with 10-minute mtime age; one `OnceLock` placement per process; one stderr and `cluster.log` placement line.
+**Changed by review:** atomic state file with 10-minute mtime age; one `OnceLock` placement per process; one stderr placement line.
 **Verdicts:** round 1 four approve-with-changes; round 2 two approve, two approve-with-changes (pilot entry and a one-clause `OnceLock` note carried into implementation); words 416 → 748 (×1.80, review-driven fixes); remove 0, merge 0.
 📄 Full reviews: [docs/plans/2026-12-13-placement-signal-supersedes-adr-0016.reviews.md](2026-12-13-placement-signal-supersedes-adr-0016.reviews.md)
 
@@ -53,7 +53,7 @@ rules, fallback order, notes) stays.
 - One line per hook process, to stderr, plain text, no colour: `greengate: placement:
   local (load5/ncpu 0.310, set executor local to pin)`, the figure being `ratio_milli` printed as `{}.{:03}` in integer maths (749 prints `0.749`; a test covers it), with `holding previous
   placement` between the thresholds and `load unreadable, using cluster` when
-  there is no signal. The same line goes to `cluster.log`.
+  there is no signal.
 - Signal unreadable (`getloadavg` below 2 values, `available_parallelism`
   failing, NaN): the old order (cluster), because no signal exists; no state is
   written then.
@@ -92,7 +92,8 @@ Observed on the pushed tree (input → expected → actual):
 - Line text for local, cluster-held and unreadable, under 80 columns (`the_placement_line_*`).
 - An `x86_64-linux` gate under default settings → `try_run` returns false (`only_a_platform_any_gate_asks_for_a_placement`). That test cannot tell the platform guard from the executor guard, and no test observes that no placement was asked; the platform guard itself is `is_platform_any`, covered in `a_linux_gate_rides_the_lane_and_has_no_laptop_token`. `--cluster` is `wanted`, and `wanted` reads no load (`the_flag_pins_*`).
 - A future mtime reads as absent and a failed rename leaves no staged file (`a_future_mtime_*`).
-- Not done, said plainly: a real hook run at a chosen load (it needs a trusted cluster configuration and kubeconfig on this machine), a test that a local placement leaves no `cluster.log` fallback line, and one that a reused cluster token still skips under a local placement; both are visible in the code (`try_run` returns before the fallback logging, `vouched` is checked earlier in `External::run`).
+- CI fix (third delta): an idle CI runner kept every cluster test's gate local, so `cluster_gates`/`detached_cluster` failed on PR #734. `GREENGATE_PLACEMENT_RATIO=900` in the test harness places them on the cluster; `an_idle_laptop_keeps_a_platform_any_gate_and_says_where_it_ran` covers 310 → local, no Job, no `cluster.log` line. The placement line no longer goes to `cluster.log` (that file stays one line per fallback), and a machine with no cluster configured is not placed (`every_non_pass_reruns_the_gate_locally`'s missing-kubeconfig mode: says nothing). 81 cluster tests pass locally.
+- Not done, said plainly: a real hook run at a chosen load (it needs a trusted cluster configuration and kubeconfig on this machine), and a test that a reused cluster token still skips under a local placement (visible in the code: `vouched` is checked earlier in `External::run`). `GREENGATE_PLACEMENT_RATIO` (thousandths) stands in for the host's load in the integration tests: `cluster_gates` runs at 900, and `an_idle_laptop_keeps_a_platform_any_gate_*` runs at 310 and checks the line, the local run and an empty `cluster.log`.
 
 ## Implementation review
 

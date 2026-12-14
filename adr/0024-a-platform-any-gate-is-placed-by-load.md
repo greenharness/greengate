@@ -4,7 +4,7 @@ status: accepted
 decisions:
   - key: hooks.cluster-placement
     scope: hook-binary
-    choice: "A trusted `platform=any` gate in a repository that says `set executor cluster` leaves the laptop for the cluster (ADR-0016's Job) only when the laptop's `load5 / ncpu`, read in the hook process on the laptop, is 0.75 or more, and runs there again below 0.5; between the two it stays where it last ran (a one-token file `placement` in the common git directory's `greengate/` directory, written by temp file and rename, counted absent when unreadable or older than 10 minutes by its mtime, which every decision renews). A hook process decides once and keeps the answer: a run already placed never moves. Below the threshold the gate runs on the laptop as after a cluster fallback, with no `cluster.log` fallback line; an unreadable signal keeps ADR-0016's order (cluster). Each hook process says its placement once, on stderr and in `cluster.log`. The opt-in (`set executor cluster`, the pinned image) and the pinned choice (`--cluster`, `greengate.rehearse.cluster`: the detached lane never reads the signal) are unchanged, as are `platform=x86_64-linux` gates, which the laptop's load never places: they run on the lane and take ADR-0013's deferral (CI runs them) when it is unavailable. For `platform=any` gates this replaces ADR-0016's rule that `External::run` asks the cluster first; the rest of ADR-0016 stands"
+    choice: "A trusted `platform=any` gate in a repository that says `set executor cluster` leaves the laptop for the cluster (ADR-0016's Job) only when the laptop's `load5 / ncpu`, read in the hook process on the laptop, is 0.75 or more, and runs there again below 0.5; between the two it stays where it last ran (a one-token file `placement` in the common git directory's `greengate/` directory, written by temp file and rename, counted absent when unreadable or older than 10 minutes by its mtime, which every decision renews). A hook process decides once and keeps the answer: a run already placed never moves. Below the threshold the gate runs on the laptop as after a cluster fallback, with no `cluster.log` fallback line; an unreadable signal keeps ADR-0016's order (cluster). Each hook process says its placement once, on stderr. The opt-in (`set executor cluster`, the pinned image) and the pinned choice (`--cluster`, `greengate.rehearse.cluster`: the detached lane never reads the signal) are unchanged, as are `platform=x86_64-linux` gates, which the laptop's load never places: they run on the lane and take ADR-0013's deferral (CI runs them) when it is unavailable. For `platform=any` gates this replaces ADR-0016's rule that `External::run` asks the cluster first; the rest of ADR-0016 stands"
     first: true
     reason: A Job has a start-up cost, a pod, a bundle and a wait for the pod, that an idle laptop does not pay for a lint or a type check; the cluster earns its place only while the laptop is the thing that is slow (relais's placement policy, homelab-offload t08, decided 2026-12-13). The two thresholds keep a load hovering near one value from moving the same gate back and forth
 ---
@@ -35,6 +35,9 @@ the cluster is for the moments the laptop is slow, not for every gate.
   it on every decision, so its age counts from the last decision. A file that is absent,
   empty, unparseable, unlocatable or older than 10 minutes counts as absent. A
   write failure warns and never fails a gate.
+- **Only where a cluster is configured.** A machine with no
+  `greengate.cluster.kubeconfig` or `greengate.cluster.image` is not placed:
+  no placement line, no state, and its one fallback line as before.
 - **Once per run.** The first `platform=any` gate of a hook process decides;
   every later gate of that process gets the same answer.
 - **When there is no signal.** `getloadavg` giving fewer than two values, the
@@ -43,7 +46,7 @@ the cluster is for the moments the laptop is slow, not for every gate.
 - **What it says.** `greengate: placement: local (load5/ncpu 0.310, set
   executor local to pin)`, or `… holding previous placement)`, or
   `greengate: placement: cluster (load unreadable, using cluster)`, once per
-  hook process on stderr and in `cluster.log`.
+  hook process on stderr.
 
 ## Not changed
 
