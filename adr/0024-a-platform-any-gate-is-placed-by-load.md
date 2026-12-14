@@ -11,7 +11,7 @@ decisions:
 # 0024 — a `platform=any` gate is placed by the laptop's load
 
 Plan: [`docs/plans/2026-12-13-placement-signal-supersedes-adr-0016.md`](../docs/plans/2026-12-13-placement-signal-supersedes-adr-0016.md);
-ticket f61 of the follow-ups programme. The rules come from relais's
+ticket f63 of the follow-ups programme. The rules come from relais's
 homelab-offload programme, ticket t08, its placement policy (agent-decided,
 reopenable).
 

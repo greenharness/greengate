@@ -2,7 +2,7 @@
 status: done
 branch: prog/follow-ups/f61-placement-signal-supersedes-adr-0016
 repos: [greengate]
-ticket: greengate:follow-ups/f61-placement-signal-supersedes-adr-0016
+ticket: greengate:follow-ups/f63-placement-signal-supersedes-adr-0016
 adrs: [ADR-0016, ADR-0013, ADR-0024]
 plan-id: p-01M9RRRZ26AWRNDNDXC9FF5ZCZ
 ---
