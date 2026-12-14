@@ -48,6 +48,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          DEFERRED_TO_MAIN: "eslint, typecheck, test:unit, test, npm audit (every platform)"
         run: |
           set -euo pipefail
           # >>> greengate project mode (keep every copy identical)
@@ -90,7 +91,7 @@ jobs:
           echo "mode: $mode ($why)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           if [ "$full" = false ]; then
             # ci.a-deferred-job-says-so: what this pull request leaves to main.
-            echo "deferred to main: eslint, typecheck, test:unit, test, npm audit (every platform)" \
+            echo "deferred to main: ${DEFERRED_TO_MAIN:-every job but this one}" \
               | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
           # <<< greengate pull-request mode
@@ -137,7 +138,7 @@ jobs:
     # One run per ref at a time: two main runs would race on the red-main
     # baseline below. holds-until: main merges land further apart than one
     # run; a run still pending when a newer push arrives is replaced and its
-    # commit gets no greensummit/main-tests (docs/ci.md).
+    # commit gets no greensummit/main-tests (https://greenharness.github.io/greengate/ci.html).
     concurrency:
       group: js-${{ github.ref }}
       cancel-in-progress: false
@@ -343,6 +344,7 @@ jobs:
           STATUS: ${{ steps.sign.outputs.status }}
         run: |
           set -euo pipefail
+          # >>> greengate sign evidence (keep every copy identical)
           case "$STATUS" in
             pushed | already-present)
               echo "ci-main-js signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
@@ -355,6 +357,7 @@ jobs:
               exit 1
               ;;
           esac
+          # <<< greengate sign evidence
 
   # `rnd` release: main's full run already proved this tree, so a tag
   # re-runs no test (release.prerequisite-evidence, ADR-0041). It needs

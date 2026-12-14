@@ -94,6 +94,69 @@ pin the versions your workflow installs, and consider a
 [`tool` pin](custom-checks.md#pinning-tool-versions) in `greengate.conf` so the
 laptop warns when it drifts from what CI runs.
 
+## Keeping the marked blocks in step
+
+Parts of the JS templates are meant to be copied verbatim into your own
+workflows: the project-mode reader, the pull-request mode step, the red-main
+labels, the release evidence, the verified-gate decision and the `sign` job's
+last step. Each sits between two marker lines:
+
+```
+# >>> greengate pull-request mode (keep every copy identical)
+...
+# <<< greengate pull-request mode
+```
+
+The installed greengate embeds every such body and compares your copy with it
+(after removing the common indentation and each line's trailing whitespace):
+
+```
+greengate ci-snippets --check   # exit 1 names <file>:<line>: <name> differs
+greengate ci-snippets           # rewrites the differing bodies in place
+greengate ci-snippets --root ../other-repo
+```
+
+The six names are `project mode`, `pull-request mode`, `red-main labels`,
+`release evidence`, `sign evidence` and `verified gate`; `greengate
+ci-snippets --help` lists them. A name this greengate does not know is warned
+about and counted, never a difference: a newer template may carry a name an
+older binary predates. A rewrite validates every file first, then replaces each
+file whole (a temporary file in the same directory, renamed over the original),
+so an interrupt leaves the old bytes or the new; an interrupted rewrite can
+leave a `.<name>.greengate-<pid>.tmp` file beside the workflow, safe to delete.
+The body is written at the
+opening marker's indentation and with the opening marker's line ending.
+
+Exit codes: 0 every block matches or was rewritten, 1 a block differs under
+`--check`, 2 usage, 3 an unpaired marker (nothing is written), a file that
+could not be read or written, or no git repository to take the root from; 3 wins over 1. A file that is not UTF-8 is skipped
+with a warning.
+
+Only `.github/workflows` and `.forgejo/workflows` are scanned, `*.yaml` and
+`*.yml` directly under them. The `sign evidence` body names the forge's
+directory, which the binary takes from the workflow file's first path
+component, so a new forge directory needs a placeholder value in greengate
+before its workflows are read.
+
+The pull-request mode block reads the sentence that lists your own deferred
+jobs from the step's environment, so the block is identical everywhere:
+
+```yaml
+env:
+  DEFERRED_TO_MAIN: "install, typecheck, lint, test, build"
+```
+
+Without `DEFERRED_TO_MAIN` the step says `deferred to main: every job but this
+one`. A rewrite that replaces a body holding a literal `deferred to main:`
+sentence prints a note naming the variable to set.
+
+The `pre-commit-ci-snippets` check ([checks](checks.md)) warns about a
+difference at commit time and, with `greengate.fix true`, rewrites and
+re-stages the file, leaving a file with unstaged changes alone. It warns rather
+than blocks, because two machines on two greengate versions would otherwise
+block each other; raise it with a `severity` line once every machine has the
+same release.
+
 ## Project mode rnd
 
 A repository whose `greengate.conf` says `set mode rnd` (decisions ADR-0094,

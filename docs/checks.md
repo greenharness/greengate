@@ -1,7 +1,7 @@
 # The checks
 
 Six git hooks are installed — `pre-commit`, `commit-msg`,
-`prepare-commit-msg`, `post-commit`, `post-rewrite`, `pre-push` — and behind them thirty-nine
+`prepare-commit-msg`, `post-commit`, `post-rewrite`, `pre-push` — and behind them forty
 named checks, plus
 any your repository declares in [`greengate.conf`](custom-checks.md).
 
@@ -187,6 +187,7 @@ before 2.1.
 | `pre-commit-ban-terms` | `.js` `.jsx` `.ts` `.tsx` `.vue` `.rs` `.py` | Refuses focused/debug leftovers in staged sources — `describe.only`, `fit(`, `debugger` in JS/TS, `dbg!(` in Rust, `breakpoint()` and `pdb.set_trace()` in Python. Scoped to what this commit touches, and re-checked against staged content with each language's comments and string literals blanked (a term named in prose is discussion, not code — and an f-string interpolation or template substitution is code, not prose). |
 | `pre-commit-branch-pattern` | always | Says at the **first commit** what [`pre-push-branch-pattern`](#pre-push) will refuse at push time, with the `git branch -m` fix — while renaming costs nothing. Quiet on a detached head, in a remoteless repository, and on any branch a remote already has. **Never blocks.** |
 | `pre-commit-branch-protect` | always | Says at **commit time** that a commit landing on `main`/`master` will be refused by [`pre-push-branch-protect`](#pre-push), with the `git switch -c` fix — while moving it costs one command and nothing is stacked on it. Quiet on a detached head and in a remoteless repository. **Never blocks.** |
+| `pre-commit-ci-snippets` | a `.yaml`/`.yml` file under `.github/workflows` or `.forgejo/workflows` carries a `# >>> greengate <name>` marker | A marked block of a CI workflow differs from the copy this greengate embeds ([CI snippets](ci.md#keeping-the-marked-blocks-in-step)). Warns with `<file>:<line>: <name> differs`, naming `greengate ci-snippets`; with `greengate.fix true` rewrites and re-stages, except a file with unstaged changes, which it leaves alone. Silent without a marker, and during merge/rebase/cherry-pick. **Never blocks** unless a `severity` line raises it. **fixes** |
 | `pre-commit-cargo-fmt` | `.rs` + `Cargo.toml` | `cargo fmt`. **fixes** |
 | `pre-commit-clippy` | `.rs` + `Cargo.toml` | `cargo clippy` |
 | `pre-commit-go-vet` | `.go` + `go.mod` | `go vet ./...`, per touched module. |

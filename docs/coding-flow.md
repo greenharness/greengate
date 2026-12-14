@@ -112,6 +112,11 @@ plus a `CLAUDE.md` signpost pointing at it; `greengate agents-md --check` report
 drift only, and the `pre-commit-agents-md` check warns when the block is behind
 the binary that would generate it now.
 
+`greengate ci-snippets` does the same for the marked blocks a repository copies from
+greengate's CI templates into its own workflows: `--check` reports a block that
+differs, plain `ci-snippets` rewrites it, and the `pre-commit-ci-snippets`
+check warns ([CI snippets](ci.md#keeping-the-marked-blocks-in-step)).
+
 ## Before you type `git commit` at all
 
 Everything above happens once the work is finished, staged, and described. That

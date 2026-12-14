@@ -110,6 +110,11 @@ const USAGE: &str = concat!(
     "  agents-md      write the agent-guidance block into AGENTS.md, plus the\n",
     "                 CLAUDE.md signpost pointing at it (both generated, both\n",
     "                 checked) [--check: report drift only] [--path <file>]\n",
+    "  ci-snippets    compare the marked blocks of this repository's CI workflows\n",
+    "                 with the copies this binary embeds, and rewrite the ones that\n",
+    "                 differ [--check: report only] [--root <dir>]\n",
+    "                 exits 0 match or rewritten, 1 differs (--check), 2 usage,\n",
+    "                 3 unpaired marker\n",
     "  enroll         the machine-level standing grant: every future clone gets\n",
     "                 the hooks [--conventions declared|everywhere]\n",
     "  attest         `attest covered` — print the gate names a VALID signed\n",
@@ -250,6 +255,7 @@ enum Sub {
     Changelog,
     TestSelected,
     Ship,
+    CiSnippets,
 }
 
 impl Sub {
@@ -293,6 +299,7 @@ impl Sub {
             Sub::Changelog => 23,
             Sub::TestSelected => 24,
             Sub::Ship => 25,
+            Sub::CiSnippets => 26,
         }
     }
 }
@@ -302,7 +309,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 26] = [
+const SUBCOMMANDS: [(&str, Sub); 27] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -329,6 +336,7 @@ const SUBCOMMANDS: [(&str, Sub); 26] = [
     ("changelog", Sub::Changelog),
     ("test-selected", Sub::TestSelected),
     ("ship", Sub::Ship),
+    ("ci-snippets", Sub::CiSnippets),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -710,6 +718,7 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         ),
         Sub::Trust => (&["--show", "--revoke"], &[]),
         Sub::AgentsMd => (&["--check"], &["--path"]),
+        Sub::CiSnippets => (&["--check"], &["--root"]),
         Sub::Enroll => (&[], &["--conventions"]),
         Sub::Attest => (
             &["--require", "--strict"],
@@ -872,7 +881,11 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         return greengate_runtime::cluster::cluster_command(args);
     }
     if own.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{USAGE}");
+        if sub == Sub::CiSnippets {
+            print!("{}", greengate_runtime::ci_snippets::help());
+        } else {
+            print!("{USAGE}");
+        }
         return 0;
     }
     if own.iter().any(|a| a == "--version" || a == "-V") {
@@ -965,6 +978,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::Trust => report(greengate_runtime::trust::command(args)),
         Sub::Run => run_mode(args),
         Sub::AgentsMd => agents_md(args),
+        Sub::CiSnippets => ci_snippets(args),
         Sub::Changelog => greengate_runtime::changelog::command(args),
         // Maintenance's test gate: the selection, the ask-back, the run.
         Sub::TestSelected => greengate_runtime::test_select::command(args),
@@ -1694,6 +1708,63 @@ fn agents_md(args: &[OsString]) -> i32 {
             }
         }
     }
+}
+
+/// `greengate ci-snippets [--check] [--root <dir>]`.
+fn ci_snippets(args: &[OsString]) -> i32 {
+    use greengate_runtime::ci_snippets::{self, Mode};
+    let usage_error = |why: &str| {
+        eprintln!("{BIN}: ci-snippets: {why}");
+        eprint!("{}", ci_snippets::help());
+        2
+    };
+    let mut mode = Mode::Rewrite;
+    let mut root: Option<PathBuf> = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.to_str() {
+            Some("--check") => mode = Mode::Check,
+            Some("--root") => match words.next() {
+                Some(dir) if dir.to_string_lossy().starts_with('-') => {
+                    return usage_error(&format!(
+                        "--root requires a directory, not {dir:?} (write ./-x for a name that starts with a dash)"
+                    ));
+                }
+                Some(dir) => root = Some(PathBuf::from(dir)),
+                None => return usage_error("--root requires a value"),
+            },
+            Some(other) if other.starts_with("--root=") => {
+                let dir = &other["--root=".len()..];
+                if dir.starts_with('-') {
+                    return usage_error(&format!(
+                        "--root requires a directory, not {dir:?} (write ./-x for a name that starts with a dash)"
+                    ));
+                }
+                root = Some(PathBuf::from(dir));
+            }
+            _ => return usage_error(&format!("unexpected argument {word:?}")),
+        }
+    }
+    let root = match root {
+        Some(root) if !root.is_dir() => {
+            return usage_error(&format!("--root {}: not a directory", root.display()));
+        }
+        Some(root) => root,
+        None => match greengate_runtime::hooks::common::repo_root_checked() {
+            Ok(root) => PathBuf::from(root),
+            Err(e) => {
+                eprintln!("{BIN}: {e}");
+                return ci_snippets::Exit::UnpairedOrIo.code();
+            }
+        },
+    };
+    ci_snippets::run(
+        &root,
+        mode,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    )
+    .code()
 }
 
 /// Where the CLAUDE.md signpost goes, given where the block went.

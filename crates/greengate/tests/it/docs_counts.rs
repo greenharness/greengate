@@ -49,6 +49,7 @@ fn spelled(n: usize) -> &'static str {
         37 => "thirty-seven",
         38 => "thirty-eight",
         39 => "thirty-nine",
+        40 => "forty",
         _ => panic!("teach spelled() the word for {n} while updating the prose"),
     }
 }
