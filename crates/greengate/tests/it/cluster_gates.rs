@@ -297,6 +297,8 @@ impl Cluster {
             .current_dir(&self.r.dir)
             .env("PATH", path)
             .env("FAKE_KUBE_DIR", &self.kube)
+            // a loaded laptop: the placement (ADR-0024) sends the gate away
+            .env("GREENGATE_PLACEMENT_RATIO", "900")
             .env("GATE_LOG", self.kube.join("gate.log"))
             .env("GIT_CONFIG_GLOBAL", self.r.dir.join(".fake-kube/gitconfig"))
             .env_remove("KUBECONFIG");
@@ -1594,6 +1596,27 @@ fn an_unreachable_cluster_is_said_once_per_hook() {
         "said once: {text}"
     );
     assert_eq!(c.cluster_log().lines().count(), 2, "{}", c.cluster_log());
+}
+
+/// ADR-0024: below the threshold a `platform=any` gate stays on the laptop, with
+/// no Job and no fallback line; the placement is said once, on the terminal.
+#[test]
+fn an_idle_laptop_keeps_a_platform_any_gate_and_says_where_it_ran() {
+    let c = staged(GATE_AT_COMMIT);
+    let (code, text) = c.pre_commit(&[("GREENGATE_PLACEMENT_RATIO", "310")]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(c.local_runs(), 1, "ran here: {text}");
+    assert!(
+        text.contains("greengate: placement: local (load5/ncpu 0.310"),
+        "{text}"
+    );
+    assert!(!text.contains("running on the cluster"), "{text}");
+    assert!(
+        !c.kubectl_calls().contains(" create "),
+        "no Job: {}",
+        c.kubectl_calls()
+    );
+    assert_eq!(c.cluster_log(), "", "a placement is not a fallback");
 }
 
 /// `kubectl create` outlives its bound after making the Job: the answer is

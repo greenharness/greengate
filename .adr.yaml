@@ -93,6 +93,8 @@ keys:
   hooks.cluster-executor:
     description: Where a platform-independent declared gate may run, and how a pass from there is recorded
     scopes: [hook-binary]
+  hooks.cluster-placement:
+    description: Where a `platform=any` gate runs when the executor is the cluster, the laptop's load deciding
   hooks.cluster-detached:
     description: How a rehearsal's platform-independent gates run on the cluster after the laptop has left, and how their passes come back
     scopes: [hook-binary]

@@ -1096,6 +1096,24 @@ The Job's deadline is [`greengate.timeout`](#greengatetimeout--the-ceiling-one-c
 `greengate.cluster.kubeconfig`, or `git config greengate.executor local` in one
 clone, or `set executor local` in the file.
 
+#### Where a `platform=any` gate is placed (ADR-0024)
+
+With `set executor cluster` a gate does not always leave the laptop. The signal
+is the laptop's `load5 / ncpu`, read in the hook process. At 0.75 or more the
+gate goes to the cluster; below 0.5 it runs here; between the two it stays
+where it last ran (the file `placement` in the common git directory's
+`greengate/` directory, which counts as absent after 10 minutes). One hook
+process decides once, says `greengate: placement: local (load5/ncpu 0.310, …)`
+on stderr, and keeps the answer. No readable load keeps
+the old order: cluster. A machine with no cluster configured (no
+`greengate.cluster.kubeconfig` or image) is not placed and says nothing.
+`platform=x86_64-linux` gates are not placed by load,
+and the pinned choice (`greengate rehearse --cluster`,
+`greengate.rehearse.cluster`) overrides the signal. Precedence: the flag, then
+the machine key, then `set executor`, then `GREENGATE_PLACEMENT_RATIO` (a
+whole number in thousandths that stands in for `load5 / ncpu`; any other
+value is ignored), then the load.
+
 ### `greengate.rehearse.cluster` — a rehearsal that outlives the laptop
 
 ```sh

@@ -718,6 +718,178 @@ pub fn covered_at_head(
         .collect()
 }
 
+/// Where a `platform=any` gate runs when `set executor cluster` is on
+/// (ADR-0024): the laptop's own load decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Local,
+    Cluster,
+}
+
+impl Place {
+    fn as_str(self) -> &'static str {
+        match self {
+            Place::Local => "local",
+            Place::Cluster => "cluster",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Place> {
+        match word {
+            "local" => Some(Place::Local),
+            "cluster" => Some(Place::Cluster),
+            _ => None,
+        }
+    }
+}
+
+/// `load5 / ncpu` at which a gate leaves the laptop, and below which it
+/// comes back, in thousandths.
+const LEAVE_MILLI: u32 = 750;
+const RETURN_MILLI: u32 = 500;
+/// A remembered placement older than this counts as absent.
+const PLACEMENT_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+const PLACEMENT_FILE: &str = "placement";
+
+/// Why a placement was made, for the one line a hook process says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    Signal,
+    Holding,
+    Unreadable,
+}
+
+/// The pure rule: at 750 or more the gate leaves, below 500 it returns, and
+/// between the two it stays where it was (local when nothing is remembered).
+fn place(ratio_milli: u32, previous: Option<Place>) -> (Place, Why) {
+    if ratio_milli >= LEAVE_MILLI {
+        (Place::Cluster, Why::Signal)
+    } else if ratio_milli < RETURN_MILLI {
+        (Place::Local, Why::Signal)
+    } else {
+        (previous.unwrap_or(Place::Local), Why::Holding)
+    }
+}
+
+/// The placement line of a hook process.
+fn placement_line(place: Place, why: Why, ratio_milli: Option<u32>) -> String {
+    let word = place.as_str();
+    let ratio = ratio_milli.map(|r| format!("{}.{:03}", r / 1000, r % 1000));
+    match (why, ratio) {
+        (Why::Unreadable, _) | (_, None) => {
+            "greengate: placement: cluster (load unreadable, using cluster)".to_string()
+        }
+        (Why::Holding, Some(r)) => {
+            format!("greengate: placement: {word} (load5/ncpu {r}, holding previous placement)")
+        }
+        (Why::Signal, Some(r)) => {
+            format!("greengate: placement: {word} (load5/ncpu {r}, set executor local to pin)")
+        }
+    }
+}
+
+fn placement_path() -> Option<PathBuf> {
+    let dir = crate::git::stdout(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    Some(
+        Path::new(&dir)
+            .join(crate::names::STATE_DIR)
+            .join(PLACEMENT_FILE),
+    )
+}
+
+/// The remembered placement: a single token, not older than ten minutes.
+/// Anything else reads as absent.
+fn read_placement(path: &Path) -> Option<Place> {
+    read_placement_at(path, std::time::SystemTime::now())
+}
+
+/// [`read_placement`] as of `now`, so a test needs no clock.
+fn read_placement_at(path: &Path, now: std::time::SystemTime) -> Option<Place> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    // An mtime in the future (a clock step) is no age at all: absent.
+    let age = now.duration_since(modified).ok()?;
+    if age > PLACEMENT_MAX_AGE {
+        return None;
+    }
+    Place::parse(std::fs::read_to_string(path).ok()?.trim())
+}
+
+/// Write the placement by temp file and rename: a reader sees the old file or
+/// the new one, never half of it. Never fails the hook.
+fn write_placement(path: &Path, place: Place) {
+    let written = (|| {
+        let dir = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        std::fs::create_dir_all(dir)?;
+        let staged_path = dir.join(format!("{PLACEMENT_FILE}.{}", std::process::id()));
+        std::fs::write(&staged_path, place.as_str())?;
+        let renamed = std::fs::rename(&staged_path, path);
+        if renamed.is_err() {
+            std::fs::remove_file(&staged_path).ok(); // the rename error is the one reported; a leftover is inert
+        }
+        renamed
+    })();
+    if let Err(e) = written {
+        crate::hooks::common::warn(&format!("could not write greengate/{PLACEMENT_FILE}: {e}"));
+    }
+}
+
+/// Decide with the signal and the remembered state, rewrite the state on
+/// every decision (renewing its age), and return the answer with the line to
+/// say.
+/// Both inputs come in as arguments so a test needs no host and no git.
+fn decide(ratio_milli: Option<u32>, path: Option<&Path>) -> (Place, String) {
+    let Some(ratio) = ratio_milli else {
+        return (
+            Place::Cluster,
+            placement_line(Place::Cluster, Why::Unreadable, None),
+        );
+    };
+    let previous = path.and_then(read_placement);
+    let (chosen, why) = place(ratio, previous);
+    // Written on every decision, changed or not: the rename renews the
+    // file's age, which counts from the last decision.
+    if let Some(p) = path {
+        write_placement(p, chosen);
+    }
+    (chosen, placement_line(chosen, why, Some(ratio)))
+}
+
+static PLACED: std::sync::OnceLock<Place> = std::sync::OnceLock::new();
+
+/// The first caller reads the signal and the state, decides and says the line; every later caller gets that answer, whatever the load has done
+/// since: a run never moves. Everything is inside the `get_or_init` closure,
+/// so parallel gates cost one read and one write.
+fn place_once(
+    cell: &std::sync::OnceLock<Place>,
+    read_ratio: impl FnOnce() -> Option<u32>,
+    path: Option<&Path>,
+) -> Place {
+    *cell.get_or_init(|| {
+        let (chosen, line) = decide(read_ratio(), path);
+        // stderr, never stdout: a hook's stdout belongs to git.
+        eprintln!("{line}");
+        chosen
+    })
+}
+
+/// This hook process's placement.
+fn place_this_run() -> Place {
+    place_once(&PLACED, signal, placement_path().as_deref())
+}
+
+/// The placement signal, in thousandths. `GREENGATE_PLACEMENT_RATIO` stands in
+/// for the host's `load5 / ncpu` (a test, or an operator reproducing a
+/// placement); anything that is not a whole number is ignored.
+fn signal() -> Option<u32> {
+    match std::env::var("GREENGATE_PLACEMENT_RATIO")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+    {
+        Some(milli) => Some(milli),
+        None => crate::load::ratio5_milli(),
+    }
+}
+
 /// Run `ext` on the cluster if it is the cluster's to run. `true`: it passed
 /// there and the pass is recorded; the caller reports `Passed`. `false`: the
 /// caller runs it here, as it always has — either it was never the
@@ -733,7 +905,13 @@ pub fn try_run(
     if !is_platform_any(ext) || !executor_is_cluster(settings) {
         return false;
     }
-    let outcome = cluster_config(settings).and_then(|config| {
+    // A machine with no cluster configured is not placed: it says nothing
+    // (no placement line) and logs its one fallback line, as before ADR-0024.
+    let config = cluster_config(settings);
+    if !matches!(config, Err(Fallback::Unconfigured(_))) && place_this_run() == Place::Local {
+        return false;
+    }
+    let outcome = config.and_then(|config| {
         // Not announced once the apiserver has not answered: `run` refuses
         // it at once and the gate runs here.
         if !UNREACHABLE.load(Ordering::SeqCst) {
@@ -2046,6 +2224,147 @@ mod tests {
         assert!(token_from(&keys, &settings, here, &here.id).is_none());
         // the laptop's own question reads `token`, which is `any`-only
         assert!(token(&settings, linux).is_none());
+    }
+
+    /// The thresholds are inclusive on the way out and exclusive on the way
+    /// back, and the band between them keeps what was.
+    #[test]
+    fn a_gate_leaves_at_750_returns_below_500_and_holds_between() {
+        assert_eq!(place(749, None).0, Place::Local);
+        assert_eq!(place(750, None), (Place::Cluster, Why::Signal));
+        assert_eq!(place(749, Some(Place::Local)).0, Place::Local);
+        assert_eq!(
+            place(600, Some(Place::Cluster)),
+            (Place::Cluster, Why::Holding)
+        );
+        assert_eq!(place(500, Some(Place::Cluster)).0, Place::Cluster);
+        assert_eq!(
+            place(499, Some(Place::Cluster)),
+            (Place::Local, Why::Signal)
+        );
+        assert_eq!(place(600, None).0, Place::Local);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gg-place-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok(); // absent on a first run
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(PLACEMENT_FILE)
+    }
+
+    #[test]
+    fn the_state_file_carries_the_hold_and_reads_garbage_as_absent() {
+        let path = scratch("state");
+        // 900 leaves and is remembered; 600 then holds on the cluster.
+        assert_eq!(decide(Some(900), Some(&path)).0, Place::Cluster);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cluster");
+        assert_eq!(decide(Some(600), Some(&path)).0, Place::Cluster);
+        assert_eq!(decide(Some(400), Some(&path)).0, Place::Local);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "local");
+        // garbage, empty and a missing file are absent: local in the band
+        std::fs::write(&path, "clust\u{0}er").unwrap();
+        assert_eq!(read_placement(&path), None);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(read_placement(&path), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(decide(Some(600), Some(&path)).0, Place::Local);
+    }
+
+    #[test]
+    fn an_old_state_file_counts_as_absent_and_every_decision_renews_it() {
+        let path = scratch("age");
+        std::fs::write(&path, "cluster").unwrap();
+        let now = std::time::SystemTime::now();
+        // as of ten minutes and five seconds later the file is too old
+        let later = now + PLACEMENT_MAX_AGE + Duration::from_secs(5);
+        assert_eq!(read_placement_at(&path, later), None);
+        assert_eq!(read_placement_at(&path, now), Some(Place::Cluster));
+        // a decision rewrites the file (a held cluster placement included), so
+        // its age restarts: a trailing newline written here is gone after it
+        std::fs::write(&path, "cluster\n").unwrap();
+        assert_eq!(decide(Some(600), Some(&path)).0, Place::Cluster);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cluster");
+    }
+
+    #[test]
+    fn a_future_mtime_reads_as_absent_and_a_failed_rename_leaves_nothing() {
+        let path = scratch("faults");
+        std::fs::write(&path, "cluster").unwrap();
+        // as of an hour before it was written, the mtime is in the future
+        let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+        assert_eq!(read_placement_at(&path, before), None);
+        // the target is a directory, so the rename fails: nothing is left behind
+        let blocked = path.with_file_name("blocked");
+        std::fs::create_dir_all(blocked.join("inner")).unwrap();
+        write_placement(&blocked, Place::Local);
+        let leftovers: Vec<_> = std::fs::read_dir(blocked.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(PLACEMENT_FILE))
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from(PLACEMENT_FILE)]);
+    }
+
+    #[test]
+    fn an_unreadable_signal_keeps_the_cluster_and_writes_nothing() {
+        let path = scratch("unreadable");
+        let (placed, line) = decide(None, Some(&path));
+        assert_eq!(placed, Place::Cluster);
+        assert_eq!(
+            line,
+            "greengate: placement: cluster (load unreadable, using cluster)"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_placement_line_names_the_figure_the_hold_and_the_pin() {
+        assert_eq!(
+            placement_line(Place::Local, Why::Signal, Some(749)),
+            "greengate: placement: local (load5/ncpu 0.749, set executor local to pin)"
+        );
+        assert_eq!(
+            placement_line(Place::Cluster, Why::Holding, Some(600)),
+            "greengate: placement: cluster (load5/ncpu 0.600, holding previous placement)"
+        );
+        assert!(placement_line(Place::Cluster, Why::Holding, Some(600)).len() < 80);
+    }
+
+    /// One answer per run: the first read decides, a later call under another
+    /// load gets the same one and never reads the signal.
+    #[test]
+    fn a_run_is_placed_once_and_never_moves() {
+        let cell = std::sync::OnceLock::new();
+        assert_eq!(place_once(&cell, || Some(900), None), Place::Cluster);
+        assert_eq!(
+            place_once(&cell, || panic!("a placed run reads no signal"), None),
+            Place::Cluster
+        );
+        let other = std::sync::OnceLock::new();
+        assert_eq!(place_once(&other, || Some(100), None), Place::Local);
+        assert_eq!(place_once(&other, || Some(900), None), Place::Local);
+    }
+
+    /// The pin is the detached lane's: `--cluster` asks for it whatever the
+    /// load, and the signal is read only by `try_run`.
+    #[test]
+    fn the_flag_pins_a_rehearsal_to_the_cluster_whatever_the_load() {
+        let settings = crate::config::Settings::default();
+        assert!(wanted(&settings, Ask::Flag));
+    }
+
+    /// A gate that is not `platform=any` is never placed: `try_run` returns
+    /// before it asks, whatever the load.
+    #[test]
+    fn only_a_platform_any_gate_asks_for_a_placement() {
+        let _cwd = crate::lock_cwd();
+        let externals = crate::manifest::parse(
+            "pre-push linux-suite * block platform=x86_64-linux cpu=4 memory=8Gi make test\n",
+        );
+        let settings = crate::config::Settings::default();
+        let judged = Judged::Commit("0000000000000000000000000000000000000000");
+        assert!(!try_run(&settings, &externals[0], "make", &[], judged));
     }
 
     /// `laptop`, unset or anything else is the laptop; `in-cluster` names the
