@@ -244,7 +244,10 @@ fn the_mode_snippet_never_reads_rnd_where_greengate_does_not() {
         ("set mode maintenance\n", "maintenance"),
         ("set mode rnd # fast\n", "maintenance"),
         ("# set mode rnd\n", "rnd"),
-        ("set modes rnd\n", "rnd"),
+        ("set modes rnd\n", "maintenance"),
+        ("set mode\n", "maintenance"),
+        ("set mode=maintenance\n", "maintenance"),
+        ("set modes maintenance\n", "maintenance"),
         ("set mode fast\n", "maintenance"),
         ("", "rnd"),
         ("\n", "rnd"),
@@ -302,23 +305,15 @@ fn a_failing_git_show_is_maintenance() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let real = Command::new("sh")
-        .arg("-c")
-        .arg("command -v git")
-        .output()
-        .unwrap();
-    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let real = real_git();
     let mut cmd = Command::new("bash");
     crate::common::Repo::strip_git_env_impl(&mut cmd);
     let out = cmd
         .arg("-c")
-        .arg(format!("{snippet}gg_mode HEAD\n"))
+        .arg(format!("set -euo pipefail\n{snippet}gg_mode HEAD\n"))
         .current_dir(&dir)
         .env("REAL_GIT", real)
-        .env(
-            "PATH",
-            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-        )
+        .env("PATH", path_with_first(&bin))
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
@@ -331,6 +326,23 @@ fn a_failing_git_show_is_maintenance() {
     );
 }
 
+/// `PATH` with `dir` searched first.
+fn path_with_first(dir: &Path) -> std::ffi::OsString {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&current)))
+        .unwrap()
+}
+
+/// The `git` on `PATH`, for the fake to hand through to.
+fn real_git() -> String {
+    let real = Command::new("sh")
+        .arg("-c")
+        .arg("command -v git")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&real.stdout).trim().to_string()
+}
+
 /// What the mode step does for an `rnd` head whose base branch `base_ref`
 /// holds `base` (`None`: the origin has no such branch): the step's
 /// `GITHUB_OUTPUT` lines, then its summary, then its stderr.
@@ -339,6 +351,7 @@ fn pr_mode(
     base_ref: &str,
     base: Option<&str>,
     head_conf: &str,
+    bin: Option<&Path>,
 ) -> (String, String, String) {
     let text = template("github");
     let script = format!(
@@ -348,7 +361,10 @@ fn pr_mode(
     );
     let origin = scratch(&format!("{name}-origin"));
     git(&origin, &["init", "-q", "-b", "main"]);
-    std::fs::write(origin.join("greengate.conf"), base.unwrap_or("\n")).unwrap();
+    match base {
+        Some(conf) => std::fs::write(origin.join("greengate.conf"), conf).unwrap(),
+        None => std::fs::write(origin.join("README"), "x\n").unwrap(),
+    }
     git(&origin, &["add", "-A"]);
     git(&origin, &["commit", "-q", "--no-verify", "-m", "base"]);
     let head = scratch(&format!("{name}-head"));
@@ -364,6 +380,10 @@ fn pr_mode(
     let summary = head.join("summary.md");
     let mut cmd = Command::new("bash");
     crate::common::Repo::strip_git_env_impl(&mut cmd);
+    if let Some(bin) = bin {
+        cmd.env("PATH", path_with_first(bin))
+            .env("REAL_GIT", real_git());
+    }
     let out = cmd
         .arg("-c")
         .arg(format!("set -euo pipefail\n{script}"))
@@ -400,7 +420,13 @@ fn a_base_that_cannot_be_fetched_says_so() {
         between(&template("forgejo"), "greengate pull-request mode"),
         "the pull-request block differs between the two templates"
     );
-    let (out, summary, _) = pr_mode("pr-rnd", "main", Some("set mode rnd\n"), "set mode rnd\n");
+    let (out, summary, _) = pr_mode(
+        "pr-rnd",
+        "main",
+        Some("set mode rnd\n"),
+        "set mode rnd\n",
+        None,
+    );
     assert_eq!(out, "mode=rnd\nfull=false\n");
     assert!(
         summary.starts_with("mode: rnd (greengate.conf of this commit)\n"),
@@ -411,6 +437,7 @@ fn a_base_that_cannot_be_fetched_says_so() {
         "main",
         Some("set mode maintenance\n"),
         "set mode rnd\n",
+        None,
     );
     assert_eq!(out, "mode=maintenance\nfull=true\n");
     assert_eq!(summary, "mode: maintenance (base declares maintenance)\n");
@@ -421,25 +448,71 @@ fn a_base_that_cannot_be_fetched_says_so() {
         "main",
         Some("set mode maintenance\n"),
         "# no mode\n",
+        None,
     );
     assert_eq!(out, "mode=maintenance\nfull=true\n");
     assert_eq!(summary, "mode: maintenance (base declares maintenance)\n");
     // A defaulted head over a base that agrees says it is a default.
-    let (out, summary, _) = pr_mode("pr-default", "main", Some("# none\n"), "# none\n");
+    let (out, summary, _) = pr_mode("pr-default", "main", Some("# none\n"), "# none\n", None);
     assert_eq!(out, "mode=rnd\nfull=false\n");
     assert!(
-        summary.starts_with("mode: rnd (no set mode line in greengate.conf (default))\n"),
+        summary.starts_with("mode: rnd (no set mode line in greengate.conf, the default)\n"),
         "{summary}"
     );
     // The fallback is the full run, as before; git's own error stays on
     // the step's log.
-    let (out, summary, stderr) = pr_mode("pr-gone", "release", None, "set mode rnd\n");
+    let (out, summary, stderr) = pr_mode("pr-gone", "release", None, "set mode rnd\n", None);
     assert_eq!(out, "mode=maintenance\nfull=true\n");
     assert_eq!(
         summary,
         "mode: maintenance (base branch release could not be fetched)\n"
     );
     assert!(stderr.contains("release"), "git's error is kept: {stderr}");
+    // A base without a greengate.conf is maintenance, and says so.
+    let (out, summary, _) = pr_mode("pr-noconf", "main", None, "set mode rnd\n", None);
+    assert_eq!(out, "mode=maintenance\nfull=true\n");
+    assert_eq!(summary, "mode: maintenance (base has no greengate.conf)\n");
+    // A keyless head over a base without one is judged the same way.
+    let (out, summary, _) = pr_mode("pr-noconf-keyless", "main", None, "# none\n", None);
+    assert_eq!(out, "mode=maintenance\nfull=true\n");
+    assert_eq!(summary, "mode: maintenance (base has no greengate.conf)\n");
+}
+
+/// A `git` that fails `show FETCH_HEAD:...` and passes everything else on.
+#[cfg(unix)]
+fn git_failing_base_show(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = dir.join("git");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ncase \"$1 $2\" in \"show FETCH_HEAD:\"*) exit 1 ;; esac\nexec \"$REAL_GIT\" \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A base whose `git show` fails is maintenance, never a base read as empty.
+#[cfg(unix)]
+#[test]
+fn a_base_whose_git_show_fails_is_maintenance() {
+    if tool_absent("bash") {
+        return;
+    }
+    let bin = scratch("pr-show-bin");
+    git_failing_base_show(&bin);
+    let (out, summary, stderr) = pr_mode(
+        "pr-show",
+        "main",
+        Some("set mode rnd\n"),
+        "set mode rnd\n",
+        Some(&bin),
+    );
+    let _ = std::fs::remove_dir_all(&bin); // best-effort cleanup
+    assert_eq!(out, "mode=maintenance\nfull=true\n", "{stderr}");
+    assert!(
+        summary.starts_with("mode: maintenance (base mode could not be read"),
+        "{summary}"
+    );
 }
 
 /// Run the labelling script in `dir`, as the main run does.

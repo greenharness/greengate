@@ -72,10 +72,7 @@ impl ProjectMode {
     /// `maintenance`, which narrows nothing.
     pub fn of(policy: &Policy) -> ProjectMode {
         match policy.settings.get(KEY) {
-            Some(value) => match ProjectMode::parse(value) {
-                Some(mode) => mode,
-                None => ProjectMode::Maintenance,
-            },
+            Some(declared) => ProjectMode::parse(declared).unwrap_or(ProjectMode::Maintenance),
             None if policy.manifest_trusted => ProjectMode::Rnd,
             None => ProjectMode::Maintenance,
         }
@@ -324,10 +321,10 @@ mod tests {
 
     #[test]
     fn a_defaulted_rnd_with_a_selector_drops_the_selector_like_an_explicit_one() {
-        let policy = {
-            let text = "pre-commit test-selected .rs block heavy greengate test-selected rust -- cargo test\n";
-            trusted(text)
-        };
+        let policy = trusted(
+            "pre-commit test-selected .rs block heavy greengate test-selected rust -- cargo test\n",
+        );
+        assert!(!policy.selections.is_empty(), "the policy has a selection");
         assert_eq!(ProjectMode::of(&policy), ProjectMode::Rnd);
         assert!(replaced_by_selection(&policy, &[]).is_empty());
         assert!(ProjectMode::of(&policy).drops().contains(&SELECTOR));

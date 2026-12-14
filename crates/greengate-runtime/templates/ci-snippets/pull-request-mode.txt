@@ -1,8 +1,9 @@
 gg_mode_read HEAD
 mode=$GG_MODE
 why="greengate.conf of this commit"
-case "$GG_CAUSE" in
-  "no set mode line"*) why=$GG_CAUSE ;;
+case "$GG_KIND" in
+  default) why="$GG_CAUSE, the default" ;;
+  invalid | show-failed) why=$GG_CAUSE ;;
 esac
 base_why=""
 if [ "$EVENT" = pull_request ]; then
@@ -12,10 +13,11 @@ if [ "$EVENT" = pull_request ]; then
   if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF"; then
     gg_mode_read FETCH_HEAD
     base=$GG_MODE
-    case "$GG_CAUSE" in
-      "no greengate.conf") base_why="base has no greengate.conf" ;;
-      *"declares maintenance") base_why="base declares maintenance" ;;
-      *) base_why="base greengate.conf is not trusted ($GG_CAUSE)" ;;
+    case "$GG_KIND" in
+      absent) base_why="base has no greengate.conf" ;;
+      maintenance) base_why="base declares maintenance" ;;
+      invalid) base_why="base greengate.conf has an unknown or repeated set mode line" ;;
+      show-failed) base_why="base mode could not be read ($GG_CAUSE)" ;;
     esac
   else
     base=maintenance

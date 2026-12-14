@@ -861,26 +861,47 @@ fn init_with(
         written.len(),
         hooks.display()
     );
-    scaffold_mode(dir)?;
+    scaffold_mode(dir);
     Ok(())
 }
 
 /// A repository with no manifest gets one that says `set mode rnd` out loud
 /// (ADR-0111): an absent line defaults to `rnd`, but a scaffolded file
 /// declares it. An existing manifest, current or old name, is never touched.
-fn scaffold_mode(dir: &Path) -> Result<(), String> {
-    let current = dir.join(crate::names::MANIFEST);
-    if current.exists() || dir.join(crate::names::old::MANIFEST).exists() {
-        return Ok(());
+///
+/// The file goes at the repository's top level, wherever `init` ran. It is
+/// created exclusively, so a manifest that appears meanwhile is left alone,
+/// and a failure to write is a warning: the hooks are already installed.
+fn scaffold_mode(dir: &Path) {
+    use std::io::Write;
+    let Some(top) = crate::git::output_in(dir, &["rev-parse", "--show-toplevel"])
+        .filter(|out| out.code == 0)
+        .map(|out| PathBuf::from(out.stdout.trim()))
+    else {
+        return;
+    };
+    let current = top.join(crate::names::MANIFEST);
+    if current.exists() || top.join(crate::names::old::MANIFEST).exists() {
+        return;
     }
-    std::fs::write(&current, "set mode rnd\n")
-        .map_err(|e| format!("cannot write {}: {e}", current.display()))?;
-    eprintln!(
-        "{} {BIN}: wrote {} with `set mode rnd`",
-        valid_sign(),
-        current.display()
-    );
-    Ok(())
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&current)
+        .and_then(|mut file| file.write_all(b"set mode rnd\n"));
+    match written {
+        Ok(()) => eprintln!(
+            "{} {BIN}: wrote {} with `set mode rnd`; it is untrusted until `{BIN} trust` runs",
+            valid_sign(),
+            current.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => eprintln!(
+            "{} {BIN}: could not write {}: {e}",
+            warning_sign(),
+            current.display()
+        ),
+    }
 }
 
 /// Name the commit-style settings, once, at the moment somebody acquires them.
@@ -2331,22 +2352,36 @@ mod tests {
     /// leaves an existing one alone.
     #[test]
     fn init_scaffolds_an_explicit_rnd_only_where_there_is_no_manifest() {
-        let d = tmp("scaffold-mode");
-        git(&d, &["init", "-q", "--template=", "."]);
-        let b = || Ok(PathBuf::from("/sentinel/B/amont"));
-        init_with(b(), &d, &|_| Ok(false)).expect("init");
-        let conf = d.join(crate::names::MANIFEST);
+        let repo_dir = tmp("scaffold-mode");
+        git(&repo_dir, &["init", "-q", "--template=", "."]);
+        let binary = || Ok(PathBuf::from("/sentinel/B/amont"));
+        init_with(binary(), &repo_dir, &|_| Ok(false)).expect("init");
+        let conf = repo_dir.join(crate::names::MANIFEST);
         assert_eq!(
             std::fs::read_to_string(&conf).expect("scaffolded"),
             "set mode rnd\n"
         );
 
         std::fs::write(&conf, "set mode maintenance\n").expect("write");
-        init_with(b(), &d, &|_| Ok(false)).expect("init again");
+        init_with(binary(), &repo_dir, &|_| Ok(false)).expect("init again");
         assert_eq!(
             std::fs::read_to_string(&conf).expect("kept"),
             "set mode maintenance\n"
         );
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&repo_dir); // best-effort cleanup
+    }
+
+    /// `init` run from a subdirectory writes the manifest at the top level.
+    #[test]
+    fn init_from_a_subdirectory_scaffolds_at_the_top_level() {
+        let repo_dir = tmp("scaffold-subdir");
+        git(&repo_dir, &["init", "-q", "--template=", "."]);
+        let sub = repo_dir.join("nested");
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        let binary = || Ok(PathBuf::from("/sentinel/B/amont"));
+        init_with(binary(), &sub, &|_| Ok(false)).expect("init");
+        assert!(repo_dir.join(crate::names::MANIFEST).exists());
+        assert!(!sub.join(crate::names::MANIFEST).exists());
+        let _ = std::fs::remove_dir_all(&repo_dir); // best-effort cleanup
     }
 }

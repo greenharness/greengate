@@ -1808,7 +1808,7 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
             .split_once(char::is_whitespace)
             .map(|(k, v)| (k, v.trim()))
             .filter(|(_, v)| !v.is_empty());
-        return match split {
+        let parsed = match split {
             Some((key, value)) => {
                 // Case-insensitive against the allowlist, canonical spelling
                 // stored — `set commit.subjectmax 72` must work, because git
@@ -1928,6 +1928,28 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
                 None,
                 ParseError::BadPolicyLine("set <key> <value>"),
             ),
+        };
+        // A line that reads like a mode line but is not one (`set mode`,
+        // `set mode=rnd`, `set modes rnd`) is a broken MODE line, so the
+        // mode is unknown and a trusted manifest does not default to `rnd`.
+        let first_word = rest
+            .split(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return match parsed {
+            Line::Broken {
+                why: ParseError::BadPolicyLine(_) | ParseError::UnsettableKey(_),
+                ..
+            } if first_word.starts_with("mode") => broken_at(
+                lineno,
+                format!("{manifest}:{lineno}"),
+                None,
+                ParseError::BadProjectMode(
+                    "a mode line is `set mode rnd` or `set mode maintenance`".to_string(),
+                ),
+            ),
+            other => other,
         };
     }
     let (fields, command) = match tokenise(line) {

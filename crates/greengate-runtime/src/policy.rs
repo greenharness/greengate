@@ -48,7 +48,8 @@ pub struct Policy {
     pub selections: Vec<Selection>,
     /// True only where a trusted manifest was read and its mode line, if any,
     /// is well formed (ADR-0111): the one case where an absent `set mode`
-    /// means `rnd`. `Policy::default()` is untrusted.
+    /// means `rnd`. `Policy::default()` is untrusted. `manifest::trusted_policy`
+    /// is the only production writer of `true`.
     pub manifest_trusted: bool,
 }
 

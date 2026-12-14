@@ -55,19 +55,21 @@ jobs:
           gg_mode_read() {
             local f t n
             GG_MODE=maintenance
+            GG_KIND=absent
             GG_CAUSE="no greengate.conf"
             for f in greengate.conf amont.conf; do
               if git cat-file -e "$1:$f" 2>/dev/null; then
                 if ! t=$(git show "$1:$f"); then
+                  GG_KIND=show-failed
                   GG_CAUSE="git show $1:$f failed"
                   return 0
                 fi
-                n=$(printf '%s\n' "$t" | tr -d '\r' | awk '{$1=$1} tolower($0) ~ /^set mode / {print tolower($0)}')
+                n=$(printf '%s\n' "$t" | tr -d '\r' | awk '{$1=$1} tolower($0) ~ /^set mode/ {print tolower($0)}')
                 case "$n" in
-                  "") GG_MODE=rnd; GG_CAUSE="no set mode line in $f (default)" ;;
-                  "set mode rnd") GG_MODE=rnd; GG_CAUSE="$f declares rnd" ;;
-                  "set mode maintenance") GG_CAUSE="$f declares maintenance" ;;
-                  *) GG_CAUSE="$f has an unknown or repeated set mode line" ;;
+                  "") GG_MODE=rnd; GG_KIND=default; GG_CAUSE="no set mode line in $f" ;;
+                  "set mode rnd") GG_MODE=rnd; GG_KIND=rnd; GG_CAUSE="$f declares rnd" ;;
+                  "set mode maintenance") GG_KIND=maintenance; GG_CAUSE="$f declares maintenance" ;;
+                  *) GG_KIND=invalid; GG_CAUSE="$f has an unknown or repeated set mode line" ;;
                 esac
                 return 0
               fi
@@ -83,8 +85,9 @@ jobs:
           gg_mode_read HEAD
           mode=$GG_MODE
           why="greengate.conf of this commit"
-          case "$GG_CAUSE" in
-            "no set mode line"*) why=$GG_CAUSE ;;
+          case "$GG_KIND" in
+            default) why="$GG_CAUSE, the default" ;;
+            invalid | show-failed) why=$GG_CAUSE ;;
           esac
           base_why=""
           if [ "$EVENT" = pull_request ]; then
@@ -94,10 +97,11 @@ jobs:
             if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF"; then
               gg_mode_read FETCH_HEAD
               base=$GG_MODE
-              case "$GG_CAUSE" in
-                "no greengate.conf") base_why="base has no greengate.conf" ;;
-                *"declares maintenance") base_why="base declares maintenance" ;;
-                *) base_why="base greengate.conf is not trusted ($GG_CAUSE)" ;;
+              case "$GG_KIND" in
+                absent) base_why="base has no greengate.conf" ;;
+                maintenance) base_why="base declares maintenance" ;;
+                invalid) base_why="base greengate.conf has an unknown or repeated set mode line" ;;
+                show-failed) base_why="base mode could not be read ($GG_CAUSE)" ;;
               esac
             else
               base=maintenance
