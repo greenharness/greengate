@@ -110,6 +110,9 @@ fn the_declared_journey() {
     r.commit("chore: seed");
     let (ok, out) = amont(&r, &["init"]);
     step!("install", ok, "amont init:\n{out}");
+    // `init` scaffolds `set mode rnd` into a repository with no manifest
+    // (ADR-0111); this journey starts from one that has none.
+    std::fs::remove_file(r.path("greengate.conf")).expect("remove the scaffolded manifest");
 
     // ---- 1. no manifest, and the conventions' reach ----------------------
 

@@ -90,7 +90,7 @@ fn gated(sev: &str, exit: i32) -> (Repo, String, std::path::PathBuf) {
     // one, which an unswept repository still commits.
     r.stage(
         "greengate.conf",
-        &format!("pre-push    suite  *.txt  {sev}  node gate.js\n"),
+        &crate::common::maintenance(format!("pre-push    suite  *.txt  {sev}  node gate.js\n")),
     );
     r.commit("chore: the gate");
     crate::tree_gates::trust_and_install(&r);
@@ -421,7 +421,7 @@ fn land_fixture_at(sev: &str, exit: i32) -> (crate::land::Fx, std::path::PathBuf
     );
     fx.r.stage(
         "greengate.conf",
-        &format!("pre-push    suite  *.txt  {sev}  node gate.js\n"),
+        &crate::common::maintenance(format!("pre-push    suite  *.txt  {sev}  node gate.js\n")),
     );
     fx.r.commit("chore: the gate");
     crate::tree_gates::trust_and_install(&fx.r);
@@ -630,7 +630,9 @@ fn a_gate_whose_program_is_missing_never_blocks_a_land() {
     let base = crate::land::head(&fx);
     fx.r.stage(
         "amont.conf",
-        "pre-push    lint  *.txt  block  definitely-not-a-program-xyz --check\n",
+        &crate::common::maintenance(
+            "pre-push    lint  *.txt  block  definitely-not-a-program-xyz --check\n",
+        ),
     );
     fx.r.commit("chore: a gate nobody installed");
     crate::tree_gates::trust_and_install(&fx.r);
@@ -1095,8 +1097,10 @@ fn neither_land_variable_reaches_a_gate() {
     // push, under GREENGATE_LAND. Both write what they saw.
     fx.r.stage(
         "amont.conf",
-        "pre-push    suite  *.txt  block  node gate.js\n\
+        &crate::common::maintenance(
+            "pre-push    suite  *.txt  block  node gate.js\n\
          pre-push    probe  *      warn   node gate.js\n",
+        ),
     );
     fx.r.commit("chore: the gates");
     crate::tree_gates::trust_and_install(&fx.r);
@@ -1427,7 +1431,7 @@ fn land_with_an_unrecorded_commit_time_namesake_pushes_on_its_first_attempt() {
     fx.r.stage("src/lib.rs", "pub fn f() {}\n");
     fx.r.stage(
         "amont.conf",
-        "pre-commit  cargo-test  *.rs  block  node gate.js\n",
+        &crate::common::maintenance("pre-commit  cargo-test  *.rs  block  node gate.js\n"),
     );
     fx.r.commit("chore: the commit-time half");
     crate::tree_gates::trust_and_install(&fx.r);
@@ -1474,7 +1478,7 @@ fn stamped_by_another_version() -> (Repo, String, String) {
     r.commit("chore: base");
     let base = head(&r);
     r.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    r.stage("greengate.conf", "set timeout 600\n");
+    r.stage("greengate.conf", "set mode maintenance\nset timeout 600\n");
     r.commit("chore: the manifest");
     crate::tree_gates::trust_and_install(&r);
     r.stage(
@@ -1610,7 +1614,7 @@ fn a_gate_the_hook_runs_does_not_see_lands_version() {
     r.git(&["update-ref", "refs/remotes/origin/main", &base]);
     r.stage(
         "greengate.conf",
-        "pre-push    suite  *.txt  block  sh gate.sh\n",
+        &crate::common::maintenance("pre-push    suite  *.txt  block  sh gate.sh\n"),
     );
     r.commit("chore: the gate");
     crate::tree_gates::trust_and_install(&r);

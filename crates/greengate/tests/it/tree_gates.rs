@@ -96,7 +96,7 @@ fn repo_with(name: &str, tool: &str, command: &str) -> Repo {
     let r = Repo::new();
     r.stage(
         "greengate.conf",
-        &format!("tree {name} {tool} * attest {command}\n"),
+        &crate::common::maintenance(format!("tree {name} {tool} * attest {command}\n")),
     );
     r.stage(".forgejo/workflows/ci.yaml", &workflow(&[(name, command)]));
     r.commit("chore: tree gates");
@@ -517,11 +517,11 @@ fn an_unmeasured_covering_check_counts_as_cover() {
     let r = Repo::new();
     r.stage(
         "amont.conf",
-        &format!(
+        &crate::common::maintenance(format!(
             "pre-commit  suite  *.txt  block  sleep {}\ntree slowish ruff * attest sleep {}\n",
             common::secs(6.0),
             common::secs(2.0)
-        ),
+        )),
     );
     let gate = format!("sleep {}", common::secs(2.0));
     r.stage(
@@ -558,10 +558,10 @@ fn a_gate_runs_behind_a_long_check_and_is_skipped_when_nothing_covers_it() {
     let gate = format!("sleep {}", common::secs(2.0));
     r.stage(
         "amont.conf",
-        &format!(
+        &crate::common::maintenance(format!(
             "pre-commit  suite  *.txt  block  sleep {}\ntree slowish ruff * attest {gate}\n",
             common::secs(6.0)
-        ),
+        )),
     );
     r.stage(
         ".forgejo/workflows/ci.yaml",

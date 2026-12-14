@@ -81,7 +81,9 @@ than a bare array.
 **`mode` and `mode_declared`**: the project mode in effect (`rnd` or
 `maintenance`) and the one the manifest's `set mode` line declares, trusted
 or not (`null` when it declares none). They differ when the manifest is not
-trusted; see [CI, project mode rnd](ci.md#project-mode-rnd).
+trusted; see [CI, project mode rnd](ci.md#project-mode-rnd). A trusted
+manifest with no `set mode` line has `mode` `rnd` and `mode_declared` `null`
+(ADR-0111); a missing, untrusted or invalid one is `maintenance`.
 
 **`installed` and `template_dir`**: whether greengate's six shims are in this
 repository's hooks directory (where git dispatches from) and in the machine's

@@ -41,7 +41,7 @@ fn repo_with(head: &str, class: &str) -> (Repo, PathBuf) {
         bin = env!("CARGO_BIN_EXE_greengate"),
         full = r.path("full.sh").display(),
     );
-    r.stage("greengate.conf", &conf);
+    r.stage("greengate.conf", &crate::common::maintenance(&conf));
     r.commit("chore: seed");
     let out = common::amont_cmd()
         .arg("trust")
@@ -381,7 +381,7 @@ fn the_replaced_suite_is_skipped_not_paired() {
     // arguments name the stack the way the real declaration does.
     let selector = "pre-commit  test-selected  *.probe  block  ./sel.sh test-selected rust\n";
     let seed = |r: &Repo, conf: &str| {
-        r.stage("greengate.conf", conf);
+        r.stage("greengate.conf", &crate::common::maintenance(conf));
         r.stage("a.probe", "x\n");
         r.stage("sel.sh", "#!/bin/sh\nexit 0\n");
         common::fixture_exec(&r.path("sel.sh"), "#!/bin/sh\nexit 0\n");
@@ -421,8 +421,10 @@ fn a_maintenance_pass_stamps_the_selector_and_never_the_full_suite() {
     let r = Repo::new();
     r.stage(
         "greengate.conf",
-        "pre-commit  cargo-test  *.probe  block  false\n\
+        &crate::common::maintenance(
+            "pre-commit  cargo-test  *.probe  block  false\n\
          pre-commit  test-selected  *.probe  block  ./sel.sh test-selected rust\n",
+        ),
     );
     common::fixture_exec(&r.path("sel.sh"), "#!/bin/sh\nexit 0\n");
     r.stage("sel.sh", "#!/bin/sh\nexit 0\n");

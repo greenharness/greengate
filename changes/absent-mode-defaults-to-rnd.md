@@ -1,0 +1,3 @@
+A trusted `greengate.conf` with no `set mode` line now runs in project mode `rnd` instead of `maintenance` (ADR-0111), and the stage says so on stderr with how to choose. A manifest that is missing, not trusted, unreadable, invalid or sets the mode twice stays `maintenance`, and the CI mode snippets read it the same way. Add `set mode maintenance` to keep running the tests at push.
+
+This is a behaviour change: a trusted repository with no `set mode` line moves from `maintenance` to `rnd`, and a repeated or malformed mode line (including `set mode`, `set mode=rnd` and `set modes rnd`) is now `maintenance`.

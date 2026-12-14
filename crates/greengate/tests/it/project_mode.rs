@@ -55,7 +55,7 @@ fn rnd_drops_a_declared_commit_time_suite() {
 #[test]
 fn without_the_key_the_suite_runs() {
     let r = Repo::new();
-    write_manifest(&r, FAILING_SUITE);
+    write_manifest(&r, &format!("set mode maintenance\n{FAILING_SUITE}"));
     trust(&r);
     let run = r.hook("pre-commit", &[]);
     assert!(
@@ -84,7 +84,10 @@ fn rnd_does_not_owe_the_dropped_gate() {
     );
 
     let maintenance_repo = Repo::new();
-    write_manifest(&maintenance_repo, FAILING_SUITE);
+    write_manifest(
+        &maintenance_repo,
+        &format!("set mode maintenance\n{FAILING_SUITE}"),
+    );
     trust(&maintenance_repo);
     maintenance_repo.commit("chore: manifest");
     let maint = maintenance_repo.run(&["run", "--stamp"]);
@@ -152,6 +155,52 @@ fn no_key_is_maintenance_and_prints_no_mode_line() {
     assert!(json.contains("\"mode_declared\":null"), "{json}");
     let text = r.run(&["list"]);
     assert!(!text.says("\nmode "), "{}", text.output());
+}
+
+/// A trusted manifest with no `set mode` line is `rnd`, and the stage says so
+/// on stderr; an explicit key says nothing of the kind.
+#[test]
+fn a_trusted_manifest_without_the_key_defaults_to_rnd_and_says_so() {
+    let keyless = Repo::new();
+    write_manifest(&keyless, FAILING_SUITE);
+    trust(&keyless);
+    let json = list_json(&keyless);
+    assert!(json.contains("\"mode\":\"rnd\""), "{json}");
+    assert!(json.contains("\"mode_declared\":null"), "{json}");
+    let run = keyless.hook("pre-commit", &[]);
+    assert!(run.passed(), "the suite is dropped: {}", run.output());
+    for line in [
+        "mode rnd (default: greengate.conf has no set mode line)",
+        "  \"set mode maintenance\" runs tests at push; \"set mode rnd\" hides this",
+    ] {
+        assert!(run.says(line), "{}", run.output());
+        assert!(line.len() <= 80, "{line}");
+    }
+    assert!(!run.stderr.contains("\u{1b}["), "{}", run.stderr);
+
+    let explicit = Repo::new();
+    write_manifest(&explicit, &format!("set mode rnd\n{FAILING_SUITE}"));
+    trust(&explicit);
+    let run = explicit.hook("pre-commit", &[]);
+    assert!(!run.says("(default:"), "{}", run.output());
+}
+
+/// Untrusted, a manifest that sets no mode and carries policy is
+/// `maintenance`, and the stage says the manifest is not trusted.
+#[test]
+fn an_untrusted_manifest_without_the_key_is_maintenance() {
+    let untrusted = Repo::new();
+    write_manifest(&untrusted, &format!("skip yamllint\n{FAILING_SUITE}"));
+    let json = list_json(&untrusted);
+    assert!(json.contains("\"mode\":\"maintenance\""), "{json}");
+    let run = untrusted.hook("pre-commit", &[]);
+    assert!(!run.passed(), "{}", run.output());
+    assert!(
+        run.says("mode maintenance (manifest not trusted:"),
+        "{}",
+        run.output()
+    );
+    assert!(!run.says("(default:"), "{}", run.output());
 }
 
 /// A bad value is a broken line, loud at the stage, and the mode stays

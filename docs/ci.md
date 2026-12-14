@@ -159,6 +159,15 @@ same release.
 
 ## Project mode rnd
 
+A trusted `greengate.conf` with no `set mode` line is `rnd` (decisions
+ADR-0111): the stage says so on stderr, `mode rnd (default: greengate.conf has
+no set mode line)` and a line naming both choices, and `set mode maintenance` or `set mode rnd` ends the notice. A manifest
+that is missing, not trusted, unreadable, invalid, sets the mode twice or has a
+malformed mode line (`set mode`, `set mode=rnd`, `set modes rnd`) is
+`maintenance`; the CI snippet reads the same way, and a pull request whose
+head deletes `set mode maintenance` is judged in `maintenance` while its base
+still declares it.
+
 A repository whose `greengate.conf` says `set mode rnd` (decisions ADR-0094,
 [custom checks](custom-checks.md)) drops the test gates on the laptop, and
 the JS templates move the proof to main:

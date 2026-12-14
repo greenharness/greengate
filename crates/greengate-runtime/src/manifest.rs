@@ -1808,7 +1808,7 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
             .split_once(char::is_whitespace)
             .map(|(k, v)| (k, v.trim()))
             .filter(|(_, v)| !v.is_empty());
-        return match split {
+        let parsed = match split {
             Some((key, value)) => {
                 // Case-insensitive against the allowlist, canonical spelling
                 // stored — `set commit.subjectmax 72` must work, because git
@@ -1928,6 +1928,28 @@ fn parse_line(manifest: &str, lineno: usize, line: &str, earlier: &[Line]) -> Li
                 None,
                 ParseError::BadPolicyLine("set <key> <value>"),
             ),
+        };
+        // A line that reads like a mode line but is not one (`set mode`,
+        // `set mode=rnd`, `set modes rnd`) is a broken MODE line, so the
+        // mode is unknown and a trusted manifest does not default to `rnd`.
+        let first_word = rest
+            .split(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return match parsed {
+            Line::Broken {
+                why: ParseError::BadPolicyLine(_) | ParseError::UnsettableKey(_),
+                ..
+            } if first_word.starts_with("mode") => broken_at(
+                lineno,
+                format!("{manifest}:{lineno}"),
+                None,
+                ParseError::BadProjectMode(
+                    "a mode line is `set mode rnd` or `set mode maintenance`".to_string(),
+                ),
+            ),
+            other => other,
         };
     }
     let (fields, command) = match tokenise(line) {
@@ -2600,6 +2622,31 @@ impl Manifest {
     }
 }
 
+/// The policy a TRUSTED manifest's `lines` add up to (ADR-0111): the lines'
+/// policy, marked `manifest_trusted` so an absent `set mode` means `rnd`.
+///
+/// A mode line that is invalid or set twice leaves the mode unknown, so the
+/// mode key is dropped and the policy is not marked: a broken line never
+/// defaults to `rnd`.
+pub fn trusted_policy(lines: &[Line], file: &str) -> (crate::policy::Policy, Vec<String>) {
+    let (mut policy, notes) = crate::policy::Policy::from_lines_of(lines, file);
+    let mode_is_broken = lines.iter().any(|l| {
+        matches!(
+            l,
+            Line::Broken {
+                why: ParseError::BadProjectMode(_),
+                ..
+            }
+        )
+    });
+    if mode_is_broken {
+        policy.settings.remove(crate::project_mode::KEY);
+    } else {
+        policy.manifest_trusted = true;
+    }
+    (policy, notes)
+}
+
 /// Read and trust-gate `root`'s manifest.
 ///
 /// ONE read. The bytes that get PARSED and the bytes that get HASHED are the
@@ -2670,7 +2717,7 @@ pub fn load(root: &Path) -> Manifest {
     };
     let has_policy = lines.iter().any(|l| matches!(l, Line::Policy { .. }));
     let (policy, policy_notes) = if trusted {
-        crate::policy::Policy::from_lines_of(&lines, file)
+        trusted_policy(&lines, file)
     } else {
         (crate::policy::Policy::default(), Vec::new())
     };
