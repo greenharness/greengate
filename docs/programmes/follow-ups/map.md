@@ -25,6 +25,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f58 stamp skipped twin](f58-stamp-skipped-commit-twin.md): `token_for`, `twin_of` and the PreCommit arm of `verdict_ids` pair a skipped commit-time declaration with its push twin (`paired_commit_decls`), so `run --stamp cargo-test` exits 0 on a docs-only tree; stages, `default_gates` and owed gates keep the skip. greengate#710, unreleased.
 - [f60 post-release npm check](f60-post-release-npm-check-retries.md): no greengate change. The immediate npm read is step 5 of the user's `tag-release` skill, a single `npm view` right after the run's `conclusion` check; its retry bound is 5 minutes, every 10 s, a timeout meaning "not yet published". greengate#714, merged 2026-12-13.
 - [f62 worktree sweep removed a claimed worktree](f62-worktree-sweep-removed-claimed-worktree.md): no greengate change. The sweep is the user's global `worktree-sweep` skill, which no repository versions; its `SKILL.md` was last modified 2026-12-12, and it now has a live-claim check (`live_claim()` in `sweep.py`, reading `greenbelay board --repo <name> --json`) that holds a removal; whether the check was absent on 2026-12-11 is inferred, not proven. greengate#736, merged 2026-12-14; the t42 removal itself was not reproduced.
+- [f63 placement signal](f63-placement-signal-supersedes-adr-0016.md): ADR-0024 (`hooks.cluster-placement`) supersedes ADR-0016's "cluster first" for `platform=any` gates only: in a repository with `executor cluster`, such a gate goes to the cluster at `load5 / ncpu` ≥ 0.75 and returns to the laptop below 0.5, holding its last place in between; each hook process decides once and a placed run never moves. `--cluster` and `greengate.rehearse.cluster` still override the load; `platform=x86_64-linux` gates keep their lane and ADR-0013's deferral. `GREENGATE_PLACEMENT_RATIO` (thousandths) stands in for the load in tests. Chosen on purpose: a broken cluster setup (missing kubeconfig path, unpinned image) warns only once the load sends a gate to the cluster; an idle laptop runs it here silently. greengate#734, merged 2026-12-14, unreleased.
 
 ## Handoff
 
@@ -70,9 +71,11 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-14: f62 closed (greengate#736, merged 2026-12-14; no greengate change: the sweep is the user-global `worktree-sweep` skill, outside any repository, and its claim check is out of scope here (below)). Renumbered the placement ticket f61 to f63: f61 was taken twice on origin/main (`relais programme check` refused it), and f61's npm ticket is the older one. Nothing else is open on f62.
 
+2026-12-14: f63 closed (greengate#734, merged 2026-12-14; unreleased, ships with the next greengate release). Filed f64 (a real hook run at a chosen load, which f63 left untested because it needs a trusted cluster configuration on this machine). Not filed: f63's plan omits the "no `kubectl create`" check in one of its two lists, a wording nit in a done plan. Next: f64.
+
 ## Not yet specified
 
-- [f63 placement signal](f63-placement-signal-supersedes-adr-0016.md): relais's homelab-offload t08 has the laptop's load place `platform=any` gates, overturning ADR-0016's executor order; a superseding record and the change, with the x86_64-linux deferral checked against ADR-0013.
+- [f64 placement pilot](f64-placement-pilot-at-chosen-load.md): run a real pre-commit or pre-push hook at a chosen load on a machine with a trusted cluster configuration, and show the gate placed on each side of the thresholds.
 
 ## Out of scope
 
