@@ -73,9 +73,11 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-14: f63 closed (greengate#734, merged 2026-12-14; unreleased, ships with the next greengate release). Filed f64 (a real hook run at a chosen load, which f63 left untested because it needs a trusted cluster configuration on this machine). Not filed: f63's plan omits the "no `kubectl create`" check in one of its two lists, a wording nit in a done plan. Next: f64.
 
+2026-12-14: f64 closed (greengate#740, merged 2026-12-14; no code change: a real pre-commit hook places a `platform=any` gate as ADR-0024 says, at 0.9, real load, 0.4, 0.3 and holding at 0.6). Nothing to file: the one thing a hook run does not show, a placed gate not moving inside one hook process, stays covered by f63's unit tests. Nothing else is open on f64.
+
 ## Not yet specified
 
-- [f64 placement pilot](f64-placement-pilot-at-chosen-load.md): run a real pre-commit or pre-push hook at a chosen load on a machine with a trusted cluster configuration, and show the gate placed on each side of the thresholds.
+(none)
 
 ## Out of scope
 
