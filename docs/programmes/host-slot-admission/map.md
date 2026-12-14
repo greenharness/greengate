@@ -82,14 +82,27 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 
 ## Handoff
 
-2026-12-11 CET, hand drive (the map has no front matter, so the tick skips it).
-Closed t39 (#684), t42 (greengate 6.16.0, installed 14:16 +0100) and t40
-(relais v0.108.0, #847; installed here 13:38Z by the driver). The build work
-for the Destination is done; what is left is the two week-after counts, t41
-(`slot run`) and t43 (relais), both due 2026-12-18. Two follow-ups that sit
-outside the Destination went to the decisions follow-ups programme: npm's
-publish step reads a Sigstore 500 as a lost version, and a worktree sweep
-removed a live ticket's worktree. `waits.jsonl` lives under
+2026-12-14 CET, drained: nothing runs and nothing is ready.
+
+Done: every build ticket for the Destination is closed. t39 (#684), t42
+(greengate 6.16.0), t40 (relais v0.108.0, #847) and t44 (evidence only, #732)
+closed; admission, the stall rules, reordering, the held marker, the relais
+setup lease and the rehearsal's snapshot-prepare slot all ship and are
+installed.
+
+Held, with reasons: two week-after counts, both due 2026-12-18 because each
+needs seven days of `waits.jsonl` after its install.
+
+- t41-count-slot-run-after-detach: counts `slot run` rows a week after the
+  detach fix (greengate 6.16.0, installed 2026-12-11).
+- t43-count-relais-exhausted-after-0-108: counts relais
+  `admission_wait_exhausted` blocks a week after relais v0.108.0 (installed
+  2026-12-11).
+
+The map stays `approved`; it closes when both counts are filed. Two follow-ups
+outside the Destination went to the decisions follow-ups programme (npm's
+publish step reads a Sigstore 500 as a lost version; a worktree sweep removed
+a live ticket's worktree). `waits.jsonl` lives under
 `~/.local/state/greenharness-slots/` now; the tickets that still name
 `/tmp/greenharness-slots-501/waits.jsonl` mean that file.
 
