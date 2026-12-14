@@ -367,7 +367,20 @@ fn announce_policy_state(settings: &crate::config::Settings, manifest: &crate::m
             if let Some(line) = crate::mode_line(effective, declared, manifest.file_name()) {
                 eprintln!("{} {line}", warning_sign());
             }
+        } else if declared.is_none() {
+            if let Some(why) = manifest.policy_withheld {
+                eprintln!("mode {effective} (manifest not trusted: {why})");
+            }
         }
+    }
+    // A trusted manifest with no `set mode` line runs in rnd (ADR-0111): say
+    // so, and how to choose, on a line of its own.
+    if crate::project_mode::ProjectMode::is_defaulted(settings.policy()) {
+        eprintln!(
+            "mode rnd (default: {} has no set mode line)",
+            manifest.file_name()
+        );
+        eprintln!("  \"set mode maintenance\" runs tests at push; \"set mode rnd\" hides this");
     }
     // The version floor rides the same two call sites: once per stage,
     // beside the other "this repository expects something you lack" lines.

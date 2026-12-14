@@ -3,8 +3,9 @@
 //! `set mode rnd|maintenance` in the trusted manifest. The mode is the
 //! repository's, changed only by a plan (`ci.mode-is-declared-and-planned`),
 //! so it is read from the manifest's policy and never from `git config`: a
-//! machine cannot put a repository in `rnd`. An absent key, or a manifest
-//! that is not trusted, is `maintenance`, which narrows nothing.
+//! machine cannot put a repository in `rnd`. An absent key in a trusted
+//! manifest is `rnd` (ADR-0111); a manifest that is not trusted, unreadable,
+//! invalid or missing is `maintenance`, which narrows nothing.
 //!
 //! What each mode changes lives here, once. In `rnd` it is the test gates,
 //! dropped at both stages; `configured_skips` is only how `rnd` applies that
@@ -65,14 +66,24 @@ impl ProjectMode {
             .find(|m| m.as_str().eq_ignore_ascii_case(value.trim()))
     }
 
-    /// The mode in effect: the trusted policy's `set mode`, else
-    /// `maintenance`. The policy is empty when the manifest is not trusted.
+    /// The mode in effect: the trusted policy's `set mode`; a trusted
+    /// manifest with no `set mode` line is `rnd` (ADR-0111). A manifest that
+    /// is not trusted, unreadable, missing or whose mode line is invalid is
+    /// `maintenance`, which narrows nothing.
     pub fn of(policy: &Policy) -> ProjectMode {
-        policy
-            .settings
-            .get(KEY)
-            .and_then(|v| ProjectMode::parse(v))
-            .unwrap_or_default()
+        match policy.settings.get(KEY) {
+            Some(value) => match ProjectMode::parse(value) {
+                Some(mode) => mode,
+                None => ProjectMode::Maintenance,
+            },
+            None if policy.manifest_trusted => ProjectMode::Rnd,
+            None => ProjectMode::Maintenance,
+        }
+    }
+
+    /// Does the mode come from the absence of a `set mode` line?
+    pub fn is_defaulted(policy: &Policy) -> bool {
+        policy.manifest_trusted && !policy.settings.contains_key(KEY)
     }
 
     /// The skip targets this mode adds to every stage: short names, which
@@ -260,5 +271,65 @@ mod tests {
     fn without_a_selector_maintenance_drops_nothing() {
         let policy = Policy::default();
         assert!(replaced_by_selection(&policy, &[]).is_empty());
+    }
+
+    fn trusted(text: &str) -> Policy {
+        crate::manifest::trusted_policy(&crate::manifest::parse_lines(text), "greengate.conf").0
+    }
+
+    #[test]
+    fn a_trusted_manifest_without_the_key_is_rnd() {
+        for text in ["", "skip yamllint\n"] {
+            let policy = trusted(text);
+            assert_eq!(ProjectMode::of(&policy), ProjectMode::Rnd, "{text:?}");
+            assert!(ProjectMode::is_defaulted(&policy));
+        }
+    }
+
+    #[test]
+    fn an_untrusted_manifest_with_no_policy_lines_is_maintenance() {
+        let policy = Policy::default();
+        assert!(!policy.manifest_trusted);
+        assert_eq!(ProjectMode::of(&policy), ProjectMode::Maintenance);
+        assert!(!ProjectMode::is_defaulted(&policy));
+    }
+
+    #[test]
+    fn an_invalid_or_repeated_mode_line_is_maintenance_even_when_trusted() {
+        for text in [
+            "set mode fast\n",
+            "set mode rnd\nset mode maintenance\n",
+            "set mode maintenance\nset mode rnd\n",
+        ] {
+            let policy = trusted(text);
+            assert_eq!(
+                ProjectMode::of(&policy),
+                ProjectMode::Maintenance,
+                "{text:?}"
+            );
+            assert!(!ProjectMode::is_defaulted(&policy), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_key_is_not_defaulted() {
+        let policy = trusted("set mode rnd\n");
+        assert_eq!(ProjectMode::of(&policy), ProjectMode::Rnd);
+        assert!(!ProjectMode::is_defaulted(&policy));
+        assert_eq!(
+            ProjectMode::of(&trusted("set mode maintenance\n")),
+            ProjectMode::Maintenance
+        );
+    }
+
+    #[test]
+    fn a_defaulted_rnd_with_a_selector_drops_the_selector_like_an_explicit_one() {
+        let policy = {
+            let text = "pre-commit test-selected .rs block heavy greengate test-selected rust -- cargo test\n";
+            trusted(text)
+        };
+        assert_eq!(ProjectMode::of(&policy), ProjectMode::Rnd);
+        assert!(replaced_by_selection(&policy, &[]).is_empty());
+        assert!(ProjectMode::of(&policy).drops().contains(&SELECTOR));
     }
 }

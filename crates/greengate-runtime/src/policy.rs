@@ -46,6 +46,10 @@ pub struct Policy {
     /// Maintenance drop reads them: a blocking one for a stack replaces that
     /// stack's full test gate. Empty when the manifest is not trusted.
     pub selections: Vec<Selection>,
+    /// True only where a trusted manifest was read and its mode line, if any,
+    /// is well formed (ADR-0111): the one case where an absent `set mode`
+    /// means `rnd`. `Policy::default()` is untrusted.
+    pub manifest_trusted: bool,
 }
 
 /// The short name of the declared selector gate (ADR-0094).
@@ -281,6 +285,7 @@ mod tests {
             skips: vec!["yamllint".into(), "clippy".into()],
             settings: std::collections::BTreeMap::new(),
             selections: Vec::new(),
+            manifest_trusted: false,
         };
         let got = union_skips(vec!["clippy".into()], &p);
         assert_eq!(got, vec!["clippy".to_string(), "yamllint".to_string()]);

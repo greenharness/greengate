@@ -861,6 +861,25 @@ fn init_with(
         written.len(),
         hooks.display()
     );
+    scaffold_mode(dir)?;
+    Ok(())
+}
+
+/// A repository with no manifest gets one that says `set mode rnd` out loud
+/// (ADR-0111): an absent line defaults to `rnd`, but a scaffolded file
+/// declares it. An existing manifest, current or old name, is never touched.
+fn scaffold_mode(dir: &Path) -> Result<(), String> {
+    let current = dir.join(crate::names::MANIFEST);
+    if current.exists() || dir.join(crate::names::old::MANIFEST).exists() {
+        return Ok(());
+    }
+    std::fs::write(&current, "set mode rnd\n")
+        .map_err(|e| format!("cannot write {}: {e}", current.display()))?;
+    eprintln!(
+        "{} {BIN}: wrote {} with `set mode rnd`",
+        valid_sign(),
+        current.display()
+    );
     Ok(())
 }
 
@@ -2305,6 +2324,29 @@ mod tests {
 
         init_with(b(), &d, &|_| Ok(false)).expect("not a snapshot: bakes");
         assert_ne!(before, hook_bytes(&hooks), "the control could not fail");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `init` declares `set mode rnd` in a repository with no manifest, and
+    /// leaves an existing one alone.
+    #[test]
+    fn init_scaffolds_an_explicit_rnd_only_where_there_is_no_manifest() {
+        let d = tmp("scaffold-mode");
+        git(&d, &["init", "-q", "--template=", "."]);
+        let b = || Ok(PathBuf::from("/sentinel/B/amont"));
+        init_with(b(), &d, &|_| Ok(false)).expect("init");
+        let conf = d.join(crate::names::MANIFEST);
+        assert_eq!(
+            std::fs::read_to_string(&conf).expect("scaffolded"),
+            "set mode rnd\n"
+        );
+
+        std::fs::write(&conf, "set mode maintenance\n").expect("write");
+        init_with(b(), &d, &|_| Ok(false)).expect("init again");
+        assert_eq!(
+            std::fs::read_to_string(&conf).expect("kept"),
+            "set mode maintenance\n"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

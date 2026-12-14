@@ -90,10 +90,10 @@ fn paired_repo(severity: &str) -> (Repo, String) {
     let base = head(&r);
     r.stage(
         "amont.conf",
-        &format!(
+        &crate::common::maintenance(format!(
             "pre-commit  check  *.txt  {severity}  node gate.js\n\
              pre-push    check  *.txt  block  node gate.js\n"
-        ),
+        )),
     );
     r.commit("chore: the pair");
     trust_and_install(&r);
@@ -120,8 +120,10 @@ fn an_opt_in_marker_does_not_hide_an_unstamped_commit() {
     let base = head(&r);
     r.stage(
         "amont.conf",
-        "pre-commit  check  *.txt+marker  block  node gate.js\n\
+        &crate::common::maintenance(
+            "pre-commit  check  *.txt+marker  block  node gate.js\n\
          pre-push    check  *.txt+marker  block  node gate.js\n",
+        ),
     );
     r.commit("chore: the pair");
     trust_and_install(&r);
@@ -201,7 +203,7 @@ fn an_unpaired_push_declaration_just_runs() {
     let base = head(&r);
     r.stage(
         "amont.conf",
-        "pre-push  check  *.txt  block  node gate.js\n",
+        &crate::common::maintenance("pre-push  check  *.txt  block  node gate.js\n"),
     );
     r.commit("chore: push only");
     trust_and_install(&r);
@@ -229,9 +231,11 @@ fn a_policy_downgraded_pair_cannot_vouch() {
     let base = head(&r);
     r.stage(
         "amont.conf",
-        "severity pre-commit-check warn\n\
+        &crate::common::maintenance(
+            "severity pre-commit-check warn\n\
          pre-commit  check  *.txt  block  node gate.js\n\
          pre-push    check  *.txt  block  node gate.js\n",
+        ),
     );
     r.commit("chore: pair plus policy");
     trust_and_install(&r);
@@ -278,7 +282,7 @@ fn builtin_paired_repo() -> (Repo, String) {
     // ONLY the commit-time half. The push side is amont's own built-in.
     r.stage(
         "amont.conf",
-        "pre-commit  cargo-test  *.rs  block  node gate.js\n",
+        &crate::common::maintenance("pre-commit  cargo-test  *.rs  block  node gate.js\n"),
     );
     r.commit("chore: the commit-time half");
     trust_and_install(&r);
@@ -433,7 +437,7 @@ fn a_files_pair_is_not_widened_to_its_twins_files() {
     let base = head(&repo);
     repo.stage(
         "amont.conf",
-        "pre-commit  cargo-test  *.rs  block  files node gate.js\n",
+        &crate::common::maintenance("pre-commit  cargo-test  *.rs  block  files node gate.js\n"),
     );
     repo.commit("chore: the commit-time half");
     trust_and_install(&repo);
@@ -456,7 +460,7 @@ fn a_files_pair_is_not_widened_to_its_twins_files() {
         "the push says what the declaration misses: {out}"
     );
     assert!(
-        out.contains("a files declaration is not widened: add rustfmt.toml to amont.conf line 1"),
+        out.contains("a files declaration is not widened: add rustfmt.toml to amont.conf line 2"),
         "and which line to edit: {out}"
     );
 }
@@ -480,7 +484,7 @@ fn a_warn_pair_is_not_widened_to_its_twins_files() {
     let base = head(&repo);
     repo.stage(
         "amont.conf",
-        "pre-commit  cargo-test  *.rs  warn  node gate.js\n",
+        &crate::common::maintenance("pre-commit  cargo-test  *.rs  warn  node gate.js\n"),
     );
     repo.commit("chore: the commit-time half");
     trust_and_install(&repo);
@@ -521,7 +525,7 @@ fn a_warn_pair_overridden_to_block_is_widened() {
     repo.commit("chore: base");
     repo.stage(
         "amont.conf",
-        "pre-commit  cargo-test  *.rs  warn  node gate.js\n",
+        &crate::common::maintenance("pre-commit  cargo-test  *.rs  warn  node gate.js\n"),
     );
     repo.commit("chore: the commit-time half");
     trust_and_install(&repo);
@@ -592,7 +596,7 @@ fn a_block_pair_overridden_to_warn_is_not_widened() {
     repo.commit("chore: base");
     repo.stage(
         "amont.conf",
-        "pre-commit  cargo-test  *.rs  block  node gate.js\n",
+        &crate::common::maintenance("pre-commit  cargo-test  *.rs  block  node gate.js\n"),
     );
     repo.commit("chore: the commit-time half");
     trust_and_install(&repo);
@@ -619,7 +623,7 @@ fn builtin_repo_with(conf: &str) -> (Repo, String) {
     repo.stage("src/lib.rs", "pub fn f() {}\n");
     repo.commit("chore: base");
     let base = head(&repo);
-    repo.stage("amont.conf", conf);
+    repo.stage("amont.conf", &crate::common::maintenance(conf));
     repo.commit("chore: the commit-time half");
     trust_and_install(&repo);
     (repo, base)
@@ -737,8 +741,10 @@ fn a_declared_twin_later_in_the_file_widens_the_commit_time_line() {
     let base = head(&repo);
     repo.stage(
         "amont.conf",
-        "pre-commit  check  *.txt  block  node gate.js\n\
+        &crate::common::maintenance(
+            "pre-commit  check  *.txt  block  node gate.js\n\
          pre-push    check  *.txt,*.md  block  node gate.js\n",
+        ),
     );
     repo.commit("chore: the pair");
     trust_and_install(&repo);
@@ -810,7 +816,7 @@ fn paired_repo_with_plan(conf: &str) -> (Repo, String) {
     r.stage("docs/plans/p.md", "plan\n");
     r.commit("chore: base");
     let base = head(&r);
-    r.stage("amont.conf", conf);
+    r.stage("amont.conf", &crate::common::maintenance(conf));
     r.commit("chore: the pair");
     trust_and_install(&r);
     (r, base)
@@ -919,7 +925,7 @@ fn a_stamped_tip_cannot_cover_files_outside_the_pairs_scope() {
         "{out}"
     );
     assert!(
-        out.contains("its push twin runs on every change: scope that line in amont.conf line 2"),
+        out.contains("its push twin runs on every change: scope that line in amont.conf line 3"),
         "{out}"
     );
 }
@@ -972,7 +978,7 @@ fn a_changed_declared_input_at_the_tip_does_not_vouch() {
     );
     r.commit("chore: base");
     let base = head(&r);
-    r.stage("amont.conf", PAIR);
+    r.stage("amont.conf", &crate::common::maintenance(PAIR));
     r.commit("chore: the pair");
     trust_and_install(&r);
 

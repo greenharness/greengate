@@ -2600,6 +2600,31 @@ impl Manifest {
     }
 }
 
+/// The policy a TRUSTED manifest's `lines` add up to (ADR-0111): the lines'
+/// policy, marked `manifest_trusted` so an absent `set mode` means `rnd`.
+///
+/// A mode line that is invalid or set twice leaves the mode unknown, so the
+/// mode key is dropped and the policy is not marked: a broken line never
+/// defaults to `rnd`.
+pub fn trusted_policy(lines: &[Line], file: &str) -> (crate::policy::Policy, Vec<String>) {
+    let (mut policy, notes) = crate::policy::Policy::from_lines_of(lines, file);
+    let mode_is_broken = lines.iter().any(|l| {
+        matches!(
+            l,
+            Line::Broken {
+                why: ParseError::BadProjectMode(_),
+                ..
+            }
+        )
+    });
+    if mode_is_broken {
+        policy.settings.remove(crate::project_mode::KEY);
+    } else {
+        policy.manifest_trusted = true;
+    }
+    (policy, notes)
+}
+
 /// Read and trust-gate `root`'s manifest.
 ///
 /// ONE read. The bytes that get PARSED and the bytes that get HASHED are the
@@ -2670,7 +2695,7 @@ pub fn load(root: &Path) -> Manifest {
     };
     let has_policy = lines.iter().any(|l| matches!(l, Line::Policy { .. }));
     let (policy, policy_notes) = if trusted {
-        crate::policy::Policy::from_lines_of(&lines, file)
+        trusted_policy(&lines, file)
     } else {
         (crate::policy::Policy::default(), Vec::new())
     };

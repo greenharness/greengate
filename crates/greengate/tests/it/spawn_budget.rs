@@ -177,7 +177,7 @@ fn a_policy_repo_stays_inside_a_bounded_budget() {
     let r = Repo::new();
     r.stage(
         "amont.conf",
-        "severity lint-json-yaml warn\nskip yamllint\nset largeFileWarn 1\nset commit.subjectMax 50\n",
+        &crate::common::maintenance("severity lint-json-yaml warn\nskip yamllint\nset largeFileWarn 1\nset commit.subjectMax 50\n"),
     );
     let trust = crate::common::amont_cmd()
         // The budget must see the host-key scan: `.cargo/config.toml`
@@ -265,7 +265,10 @@ fn the_host_key_scan_costs_one_spawn_when_a_tool_runs() {
     use std::os::unix::fs::PermissionsExt;
     let spawns_with = |pin: bool| -> usize {
         let r = Repo::new();
-        r.stage("amont.conf", "pre-commit  noop  *  block  true\n");
+        r.stage(
+            "amont.conf",
+            &crate::common::maintenance("pre-commit  noop  *  block  true\n"),
+        );
         let trust = crate::common::amont_cmd()
             .arg("trust")
             .current_dir(&r.dir)
@@ -347,7 +350,7 @@ fn declaring_the_selector_adds_no_git_spawn() {
     use std::os::unix::fs::PermissionsExt;
     let count_for = |conf: &str| -> usize {
         let r = Repo::new();
-        r.stage("greengate.conf", conf);
+        r.stage("greengate.conf", &crate::common::maintenance(conf));
         let trust = crate::common::amont_cmd()
             .env_remove("GREENGATE_IDLE_LOAD_SCALE")
             .arg("trust")

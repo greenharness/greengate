@@ -584,3 +584,17 @@ pub fn secs(secs: f64) -> String {
 pub fn scaled(d: std::time::Duration) -> std::time::Duration {
     d.mul_f64(clock_scale())
 }
+
+/// A manifest body that declares `set mode maintenance` first: the fixtures
+/// that test a gate's behaviour in `maintenance` say so, because a trusted
+/// manifest with no mode line is `rnd` (ADR-0111).
+pub fn maintenance(conf: impl AsRef<str>) -> String {
+    let conf = conf.as_ref();
+    if conf
+        .lines()
+        .any(|l| l.trim_start().starts_with("set mode "))
+    {
+        return conf.to_string();
+    }
+    format!("set mode maintenance\n{conf}")
+}
