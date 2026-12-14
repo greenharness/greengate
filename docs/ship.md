@@ -77,6 +77,8 @@ standard error and sets the exit status.
 | `greengate.ship.forgejo-merge` | `on` (also `true`, `1`, `yes`) lets `ship` merge on Forgejo. Unset, `ship` exits 1 on a Forgejo remote. |
 | `greengate.ship.client-cert` | Client certificate path passed to `curl --cert` on Forgejo, for a forge behind mutual TLS. |
 | `greengate.ship.client-key` | Private key path passed to `curl --key`, used with `client-cert`. |
+
+When `greengate.ship.client-cert` is unset, `ship` uses the file named by `SSL_CLIENT_CERT` (one file holding the certificate and key, as curl and npm read it); no other variable is read. A request to a curl-backed forge (anything but GitHub) that fails in TLS with neither set says so and names both ways to set one; whether a server needs a client certificate is its operator's choice, so the message says "if this forge needs one".
 | `greengate.ship.mode` | Reserved for a later release. This release does not read it. |
 
 On Forgejo, credentials come from `~/.netrc` (or the file named by `NETRC`),
