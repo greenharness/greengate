@@ -1535,12 +1535,22 @@ pub fn command(args: &[OsString], prestage: &Prestage) -> i32 {
     }
 }
 
+/// Whether the machine's `onBusy` is `defer`; an unreadable setting is `wait`.
+fn defers_when_busy() -> bool {
+    let root = crate::hooks::common::repo_root();
+    let (_, settings) = crate::manifest::load_resolved(std::path::Path::new(&root));
+    matches!(
+        crate::host_slots::busy_policy(&settings),
+        crate::host_slots::BusyPolicy::Defer { .. }
+    )
+}
+
 fn status() -> i32 {
     // What the cluster finished since the last hook is collected first, so the
     // lines below are today's. Asked for, so stdout: this is the answer.
     let collected = crate::cluster::collect();
     let mut detached = crate::cluster::settled_lines(&collected.settled);
-    detached.extend(crate::cluster::status_lines());
+    detached.extend(crate::cluster::status_lines(defers_when_busy));
     for line in &detached {
         println!("{line}");
     }

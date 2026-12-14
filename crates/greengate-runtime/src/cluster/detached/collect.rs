@@ -995,14 +995,22 @@ pub fn collect_command(args: &[std::ffi::OsString]) -> i32 {
     }
 }
 
-/// `rehearse --status`: one line per pending Workflow, its phase as the last
-/// collect saw it and the gates collected so far.
-pub(crate) fn status_lines() -> Vec<String> {
+/// `rehearse --status`: a line per pending Workflow, its phase as the last
+/// collect saw it and the gates collected so far, then an indented place line
+/// for each of its waiting `x86_64-linux` gates. `defer` reads the machine's
+/// `onBusy`; it runs only when such a gate is waiting.
+pub(crate) fn status_lines(defer: impl Fn() -> bool) -> Vec<String> {
     let Some(store) = Store::here() else {
         return Vec::new();
     };
     match store.read() {
-        Ok(records) => records.iter().map(describe).collect(),
+        Ok(records) => {
+            let defer = records.iter().any(|r| !lane_waiters(r).is_empty()) && defer();
+            records
+                .iter()
+                .flat_map(|record| describe(record, defer))
+                .collect()
+        }
         Err(why) => {
             eprintln!("cluster run records cannot be read: {why}");
             Vec::new()
@@ -1035,7 +1043,47 @@ pub(crate) fn settled_lines(settled: &[Settled]) -> Vec<String> {
         .collect()
 }
 
-fn describe(record: &Pending) -> String {
+/// The place of a waiting `platform=x86_64-linux` gate, as t40 of relais's
+/// homelab-offload programme typed it (`Placement::linux_gate_waiting` in
+/// relais's `greenlift-ledger`): the laptop cannot run the gate, so it is
+/// never placed there. The strings are copied by hand; the two copies change
+/// together, and neither repository can enforce it.
+fn linux_place_line(gate: &str, defer: bool) -> String {
+    let gate = crate::ui::sanitize(gate);
+    if defer {
+        format!("  {gate}: place deferred  reason deferred-to-ci: x86_64-linux gate, lane quota full, CI runs it")
+    } else {
+        format!("  {gate}: place cluster  reason cluster-unavailable: lane quota full, waiting")
+    }
+}
+
+/// The record's line, then one place line per waiting `x86_64-linux` gate of
+/// a queued Workflow (`Pending` stands for "lane quota full": no quota signal
+/// is read). `defer` is the machine's `onBusy defer`.
+fn describe(record: &Pending, defer: bool) -> Vec<String> {
+    let mut lines = vec![describe_record(record)];
+    lines.extend(
+        lane_waiters(record)
+            .into_iter()
+            .map(|g| linux_place_line(&g.id, defer)),
+    );
+    lines
+}
+
+/// The waiting `x86_64-linux` gates of a queued record (`Gate.size` is `Some`
+/// only for `platform=x86_64-linux` gates).
+fn lane_waiters(record: &Pending) -> Vec<&crate::cluster::detached::pending::Gate> {
+    if record.phase != RecordPhase::Pending {
+        return Vec::new();
+    }
+    record
+        .gates
+        .iter()
+        .filter(|g| g.state == GateState::Waiting && g.size.is_some())
+        .collect()
+}
+
+fn describe_record(record: &Pending) -> String {
     let named = |label: &str, state: GateState| -> Option<String> {
         let ids: Vec<&str> = record
             .gates
@@ -1159,6 +1207,67 @@ pub(crate) fn stop_pending() -> Stopped {
 pub(in crate::cluster::detached) mod tests {
     use super::super::pending::tests::sample;
     use super::*;
+
+    fn queued_with(linux: bool, waiting: bool) -> Pending {
+        let mut record = sample("wf-queued");
+        record.phase = RecordPhase::Pending;
+        record.gates[0].size = linux.then_some(crate::manifest::PodSize::DEFAULT);
+        record.gates[0].state = if waiting {
+            GateState::Waiting
+        } else {
+            GateState::Passed
+        };
+        record
+    }
+
+    /// The strings are literals, copied by hand from relais's t40
+    /// (`Placement::linux_gate_waiting`).
+    #[test]
+    fn a_queued_linux_gate_says_its_place_under_both_policies() {
+        let record = queued_with(true, true);
+        let wait = describe(&record, false);
+        assert_eq!(wait.len(), 2, "{wait:?}");
+        assert_eq!(
+            wait[1],
+            "  pre-push-lint: place cluster  reason cluster-unavailable: lane quota full, waiting"
+        );
+        let defer = describe(&record, true);
+        assert_eq!(
+            defer[1],
+            "  pre-push-lint: place deferred  reason deferred-to-ci: x86_64-linux gate, lane quota full, CI runs it"
+        );
+        for line in wait.iter().chain(&defer) {
+            assert!(!line.contains('\n') && !line.contains('\u{1b}'), "{line:?}");
+        }
+        assert_eq!(wait[0], describe_record(&record));
+        assert!(!wait[0].starts_with(' '), "{wait:?}");
+    }
+
+    #[test]
+    fn two_waiting_linux_gates_print_two_lines_in_order() {
+        let mut record = queued_with(true, true);
+        let mut second = record.gates[0].clone();
+        second.id = "pre-push-two".into();
+        record.gates.push(second);
+        let lines = describe(&record, false);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[1].starts_with("  pre-push-lint:") && lines[2].starts_with("  pre-push-two:")
+        );
+        assert!(lines.iter().all(|l| !l.contains('\n')));
+    }
+
+    #[test]
+    fn only_a_waiting_linux_gate_of_a_queued_record_says_a_place() {
+        assert_eq!(describe(&queued_with(false, true), false).len(), 1);
+        assert_eq!(describe(&queued_with(true, false), false).len(), 1);
+        let mut failed = queued_with(true, true);
+        failed.gates[0].state = GateState::Failed;
+        assert_eq!(describe(&failed, false).len(), 1);
+        let mut running = queued_with(true, true);
+        running.phase = RecordPhase::Running;
+        assert_eq!(describe(&running, false).len(), 1);
+    }
 
     #[test]
     fn judge_block_refuses_a_block_under_the_old_names() {
