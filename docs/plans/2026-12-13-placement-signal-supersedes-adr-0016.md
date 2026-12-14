@@ -63,7 +63,8 @@ rules, fallback order, notes) stays.
   gates (`try_run` never places them; ADR-0013's deferral and the Linux-only
   skip are untouched).
 - Precedence, stated once: `--cluster` flag, then `greengate.rehearse.cluster`,
-  then `set executor`, then the load signal, then the default.
+  then `set executor`, then `GREENGATE_PLACEMENT_RATIO` (thousandths, tests
+  and reproduction), then the load signal, then the default.
 
 ## Phases
 
@@ -92,7 +93,7 @@ Observed on the pushed tree (input → expected → actual):
 - Line text for local, cluster-held and unreadable, under 80 columns (`the_placement_line_*`).
 - An `x86_64-linux` gate under default settings → `try_run` returns false (`only_a_platform_any_gate_asks_for_a_placement`). That test cannot tell the platform guard from the executor guard, and no test observes that no placement was asked; the platform guard itself is `is_platform_any`, covered in `a_linux_gate_rides_the_lane_and_has_no_laptop_token`. `--cluster` is `wanted`, and `wanted` reads no load (`the_flag_pins_*`).
 - A future mtime reads as absent and a failed rename leaves no staged file (`a_future_mtime_*`).
-- CI fix (third delta): an idle CI runner kept every cluster test's gate local, so `cluster_gates`/`detached_cluster` failed on PR #734. `GREENGATE_PLACEMENT_RATIO=900` in the test harness places them on the cluster; `an_idle_laptop_keeps_a_platform_any_gate_and_says_where_it_ran` covers 310 → local, no Job, no `cluster.log` line. The placement line no longer goes to `cluster.log` (that file stays one line per fallback), and a machine with no cluster configured is not placed (`every_non_pass_reruns_the_gate_locally`'s missing-kubeconfig mode: says nothing). 81 cluster tests pass locally.
+- CI fix (third delta): an idle CI runner kept every cluster test's gate local, so `cluster_gates`/`detached_cluster` failed on PR #734. `GREENGATE_PLACEMENT_RATIO=900` in the test harness places them on the cluster; `an_idle_laptop_keeps_a_platform_any_gate_and_says_where_it_ran` covers 310 → local, no Job, no `cluster.log` line. The placement line no longer goes to `cluster.log` (that file stays one line per fallback), and a machine with no cluster configured is not placed (`every_non_pass_reruns_the_gate_locally`'s mode with the kubeconfig key unset: says nothing; a kubeconfig path that does not exist is `Misconfigured` and is still placed). 81 cluster tests pass locally.
 - Not done, said plainly: a real hook run at a chosen load (it needs a trusted cluster configuration and kubeconfig on this machine), and a test that a reused cluster token still skips under a local placement (visible in the code: `vouched` is checked earlier in `External::run`). `GREENGATE_PLACEMENT_RATIO` (thousandths) stands in for the host's load in the integration tests: `cluster_gates` runs at 900, and `an_idle_laptop_keeps_a_platform_any_gate_*` runs at 310 and checks the line, the local run and an empty `cluster.log`.
 
 ## Implementation review

@@ -27,6 +27,8 @@ the cluster is for the moments the laptop is slow, not for every gate.
 - **The signal.** `load5 / ncpu`, from `getloadavg` and the logical CPU
   count, on the laptop, never inside a container. In thousandths it is
   `avg5_milli / max(cores, 1)`; the constants are 750 and 500.
+  `GREENGATE_PLACEMENT_RATIO`, a whole number in thousandths, stands in for
+  it when set (tests, or reproducing a placement); any other value is ignored.
 - **The rule.** At 750 or more the gate goes to the cluster; below 500 it
   runs here; between the two it stays where it last ran, and runs here when
   nothing is remembered.
@@ -55,7 +57,8 @@ the cluster is for the moments the laptop is slow, not for every gate.
 - The pinned choice. `greengate rehearse --cluster` and
   `greengate.rehearse.cluster true` send the rehearsal's gates to the detached
   lane (ADR-0017) whatever the load; precedence: the flag, then the machine
-  key, then `set executor`, then the load signal.
+  key, then `set executor`, then `GREENGATE_PLACEMENT_RATIO`, then the load
+  signal.
 - A cluster token reused for an unchanged tree skips the gate before a
   placement is asked.
 - `platform=x86_64-linux` gates: the laptop's load does not place them. They

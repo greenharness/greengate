@@ -1611,6 +1611,11 @@ fn an_idle_laptop_keeps_a_platform_any_gate_and_says_where_it_ran() {
         "{text}"
     );
     assert!(!text.contains("running on the cluster"), "{text}");
+    assert!(
+        !c.kubectl_calls().contains(" create "),
+        "no Job: {}",
+        c.kubectl_calls()
+    );
     assert_eq!(c.cluster_log(), "", "a placement is not a fallback");
 }
 

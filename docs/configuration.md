@@ -1110,7 +1110,9 @@ the old order: cluster. A machine with no cluster configured (no
 `platform=x86_64-linux` gates are not placed by load,
 and the pinned choice (`greengate rehearse --cluster`,
 `greengate.rehearse.cluster`) overrides the signal. Precedence: the flag, then
-the machine key, then `set executor`, then the load.
+the machine key, then `set executor`, then `GREENGATE_PLACEMENT_RATIO` (a
+whole number in thousandths that stands in for `load5 / ncpu`; any other
+value is ignored), then the load.
 
 ### `greengate.rehearse.cluster` — a rehearsal that outlives the laptop
 
