@@ -689,6 +689,13 @@ impl CliGateway {
     }
 
     fn read_ok(&self, program: &str, argv: &[String]) -> Result<String, String> {
+        let hinted = |error: String| {
+            with_cert_hint(
+                error,
+                over_curl(self.remote.kind),
+                self.client_cert.is_some(),
+            )
+        };
         match exec(program, argv, Stdin::Null, None) {
             Exec::Done {
                 success: true,
@@ -696,9 +703,9 @@ impl CliGateway {
                 ..
             } => Ok(stdout),
             Exec::Done { stderr, stdout, .. } => {
-                Err(if stderr.is_empty() { stdout } else { stderr })
+                Err(hinted(if stderr.is_empty() { stdout } else { stderr }))
             }
-            Exec::Lost(why) => Err(why),
+            Exec::Lost(why) => Err(hinted(why)),
         }
     }
 }
@@ -1083,6 +1090,43 @@ fn config(key: &str) -> Option<String> {
     git_output(&["config", "--get", key])
 }
 
+/// The client certificate for a Forgejo behind mutual TLS: the git config
+/// pair wins, else `SSL_CLIENT_CERT` (one file, certificate and key
+/// together, as curl and npm read it). Nothing else is consulted.
+fn client_cert_from(
+    config: impl Fn(&str) -> Option<String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<(String, Option<String>)> {
+    if let Some(cert) = config("greengate.ship.client-cert") {
+        return Some((cert, config("greengate.ship.client-key")));
+    }
+    env("SSL_CLIENT_CERT")
+        .filter(|path| !path.is_empty())
+        .map(|path| (path, None))
+}
+
+/// What to do when a curl request fails in TLS and no client
+/// certificate was configured: a bare curl error does not say.
+const CLIENT_CERT_HINT: &str = "no client certificate is configured; if this forge needs one, run `git config --global greengate.ship.client-cert <crt>` and `git config --global greengate.ship.client-key <key>`, or export SSL_CLIENT_CERT=<pem file>";
+
+/// Whether a forge is reached with curl: GitHub goes through `gh`, which the
+/// client certificate settings do not touch; every other forge speaks the
+/// Forgejo API over curl, behind mutual TLS or not as its operator chose.
+fn over_curl(kind: ForgeKind) -> bool {
+    kind != ForgeKind::Github
+}
+
+fn with_cert_hint(error: String, over_curl: bool, has_cert: bool) -> String {
+    let tls = ["SSL", "TLS", "certificate", "handshake"]
+        .iter()
+        .any(|word| error.contains(word));
+    if over_curl && !has_cert && tls {
+        format!("{error} ({CLIENT_CERT_HINT})")
+    } else {
+        error
+    }
+}
+
 fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
     say(&format!("why: {why}"));
     if !next.is_empty() {
@@ -1247,8 +1291,7 @@ pub fn command(args: &[OsString]) -> i32 {
             Ok(path) => path,
             Err(why) => return fail(&options, &why, "chmod 600 ~/.netrc", EXIT_ENVIRONMENT),
         };
-        if let Some(cert_path) = config("greengate.ship.client-cert") {
-            let key = config("greengate.ship.client-key");
+        if let Some((cert_path, key)) = client_cert_from(config, |name| std::env::var(name).ok()) {
             cert_argv.extend(["--cert".to_string(), cert_path.clone()]);
             if let Some(key) = &key {
                 cert_argv.extend(["--key".to_string(), key.clone()]);
@@ -1261,12 +1304,13 @@ pub fn command(args: &[OsString]) -> i32 {
         match resolve_pr(&remote, &netrc, &cert_argv) {
             Ok(pr) => options.pr = Some(pr),
             Err(why) => {
+                let why = with_cert_hint(why, over_curl(remote.kind), !cert_argv.is_empty());
                 return fail(
                     &options,
                     &why,
                     &format!("{BIN} ship <pr>"),
                     EXIT_ENVIRONMENT,
-                )
+                );
             }
         }
     }
@@ -1872,5 +1916,60 @@ mod tests {
             object,
             "{\"status\":\"environment\",\"exit\":1,\"pr\":4,\"sha\":\"ab\\\"c\\\\d\",\"checks\":[],\"live\":\"say \\\"hi\\\"\\n\\u0001\"}"
         );
+    }
+
+    fn env_with(var: Option<&'static str>) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            if name == "SSL_CLIENT_CERT" {
+                var.map(String::from)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn the_git_config_pair_wins_over_ssl_client_cert() {
+        let config = |key: &str| match key {
+            "greengate.ship.client-cert" => Some("/c.crt".to_string()),
+            "greengate.ship.client-key" => Some("/c.key".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            client_cert_from(config, env_with(Some("/env.pem"))),
+            Some(("/c.crt".to_string(), Some("/c.key".to_string())))
+        );
+    }
+
+    #[test]
+    fn ssl_client_cert_is_one_file_with_no_key() {
+        assert_eq!(
+            client_cert_from(|_| None, env_with(Some("/env.pem"))),
+            Some(("/env.pem".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn nothing_configured_or_an_empty_variable_is_no_certificate() {
+        assert_eq!(client_cert_from(|_| None, env_with(None)), None);
+        assert_eq!(client_cert_from(|_| None, env_with(Some(""))), None);
+    }
+
+    #[test]
+    fn a_forgejo_tls_failure_without_a_certificate_says_what_to_do() {
+        let error = "curl: (56) LibreSSL SSL_read: error".to_string();
+        let hinted = with_cert_hint(error.clone(), true, false);
+        assert!(hinted.starts_with(&error), "{hinted}");
+        assert!(hinted.contains("greengate.ship.client-cert"), "{hinted}");
+        assert!(hinted.contains("SSL_CLIENT_CERT"), "{hinted}");
+    }
+
+    #[test]
+    fn the_hint_stays_off_when_it_would_mislead() {
+        let tls = "curl: (56) LibreSSL SSL_read: error".to_string();
+        assert_eq!(with_cert_hint(tls.clone(), true, true), tls);
+        assert_eq!(with_cert_hint(tls.clone(), false, false), tls);
+        let other = "curl: (22) The requested URL returned error: 404".to_string();
+        assert_eq!(with_cert_hint(other.clone(), true, false), other);
     }
 }
