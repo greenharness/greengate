@@ -800,9 +800,14 @@ fn placement_path() -> Option<PathBuf> {
 /// The remembered placement: a single token, not older than ten minutes.
 /// Anything else reads as absent.
 fn read_placement(path: &Path) -> Option<Place> {
-    let meta = std::fs::metadata(path).ok()?;
+    read_placement_at(path, std::time::SystemTime::now())
+}
+
+/// [`read_placement`] as of `now`, so a test needs no clock.
+fn read_placement_at(path: &Path, now: std::time::SystemTime) -> Option<Place> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     // An mtime in the future (a clock step) is no age at all: absent.
-    let age = meta.modified().ok()?.elapsed().ok()?;
+    let age = now.duration_since(modified).ok()?;
     if age > PLACEMENT_MAX_AGE {
         return None;
     }
@@ -817,23 +822,14 @@ fn write_placement(path: &Path, place: Place) {
         std::fs::create_dir_all(dir)?;
         let staged_path = dir.join(format!("{PLACEMENT_FILE}.{}", std::process::id()));
         std::fs::write(&staged_path, place.as_str())?;
-        std::fs::rename(&staged_path, path).inspect_err(|_| {
+        let renamed = std::fs::rename(&staged_path, path);
+        if renamed.is_err() {
             std::fs::remove_file(&staged_path).ok(); // the rename error is the one reported; a leftover is inert
-        })
+        }
+        renamed
     })();
     if let Err(e) = written {
         crate::hooks::common::warn(&format!("could not write greengate/{PLACEMENT_FILE}: {e}"));
-    }
-}
-
-/// Renew the remembered placement's age without changing it.
-fn touch_placement(path: &Path) {
-    let touched = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
-    if let Err(e) = touched {
-        crate::hooks::common::warn(&format!("could not touch greengate/{PLACEMENT_FILE}: {e}"));
     }
 }
 
@@ -849,12 +845,10 @@ fn decide(ratio_milli: Option<u32>, path: Option<&Path>) -> (Place, String) {
     };
     let previous = path.and_then(read_placement);
     let (chosen, why) = place(ratio, previous);
+    // Written on every decision, changed or not: the rename renews the
+    // file's age, which counts from the last decision.
     if let Some(p) = path {
-        if previous == Some(chosen) {
-            touch_placement(p);
-        } else {
-            write_placement(p, chosen);
-        }
+        write_placement(p, chosen);
     }
     (chosen, placement_line(chosen, why, Some(ratio)))
 }
@@ -2266,21 +2260,15 @@ mod tests {
     }
 
     #[test]
-    fn an_old_state_file_counts_as_absent_and_a_hold_renews_it() {
+    fn an_old_state_file_counts_as_absent_and_every_decision_renews_it() {
         let path = scratch("age");
         std::fs::write(&path, "cluster").unwrap();
-        let old = std::time::SystemTime::now() - PLACEMENT_MAX_AGE - Duration::from_secs(5);
-        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        f.set_modified(old).unwrap();
-        drop(f);
-        assert_eq!(read_placement(&path), None);
-        assert_eq!(decide(Some(600), Some(&path)).0, Place::Local);
-        // a fresh hold on the cluster renews the age
-        std::fs::write(&path, "cluster").unwrap();
-        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(500))
-            .unwrap();
-        drop(f);
+        let now = std::time::SystemTime::now();
+        // as of ten minutes and five seconds later the file is too old
+        let later = now + PLACEMENT_MAX_AGE + Duration::from_secs(5);
+        assert_eq!(read_placement_at(&path, later), None);
+        assert_eq!(read_placement_at(&path, now), Some(Place::Cluster));
+        // a decision rewrites the file, so its age restarts
         assert_eq!(decide(Some(600), Some(&path)).0, Place::Cluster);
         let age = std::fs::metadata(&path)
             .unwrap()
@@ -2295,11 +2283,9 @@ mod tests {
     fn a_future_mtime_reads_as_absent_and_a_failed_rename_leaves_nothing() {
         let path = scratch("faults");
         std::fs::write(&path, "cluster").unwrap();
-        let ahead = std::time::SystemTime::now() + Duration::from_secs(3600);
-        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        f.set_modified(ahead).unwrap();
-        drop(f);
-        assert_eq!(read_placement(&path), None);
+        // as of an hour before it was written, the mtime is in the future
+        let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+        assert_eq!(read_placement_at(&path, before), None);
         // the target is a directory, so the rename fails: nothing is left behind
         let blocked = path.with_file_name("blocked");
         std::fs::create_dir_all(blocked.join("inner")).unwrap();
