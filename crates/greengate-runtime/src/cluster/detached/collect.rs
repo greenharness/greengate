@@ -995,17 +995,22 @@ pub fn collect_command(args: &[std::ffi::OsString]) -> i32 {
     }
 }
 
-/// `rehearse --status`: one line per pending Workflow, its phase as the last
-/// collect saw it and the gates collected so far.
-pub(crate) fn status_lines(defer: bool) -> Vec<String> {
+/// `rehearse --status`: a line per pending Workflow, its phase as the last
+/// collect saw it and the gates collected so far, then an indented place line
+/// for each of its waiting `x86_64-linux` gates. `defer` reads the machine's
+/// `onBusy`; it runs only when such a gate is waiting.
+pub(crate) fn status_lines(defer: impl Fn() -> bool) -> Vec<String> {
     let Some(store) = Store::here() else {
         return Vec::new();
     };
     match store.read() {
-        Ok(records) => records
-            .iter()
-            .flat_map(|record| describe(record, defer))
-            .collect(),
+        Ok(records) => {
+            let defer = records.iter().any(|r| !lane_waiters(r).is_empty()) && defer();
+            records
+                .iter()
+                .flat_map(|record| describe(record, defer))
+                .collect()
+        }
         Err(why) => {
             eprintln!("cluster run records cannot be read: {why}");
             Vec::new()
@@ -1044,6 +1049,7 @@ pub(crate) fn settled_lines(settled: &[Settled]) -> Vec<String> {
 /// never placed there. The strings are copied by hand; the two copies change
 /// together, and neither repository can enforce it.
 fn linux_place_line(gate: &str, defer: bool) -> String {
+    let gate = crate::ui::sanitize(gate);
     if defer {
         format!("  {gate}: place deferred  reason deferred-to-ci: x86_64-linux gate, lane quota full, CI runs it")
     } else {
@@ -1056,16 +1062,25 @@ fn linux_place_line(gate: &str, defer: bool) -> String {
 /// is read). `defer` is the machine's `onBusy defer`.
 fn describe(record: &Pending, defer: bool) -> Vec<String> {
     let mut lines = vec![describe_record(record)];
-    if record.phase == RecordPhase::Pending {
-        lines.extend(
-            record
-                .gates
-                .iter()
-                .filter(|g| g.state == GateState::Waiting && g.size.is_some())
-                .map(|g| linux_place_line(&g.id, defer)),
-        );
-    }
+    lines.extend(
+        lane_waiters(record)
+            .into_iter()
+            .map(|g| linux_place_line(&g.id, defer)),
+    );
     lines
+}
+
+/// The waiting `x86_64-linux` gates of a queued record (`Gate.size` is `Some`
+/// only for `platform=x86_64-linux` gates).
+fn lane_waiters(record: &Pending) -> Vec<&crate::cluster::detached::pending::Gate> {
+    if record.phase != RecordPhase::Pending {
+        return Vec::new();
+    }
+    record
+        .gates
+        .iter()
+        .filter(|g| g.state == GateState::Waiting && g.size.is_some())
+        .collect()
 }
 
 fn describe_record(record: &Pending) -> String {
@@ -1246,6 +1261,9 @@ pub(in crate::cluster::detached) mod tests {
     fn only_a_waiting_linux_gate_of_a_queued_record_says_a_place() {
         assert_eq!(describe(&queued_with(false, true), false).len(), 1);
         assert_eq!(describe(&queued_with(true, false), false).len(), 1);
+        let mut failed = queued_with(true, true);
+        failed.gates[0].state = GateState::Failed;
+        assert_eq!(describe(&failed, false).len(), 1);
         let mut running = queued_with(true, true);
         running.phase = RecordPhase::Running;
         assert_eq!(describe(&running, false).len(), 1);

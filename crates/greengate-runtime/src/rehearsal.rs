@@ -1550,7 +1550,7 @@ fn status() -> i32 {
     // lines below are today's. Asked for, so stdout: this is the answer.
     let collected = crate::cluster::collect();
     let mut detached = crate::cluster::settled_lines(&collected.settled);
-    detached.extend(crate::cluster::status_lines(defers_when_busy()));
+    detached.extend(crate::cluster::status_lines(defers_when_busy));
     for line in &detached {
         println!("{line}");
     }
