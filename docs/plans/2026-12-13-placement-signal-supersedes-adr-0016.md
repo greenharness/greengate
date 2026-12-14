@@ -41,9 +41,7 @@ rules, fallback order, notes) stays.
 - A gate leaves the laptop at 750 or more and comes back below 500. Between
   the two the placement stays what it was last time, kept in the file
   `placement` of the common git directory's `greengate/` state directory,
-  holding `local` or `cluster`. It is written by temp file and rename when the placement changes; its mtime
-  is touched on every other decision (so the 10-minute age, read from the mtime,
-  counts from the last decision); it never takes a lock. A file that is absent,
+  holding `local` or `cluster`. It is written by temp file and rename on every decision (so the 10-minute age, read from the mtime, counts from the last decision); it never takes a lock. A file that is absent,
   empty, unparseable, unlocatable or older than 10 minutes counts as absent:
   local. A write failure warns and the run goes on.
 - One hook process places once and keeps the answer in a process-wide
@@ -88,7 +86,7 @@ rules, fallback order, notes) stays.
 Observed on the pushed tree (input → expected → actual):
 
 - `place`: 749, 750, 600 from cluster, 500 from cluster, 499 from cluster, 600 with no state → local, cluster, cluster, cluster, local, local → as expected (`a_gate_leaves_at_750_returns_below_500_and_holds_between`).
-- State file: 900 then 600 then 400 → cluster, cluster, local, file `cluster` then `local`; garbage, empty and missing read as absent → as expected; a file 10 minutes old reads as absent, a held cluster file has its age renewed (`the_state_file_*`, `an_old_state_file_*`).
+- State file: 900 then 600 then 400 → cluster, cluster, local, file `cluster` then `local`; garbage, empty and missing read as absent → as expected; a file 10 minutes old reads as absent, a decision rewrites the file, which renews its age (`the_state_file_*`, `an_old_state_file_*`).
 - One answer per run: a first read of 900 then a read that panics if called → cluster both times (`a_run_is_placed_once_and_never_moves`).
 - Unreadable signal → cluster, no state file written; `ratio_milli(NaN)` is `None` (`an_unreadable_signal_*`, `load::` test).
 - Line text for local, cluster-held and unreadable, under 80 columns (`the_placement_line_*`).

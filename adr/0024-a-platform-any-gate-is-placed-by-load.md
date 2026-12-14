@@ -32,8 +32,7 @@ the cluster is for the moments the laptop is slow, not for every gate.
   nothing is remembered.
 - **The memory.** One token, `local` or `cluster`, in `placement` of the
   common git directory's `greengate/` directory. A temp file is renamed over
-  it when the placement changes; its mtime is touched on every other
-  decision, so its age counts from the last decision. A file that is absent,
+  it on every decision, so its age counts from the last decision. A file that is absent,
   empty, unparseable, unlocatable or older than 10 minutes counts as absent. A
   write failure warns and never fails a gate.
 - **Once per run.** The first `platform=any` gate of a hook process decides;

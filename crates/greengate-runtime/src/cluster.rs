@@ -833,8 +833,9 @@ fn write_placement(path: &Path, place: Place) {
     }
 }
 
-/// Decide with the signal and the remembered state, change the state only
-/// when the placement changes, and return the answer with the line to say.
+/// Decide with the signal and the remembered state, rewrite the state on
+/// every decision (renewing its age), and return the answer with the line to
+/// say.
 /// Both inputs come in as arguments so a test needs no host and no git.
 fn decide(ratio_milli: Option<u32>, path: Option<&Path>) -> (Place, String) {
     let Some(ratio) = ratio_milli else {
@@ -2268,15 +2269,11 @@ mod tests {
         let later = now + PLACEMENT_MAX_AGE + Duration::from_secs(5);
         assert_eq!(read_placement_at(&path, later), None);
         assert_eq!(read_placement_at(&path, now), Some(Place::Cluster));
-        // a decision rewrites the file, so its age restarts
+        // a decision rewrites the file (a held cluster placement included), so
+        // its age restarts: a trailing newline written here is gone after it
+        std::fs::write(&path, "cluster\n").unwrap();
         assert_eq!(decide(Some(600), Some(&path)).0, Place::Cluster);
-        let age = std::fs::metadata(&path)
-            .unwrap()
-            .modified()
-            .unwrap()
-            .elapsed()
-            .unwrap();
-        assert!(age < Duration::from_secs(60), "{age:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cluster");
     }
 
     #[test]
