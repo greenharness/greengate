@@ -89,7 +89,7 @@ Touches `crates/greengate-runtime/src/cluster/detached/collect.rs`,
   Linux gate prints under both policies; a `size: None` gate, a Running
   record and a non-Waiting gate print nothing; a record with two waiting
   Linux gates prints two indented lines in gate order, through
-  `status_lines(defer)`; non-indented lines unchanged.
+  `describe` (`status_lines` only flat-maps it; it needs a store); non-indented lines unchanged.
 - After merge: release the next minor (`CHANGELOG.md`), which carries
   ADR-0024 too; the t42 Resolution names it.
 
