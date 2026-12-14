@@ -1,0 +1,11 @@
+# The decision: 0 when the verify step's `gates` (a JSON array) holds
+# ci-main-js as an element; else what and next on stderr, and 1.
+gg_verified_gate() { # <gates-json> <short-tree>
+  case "${1:-}" in
+    *'"ci-main-js"'*) return 0 ;;
+  esac
+  echo "no verified ci-main-js on linux for tree ${2:-?} signed by ci@main" >&2
+  echo "next: read the verify step's reasons above, or run" >&2
+  echo "  greensummit covered --principal ci@main --platform linux" >&2
+  return 1
+}

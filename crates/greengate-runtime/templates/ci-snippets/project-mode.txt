@@ -1,0 +1,11 @@
+gg_mode() {
+  local f n
+  for f in greengate.conf amont.conf; do
+    if git cat-file -e "$1:$f" 2>/dev/null; then
+      n=$(git show "$1:$f" | tr -d '\r' | awk '{$1=$1} tolower($0) ~ /^set mode / {print tolower($0)}')
+      if [ "$n" = "set mode rnd" ]; then echo rnd; else echo maintenance; fi
+      return 0
+    fi
+  done
+  echo maintenance
+}

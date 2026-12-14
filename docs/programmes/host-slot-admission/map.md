@@ -77,18 +77,32 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [greengate holders with no release row in `waits.jsonl`](t37-greengate-unreleased-holders.md): evidence only (#571): 8 of 267 admitted rows (3%) lack a `released` row, all from killed pids; the kernel frees the slot and only `held_ms` is lost. No change.
 - [relais's stall message: its wording, its position, and its length](t38-relais-stall-message-wording.md): relais#660, released in v0.97.0: "once the line moves" became "later"; position stays 0-based; the whole message is pinned by a test.
 - [Count `slot run` stalls 24 hours after the t21 release install](t26-count-slot-run-after-install.md): held. 0 `stalled` of 174 `slot run` rows in the 24 h after 6.1.0 (45 before it); 11 `ceiling` timeouts, each at its caller's `--max-wait` (9 on the 90 s default); same-session re-queues within 30 min fell from 36 to 9 (of 11).
-- [A grant at once after an overrun spends no admission budget](t40-relais-cumulative-admission-budget.md): relais v0.108.0 (#847). The worker launch's wait starts at its first `Queued` (`LazyWait`), so a grant at once charges nothing; the coordinator queue's own exhaustion and the stall window are unchanged. The 7-day count is [t43](t43-count-relais-exhausted-after-0-108.md); the unbounded pre-`Queued` time is [t44](t44-relais-launch-pre-queued-bound.md).
+- [A grant at once after an overrun spends no admission budget](t40-relais-cumulative-admission-budget.md): relais v0.108.0 (#847). The worker launch's wait starts at its first `Queued` (`LazyWait`), so a grant at once charges nothing; the coordinator queue's own exhaustion and the stall window are unchanged. The 7-day count is [t43](t43-count-relais-exhausted-after-0-108.md); the pre-`Queued` time is [t44](t44-relais-launch-pre-queued-bound.md).
+- [relais's worker launch before a coordinator's first answer](t44-relais-launch-pre-queued-bound.md): evidence only (#732), no new bound. The time before the first `Queued` is one `gate.admit` call, capped by the coordinator client's 5 s `REQUEST_TIMEOUT`; a silent coordinator blocks the run `admission_unavailable` with nothing launched. Two low residuals common to every coordinator call (no connect timeout on a Linux Unix socket; the timeout is per `read`, not per line) are recorded in the ticket.
 
 ## Handoff
 
-2026-12-11 CET, hand drive (the map has no front matter, so the tick skips it).
-Closed t39 (#684), t42 (greengate 6.16.0, installed 14:16 +0100) and t40
-(relais v0.108.0, #847; installed here 13:38Z by the driver). The build work
-for the Destination is done; what is left is the two week-after counts, t41
-(`slot run`) and t43 (relais), both due 2026-12-18. Two follow-ups that sit
-outside the Destination went to the decisions follow-ups programme: npm's
-publish step reads a Sigstore 500 as a lost version, and a worktree sweep
-removed a live ticket's worktree. `waits.jsonl` lives under
+2026-12-14 CET, drained: nothing runs and nothing is ready.
+
+Done: every build ticket for the Destination is closed. t39 (#684), t42
+(greengate 6.16.0), t40 (relais v0.108.0, #847) and t44 (evidence only, #732)
+closed; admission, the stall rules, reordering, the held marker, the relais
+setup lease and the rehearsal's snapshot-prepare slot all ship and are
+installed.
+
+Held, with reasons: two week-after counts, both due 2026-12-18 because each
+needs seven days of `waits.jsonl` after its install.
+
+- t41-count-slot-run-after-detach: counts `slot run` rows a week after the
+  detach fix (greengate 6.16.0, installed 2026-12-11).
+- t43-count-relais-exhausted-after-0-108: counts relais
+  `admission_wait_exhausted` blocks a week after relais v0.108.0 (installed
+  2026-12-11).
+
+The map stays `approved`; it closes when both counts are filed. Two follow-ups
+outside the Destination went to the decisions follow-ups programme (npm's
+publish step reads a Sigstore 500 as a lost version; a worktree sweep removed
+a live ticket's worktree). `waits.jsonl` lives under
 `~/.local/state/greenharness-slots/` now; the tickets that still name
 `/tmp/greenharness-slots-501/waits.jsonl` mean that file.
 
