@@ -24,6 +24,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f56 failed gate did not block](f56-failed-gate-did-not-block.md): a `failed` owed gate blocks a land only when declared `block`; a `warn` gate that fails is shown and the land goes through (relais PR 870's probe gate is `warn`). `docs/configuration.md` says so; no code change. greengate#698.
 - [f58 stamp skipped twin](f58-stamp-skipped-commit-twin.md): `token_for`, `twin_of` and the PreCommit arm of `verdict_ids` pair a skipped commit-time declaration with its push twin (`paired_commit_decls`), so `run --stamp cargo-test` exits 0 on a docs-only tree; stages, `default_gates` and owed gates keep the skip. greengate#710, unreleased.
 - [f60 post-release npm check](f60-post-release-npm-check-retries.md): no greengate change. The immediate npm read is step 5 of the user's `tag-release` skill, a single `npm view` right after the run's `conclusion` check; its retry bound is 5 minutes, every 10 s, a timeout meaning "not yet published". greengate#714, merged 2026-12-13.
+- [f62 worktree sweep removed a claimed worktree](f62-worktree-sweep-removed-claimed-worktree.md): no greengate change. The sweep is the user's global `worktree-sweep` skill, which no repository versions; its `SKILL.md` was last modified 2026-12-12, and it now has a live-claim check (`live_claim()` in `sweep.py`, reading `greenbelay board --repo <name> --json`) that holds a removal; whether the check was absent on 2026-12-11 is inferred, not proven. greengate#736, merged 2026-12-14; the t42 removal itself was not reproduced.
 
 ## Handoff
 
@@ -67,11 +68,14 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-13: f60 closed (greengate#714, merged 2026-12-13; no greengate change: the immediate npm read is the user's `tag-release` skill step 5, outside any repository). Its one follow-up is the step 5 retry wording in `~/.claude/skills/tag-release/SKILL.md`, which no repository versions, so it is out of scope here (below). Nothing else is open on f60.
 
+2026-12-14: f62 closed (greengate#736, merged 2026-12-14; no greengate change: the sweep is the user-global `worktree-sweep` skill, outside any repository, and its claim check is out of scope here (below)). Renumbered the placement ticket f61 to f63: f61 was taken twice on origin/main (`relais programme check` refused it), and f61's npm ticket is the older one. Nothing else is open on f62.
+
 ## Not yet specified
 
-- [f61 placement signal](f61-placement-signal-supersedes-adr-0016.md): relais's homelab-offload t08 has the laptop's load place `platform=any` gates, overturning ADR-0016's executor order; a superseding record and the change, with the x86_64-linux deferral checked against ADR-0013.
+- [f63 placement signal](f63-placement-signal-supersedes-adr-0016.md): relais's homelab-offload t08 has the laptop's load place `platform=any` gates, overturning ADR-0016's executor order; a superseding record and the change, with the x86_64-linux deferral checked against ADR-0013.
 
 ## Out of scope
 
 - Moving the `relais.toml` files of greenbelay, relais and greengate back to `cargo-test`: work in other repositories, gated on a greengate release carrying f58. Filed per repository then, not from this map.
 - The `tag-release` skill's step 5 (`npm view <pkg>@<version>`) retrying for up to 5 minutes, every 10 s, a timeout meaning "not yet published" (f60's Resolution): the file is `~/.claude/skills/tag-release/SKILL.md`, a user-global file that no repository versions, so no greengate PR can change it. The person makes that one-line edit.
+- The `worktree-sweep` skill's "merged and released" verdict ignoring a ticket's live claim (f62's Resolution): the file is `~/.claude/skills/worktree-sweep/` (`SKILL.md`, `sweep.py`), a user-global skill that no repository versions. It now has a live-claim check (its `SKILL.md` was last modified 2026-12-12), so no greengate PR can change it, and no owning-repository ticket exists to file. The t42 removal itself was not reproduced; that is the person's to confirm.
