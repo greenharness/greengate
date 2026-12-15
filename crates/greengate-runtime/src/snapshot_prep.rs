@@ -1305,6 +1305,19 @@ fn npm_verdict(
     Ok(())
 }
 
+/// A `node_modules` that is itself a symlink belongs to whoever it points at:
+/// reusing it would let the snapshot's install write into that tree.
+fn refuse_symlinked_install(nm: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(nm) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "{} is a symlink to another tree; the snapshot installs fresh instead of \
+             running an install through it",
+            nm.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Try to reuse the working tree's install for one unit. `Ok(())` when the
 /// clone is in place and its manager vouched for it; `Err(reason)` — with the
 /// snapshot left exactly as it was — when it cannot be.
@@ -1336,6 +1349,11 @@ fn reuse(
     if !src_dir.join("node_modules").is_dir() {
         return Err("nothing installed in the working tree".to_string());
     }
+    // A worktree whose `node_modules` links to another checkout's would be
+    // cloned as that link (the clone does not follow it), and the frozen
+    // install that vouches for the clone then runs THROUGH it and rewrites
+    // the other checkout's links into this snapshot's temp directory.
+    refuse_symlinked_install(&src_dir.join("node_modules"))?;
     let mut set = vec![String::new()];
     for m in members(settings, u, &snap_dir, voucher)? {
         let repo_rel = join_rel(&u.dir, &m);
@@ -1344,6 +1362,7 @@ fn reuse(
             continue;
         }
         if src_dir.join(&m).join("node_modules").is_dir() {
+            refuse_symlinked_install(&src_dir.join(&m).join("node_modules"))?;
             set.push(m);
         }
     }
@@ -1983,6 +2002,28 @@ mod tests {
             newer_than(&scratch, record, skips).unwrap(),
             Some(nested.join(".package-lock.json"))
         );
+        let _ = std::fs::remove_dir_all(&scratch); // scratch dir: absent is fine
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_node_modules_symlinked_to_another_checkout_is_refused_and_left_untouched() {
+        let scratch = std::env::temp_dir().join(format!("symnm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch); // scratch dir: absent is fine
+        let live = scratch.join("live/node_modules");
+        std::fs::create_dir_all(live.join(".pnpm")).unwrap();
+        std::fs::write(live.join(".modules.yaml"), "live").unwrap();
+        let wt = scratch.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::os::unix::fs::symlink(&live, wt.join("node_modules")).unwrap();
+        let err = refuse_symlinked_install(&wt.join("node_modules")).unwrap_err();
+        assert!(err.contains("is a symlink to another tree"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(live.join(".modules.yaml")).unwrap(),
+            "live"
+        );
+        refuse_symlinked_install(&live).unwrap();
+        refuse_symlinked_install(&scratch.join("absent")).unwrap();
         let _ = std::fs::remove_dir_all(&scratch); // scratch dir: absent is fine
     }
 
