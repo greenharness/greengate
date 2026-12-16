@@ -87,7 +87,7 @@ tested job into each repository's own CI.
   leaves the red tests named:
   - Rust: `mkdir -p .ci && CARGO_TERM_COLOR=never cargo test --workspace --all-features --no-fail-fast 2>&1 | tee .ci/test.log`, under `shell: bash` with `set -o pipefail`;
   - Go: `mkdir -p .ci && go test -json ./... | tee .ci/go-test.json`, under `shell: bash` with `set -o pipefail`, so the log shows the run;
-  - Python: `mkdir -p .ci && pytest --junitxml=.ci/junit.xml`;
+  - Python: `mkdir -p .ci && pytest --color=no --junitxml=.ci/junit.xml`, no pipe;
   - JS: unchanged (`vitest` JSON report at `.ci/test-report.json`).
 - Then, `always()` and rnd main: the baseline cache restore (key
   `rnd-main-failures-${{ github.sha }}`, restore-keys `rnd-main-failures-`,
@@ -159,7 +159,7 @@ Python tag still runs the suite, and that a superseded pending main run posts no
 
 ## Phases
 
-- [ ] Phase 1 — templates, snippets, tests, docs (one PR): `templates/ci/github/rust.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate-runtime/templates/ci-snippets/main-tests-labels.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-rust.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-go.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-python.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-js.txt`, `crates/greengate-runtime/src/ci_snippets.rs`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md`, `changes/templates-carry-mode-job.md`
+- [x] Phase 1 — templates, snippets, tests, docs (one PR): `templates/ci/github/rust.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate-runtime/templates/ci-snippets/main-tests-labels.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-rust.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-go.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-python.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-js.txt`, `crates/greengate-runtime/src/ci_snippets.rs`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md`, `changes/templates-carry-mode-job.md`
 - [ ] Phase 2 — release: the greengate release PR (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `greenharness.toml`) and its tag through `tag-release`, named in the ticket's Resolution in decisions.
 
 ## Verification
@@ -184,13 +184,15 @@ Python tag still runs the suite, and that a superseded pending main run posts no
   (a parent and its failing subtest, a package build failure), a pytest
   junit (failure, error, collection error), the vitest report;
 - the pin check covers the new `uses:` lines;
-- `red-main labels` stays a known embedded name that no template marks, and ticket-vision's copy still matches it.
+- `red-main labels` stays a known embedded name that no template marks, and a copy built from its embedded body (ticket-vision's) is read by `inspect` as current.
 
 Piloted: run the Rust extractor and labeller over a real
 `cargo test --no-fail-fast` log of a scratch crate with one failing test,
 and the Go one over a real `go test -json` run, when go is installed.
 
 ### Observed (Phase 1)
+
+- Final tree 65bb608b8: `cargo test -p greengate --test it ci_` → all pass → 84 passed, 0 failed; `cargo test -p greengate-runtime ci_snippets` → pass → 9 passed; `greengate run pre-commit-clippy` → clean.
 
 - `cargo test -p greengate --test it ci_` → all pass → 84 passed, 0 failed (applied candidate, 2026-12-16).
 - `cargo test -p greengate-runtime ci_snippets` → pass → pass.
@@ -215,5 +217,13 @@ and the Go one over a real `go test -json` run, when go is installed.
 
 - 2026-12-16 — Implementation went through relais run-662c2236cbe31-11606; it was cancelled at its wall time after hours in the host's verify queue, its only red check being the five base-red `ship::` tests. Its candidate (unchanged by the repair attempt) is salvaged as this commit and verified by hand above.
 
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes (renames fixed; plan tick, `--color=no`, wording fixed here); Delta and confirming Delta approve-with-changes, plan-only items fixed here (91k+62k+35k, 131+93+53 s).
+- backend (sonnet): approve-with-changes; `LC_ALL=C` on the awk extractors fixed; re-run, compile-error and cancelled-run behaviour documented; Delta approve-with-changes, trap checked (one per step), UTF-8 extractor fixture deliberate: low (60k+21k).
+- lang:rust (sonnet): approve-with-changes; `cfg(unix)` fixtures and `LANGS` fixed; `is_none_or` deliberate: MSRV 1.74; `embedded()` String and token clones deliberate: test-only; Delta approve (64k+16k).
+- unix (sonnet): approve-with-changes; EXIT trap for temp files fixed; cancelled-run failure documented; Delta approve (59k+20k).
+- platform (sonnet): approve, no change asked (49k, 50 s).
 
 <!-- panel: repos=greengate adds=contract reviewers=backend,lang:rust,platform,tui,unix,architect,po,codex body-sha=c8423c59dcad -->
