@@ -231,7 +231,7 @@ jobs:
           rm -f .ci/failing.txt
           if [ -f .ci/go-test.json ]; then
             gg_failing=$(mktemp .ci/.failing.XXXXXX)
-            if ! awk '
+            if ! LC_ALL=C awk '
             function clean(s) {
               gsub(/[\001-\037\177]+/, " ", s)
               sub(/^ +/, "", s)
@@ -314,6 +314,7 @@ jobs:
           gg_status=$(mktemp .ci/.status.XXXXXX)
           gg_tsv=$(mktemp "$gg_dir/.failing.XXXXXX")
           gg_log=$(mktemp .ci/.label.XXXXXX)
+          trap 'rm -f "$gg_status" "$gg_tsv" "$gg_log"' EXIT
           awk -v present="$gg_present" -v base="$gg_dir/failing.tsv" \
             -v status_file="$gg_status" -v tsv_file="$gg_tsv" -v log_file="$gg_log" '
           function clean(s) {

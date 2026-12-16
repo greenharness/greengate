@@ -190,7 +190,7 @@ fn every_copy_of_a_name_is_identical_across_templates() {
             }
         }
     }
-    for lang in ["rust", "go", "python", "js"] {
+    for lang in LANGS {
         let name = format!("greengate failing tests {lang}");
         assert_eq!(
             between(&template_of("github", lang), &name),
@@ -1525,11 +1525,11 @@ impl<'a> Condition<'a> {
         let mut tokens = Vec::new();
         let mut i = 0;
         while i < chars.len() {
-            let c = chars[i];
+            let current = chars[i];
             let next = chars.get(i + 1).copied();
-            if c.is_whitespace() {
+            if current.is_whitespace() {
                 i += 1;
-            } else if c == '\'' {
+            } else if current == '\'' {
                 let end = chars[i + 1..]
                     .iter()
                     .position(|&x| x == '\'')
@@ -1538,15 +1538,15 @@ impl<'a> Condition<'a> {
                     + 1;
                 tokens.push(chars[i..=end].iter().collect());
                 i = end + 1;
-            } else if (c == '&' || c == '|' || c == '=') && next == Some(c)
-                || c == '!' && next == Some('=')
+            } else if (current == '&' || current == '|' || current == '=') && next == Some(current)
+                || current == '!' && next == Some('=')
             {
                 tokens.push(chars[i..i + 2].iter().collect());
                 i += 2;
-            } else if "()!,".contains(c) {
-                tokens.push(c.to_string());
+            } else if "()!,".contains(current) {
+                tokens.push(current.to_string());
                 i += 1;
-            } else if c.is_alphanumeric() || c == '.' || c == '_' {
+            } else if current.is_alphanumeric() || current == '.' || current == '_' {
                 let end = chars[i..]
                     .iter()
                     .position(|&x| !(x.is_alphanumeric() || x == '.' || x == '_'))
@@ -1554,7 +1554,7 @@ impl<'a> Condition<'a> {
                 tokens.push(chars[i..end].iter().collect());
                 i = end;
             } else {
-                panic!("cannot read {c:?} in {text:?}");
+                panic!("cannot read {current:?} in {text:?}");
             }
         }
         tokens
@@ -1645,13 +1645,13 @@ impl<'a> Condition<'a> {
                 _ => panic!("unknown function {token}"),
             };
         }
-        let c = self.context;
+        let context = self.context;
         Value::Text(
             match token.as_str() {
-                "needs.mode.outputs.full" => c.full,
-                "needs.mode.outputs.mode" => c.mode,
-                "github.event_name" => c.event,
-                "github.ref" => c.git_ref,
+                "needs.mode.outputs.full" => context.full,
+                "needs.mode.outputs.mode" => context.mode,
+                "github.event_name" => context.event,
+                "github.ref" => context.git_ref,
                 other => panic!("unknown name {other}"),
             }
             .to_string(),
@@ -2121,9 +2121,9 @@ fn an_empty_list_after_a_failed_test_step_is_a_failure_that_saves_nothing() {
 
 #[cfg(unix)]
 fn description(status: &str) -> String {
-    let value: serde_json::Value =
+    let status_json: serde_json::Value =
         serde_json::from_str(status).unwrap_or_else(|e| panic!("{e}: {status}"));
-    value["description"].as_str().unwrap().to_string()
+    status_json["description"].as_str().unwrap().to_string()
 }
 
 #[cfg(unix)]
@@ -2286,6 +2286,7 @@ fn extracted(lang: &str, input: &str, content: Option<&str>) -> (i32, String, Op
     )
 }
 
+#[cfg(unix)]
 const CARGO_LOG: &str = "   Compiling demo v0.1.0 (/w/demo)\r\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s\r\n     Running unittests src/lib.rs (target/debug/deps/demo-0a1b2c3d4e5f6071)\r\n\r\nrunning 2 tests\r\ntest tests::passes ... ok\r\ntest tests::fails ... FAILED\r\n\r\nfailures:\r\n\r\n---- tests::fails stdout ----\r\nthread 'tests::fails' panicked at src/lib.rs:9:9:\r\n  test not_a_result ... FAILED\r\n\r\nfailures:\r\n    tests::fails\r\n\r\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\r\n\r\n     Running tests\\it\\main.rs (target\\debug\\deps\\it-1122334455667788.exe)\r\n\r\nrunning 1 test\r\ntest api::rejects ... FAILED\r\n\r\ntest result: FAILED. 0 passed; 1 failed\r\n   Doc-tests demo\r\n\r\nrunning 1 test\r\ntest src/lib.rs - add (line 3) ... FAILED\r\n\r\ntest result: FAILED. 0 passed; 1 failed\r\n";
 
 #[cfg(unix)]
@@ -2313,6 +2314,7 @@ fn the_rust_extractor_names_unit_integration_and_doc_test_failures() {
     assert_eq!((code, failing), (0, None));
 }
 
+#[cfg(unix)]
 const GO_JSON: &str = r#"{"Time":"2026-12-16T10:00:00Z","Action":"start","Package":"ex.com/a"}
 {"Time":"2026-12-16T10:00:00Z","Action":"run","Package":"ex.com/a","Test":"TestParent"}
 {"Time":"2026-12-16T10:00:00Z","Action":"output","Package":"ex.com/a","Test":"TestParent","Output":"{\"Action\":\"fail\",\"Package\":\"fake\",\"Test\":\"Fake\"}\n"}
@@ -2346,6 +2348,7 @@ fn the_go_extractor_names_tests_subtests_and_build_failures() {
     assert_eq!((code, failing), (0, None));
 }
 
+#[cfg(unix)]
 const JUNIT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <testsuites><testsuite name="pytest" tests="5">
 <testcase classname="tests.test_a" name="test_ok" time="0.01"/>

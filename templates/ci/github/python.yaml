@@ -270,6 +270,7 @@ jobs:
           gg_status=$(mktemp .ci/.status.XXXXXX)
           gg_tsv=$(mktemp "$gg_dir/.failing.XXXXXX")
           gg_log=$(mktemp .ci/.label.XXXXXX)
+          trap 'rm -f "$gg_status" "$gg_tsv" "$gg_log"' EXIT
           awk -v present="$gg_present" -v base="$gg_dir/failing.tsv" \
             -v status_file="$gg_status" -v tsv_file="$gg_tsv" -v log_file="$gg_log" '
           function clean(s) {

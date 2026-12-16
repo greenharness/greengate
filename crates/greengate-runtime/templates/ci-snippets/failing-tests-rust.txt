@@ -1,7 +1,7 @@
 rm -f .ci/failing.txt
 if [ -f .ci/test.log ]; then
   gg_failing=$(mktemp .ci/.failing.XXXXXX)
-  if ! awk '
+  if ! LC_ALL=C awk '
   function clean(s) {
     gsub(/[\001-\037\177]+/, " ", s)
     sub(/^ +/, "", s)

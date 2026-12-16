@@ -265,7 +265,12 @@ seven days) gives one `new (no baseline)` run, then the new entry takes
 over. Main runs queue one at a time per ref, and a run still waiting when a
 newer push arrives is replaced by it: that superseded pending run posts no
 `greensummit/main-tests` status, and the next run's labels compare with the
-last run that finished.
+last run that finished. A re-run of the same commit restores that commit's
+own baseline, so its failures read `still failing since <this sha>`, and its
+save does not replace the entry. A cancelled main run still posts a failure
+(`no report`, or `no status computed`): run it again for a verdict. A red run
+that names no test (a compile error) stays red as `no failing test id` and
+leaves the baseline as it was.
 
 `greengate list` prints the mode in effect and, when the manifest is not
 trusted, the mode it declares; `greengate list --json` carries both, as
