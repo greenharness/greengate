@@ -2,6 +2,16 @@
 # called directly. amont itself deliberately does not run in CI; see
 # https://greenharness.github.io/greengate/ci.html. Copy into .github/workflows/
 # and prune what you don't use.
+#
+# Project mode (decisions ADR-0094): a repository whose greengate.conf says
+# `set mode rnd` runs only the `mode` job on a pull request — it verifies the
+# push gate's signed note on the head and posts the commit status
+# `greensummit/push-gate`, which is that pull request's green — and the full
+# set on each push to main, where failing tests are labelled new or still
+# failing and summed up in the status `greensummit/main-tests`. A v* tag runs
+# the suite as in `maintenance`: this template has no `sign` or `evidence`
+# job. Any other repository (`maintenance`, or no `set mode`) runs everything
+# everywhere.
 name: checks
 
 on:
@@ -10,10 +20,157 @@ on:
     tags: ["v*"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  mode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write # greensummit/push-gate
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      full: ${{ steps.mode.outputs.full }}
+    steps:
+      # The head, not GitHub's merge preview: the push gate signed the head.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # A pull request is `rnd` only when its base branch AND its head say so,
+      # so a pull request that switches the mode is judged in `maintenance`.
+      - id: mode
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          DEFERRED_TO_MAIN: "gofmt, go vet, go test, govulncheck"
+        run: |
+          set -euo pipefail
+          # >>> greengate project mode (keep every copy identical)
+          gg_mode_read() {
+            local f t n
+            GG_MODE=maintenance
+            GG_KIND=absent
+            GG_CAUSE="no greengate.conf"
+            for f in greengate.conf amont.conf; do
+              if git cat-file -e "$1:$f" 2>/dev/null; then
+                if ! t=$(git show "$1:$f"); then
+                  GG_KIND=show-failed
+                  GG_CAUSE="git show $1:$f failed"
+                  return 0
+                fi
+                n=$(printf '%s\n' "$t" | tr -d '\r' | awk '{$1=$1} tolower($0) ~ /^set mode/ {print tolower($0)}')
+                case "$n" in
+                  "") GG_MODE=rnd; GG_KIND=default; GG_CAUSE="no set mode line in $f" ;;
+                  "set mode rnd") GG_MODE=rnd; GG_KIND=rnd; GG_CAUSE="$f declares rnd" ;;
+                  "set mode maintenance") GG_KIND=maintenance; GG_CAUSE="$f declares maintenance" ;;
+                  *) GG_KIND=invalid; GG_CAUSE="$f has an unknown or repeated set mode line" ;;
+                esac
+                return 0
+              fi
+            done
+          }
+          gg_mode() {
+            gg_mode_read "$1"
+            echo "$GG_MODE"
+            echo "gg_mode: $GG_CAUSE" >&2
+          }
+          # <<< greengate project mode
+          # >>> greengate pull-request mode (keep every copy identical)
+          gg_mode_read HEAD
+          mode=$GG_MODE
+          why="greengate.conf of this commit"
+          case "$GG_KIND" in
+            default) why="$GG_CAUSE, the default" ;;
+            invalid | show-failed) why=$GG_CAUSE ;;
+          esac
+          base_why=""
+          if [ "$EVENT" = pull_request ]; then
+            # A base that cannot be fetched is judged in maintenance too, and
+            # says so: it is not a base that does not declare rnd. git's own
+            # error stays on the log.
+            if git fetch -q --no-tags --depth=1 origin "refs/heads/$BASE_REF"; then
+              gg_mode_read FETCH_HEAD
+              base=$GG_MODE
+              case "$GG_KIND" in
+                absent) base_why="base has no greengate.conf" ;;
+                maintenance) base_why="base declares maintenance" ;;
+                invalid) base_why="base greengate.conf has an unknown or repeated set mode line" ;;
+                show-failed) base_why="base mode could not be read ($GG_CAUSE)" ;;
+              esac
+            else
+              base=maintenance
+              base_why="base branch $BASE_REF could not be fetched"
+            fi
+            if [ "$mode" = rnd ] && [ "$base" != rnd ]; then
+              mode=maintenance
+              why=$base_why
+            fi
+          fi
+          full=true
+          if [ "$mode" = rnd ] && [ "$EVENT" = pull_request ]; then full=false; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "mode: $mode ($why)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ "$full" = false ]; then
+            # ci.a-deferred-job-says-so: what this pull request leaves to main.
+            echo "deferred to main: ${DEFERRED_TO_MAIN:-every job but this one}" \
+              | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          # <<< greengate pull-request mode
+      - id: pushgate
+        if: steps.mode.outputs.full == 'false'
+        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        with:
+          platform: any # the push gate ran on the laptop; any platform proves it ran
+      - name: greensummit/push-gate
+        if: steps.mode.outputs.full == 'false'
+        shell: bash
+        env:
+          GATES: ${{ steps.pushgate.outputs.gates }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # amont signs the note only once every pre-push block gate passed on
+          # this tree, so one verified gate means the whole push gate ran.
+          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+            state=success desc="push gate verified on this tree"
+          else
+            state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
+          fi
+          body=$(printf '{"state":"%s","context":"greensummit/push-gate","description":"%s","target_url":"%s"}' \
+            "$state" "$desc" "$RUN_URL")
+          api="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
+          # The token rides curl's config on stdin, not argv.
+          code=$(printf 'header = "Authorization: token %s"\n' "$TOKEN" | curl -K - -sS -o status.out -w '%{http_code}' -X POST \
+            -H "Content-Type: application/json" \
+            -d "$body" "$api/repos/$GITHUB_REPOSITORY/statuses/$SHA")
+          case "$code" in
+            2*) echo "greensummit/push-gate: $state on ${SHA:0:7}" ;;
+            *) echo "::error::posting greensummit/push-gate failed: HTTP $code"; cat status.out >&2; exit 1 ;;
+          esac
+          echo "$desc" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          [ "$state" = success ]
+
   go:
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    # One run per ref at a time: two main runs would race on the baseline
+    # below. holds-until: main merges land further apart than one run; a run
+    # still pending when a newer push arrives is replaced and its commit gets
+    # no greensummit/main-tests (https://greenharness.github.io/greengate/ci.html).
+    concurrency:
+      group: go-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      statuses: write # greensummit/main-tests, rnd only
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # amont.attest: when every pre-push block gate passed locally, amont
@@ -41,10 +198,286 @@ jobs:
       - run: test -z "$(gofmt -l .)" # pre-commit-gofmt
       - run: go vet ./... # pre-commit-go-vet
       - run: go test ./... # pre-push-go-test
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') }}
+        if: ${{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') }}
+      # rnd main: the same suite once, its output kept for the labelling step
+      # below, run even when a step above failed so the status names the red
+      # tests.
+      - id: test
+        if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .ci && go test -json ./... | tee .ci/go-test.json
+
+      # rnd main only: label each failing test new or still failing against
+      # the previous main run's list (ci.red-rnd-main-is-fixed-forward), and
+      # post greensummit/main-tests, which the next merging agent reads.
+      - id: baseline
+        if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci/baseline
+          key: rnd-main-failures-${{ github.sha }}
+          restore-keys: rnd-main-failures-
+      - id: label
+        if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          set -euo pipefail
+          # >>> greengate failing tests go (keep every copy identical)
+          rm -f .ci/failing.txt
+          if [ -f .ci/go-test.json ]; then
+            gg_failing=$(mktemp .ci/.failing.XXXXXX)
+            if ! awk '
+            function clean(s) {
+              gsub(/[\001-\037\177]+/, " ", s)
+              sub(/^ +/, "", s)
+              sub(/ +$/, "", s)
+              return s
+            }
+            function hex(c) {
+              return index("0123456789abcdef", tolower(c)) - 1
+            }
+            function field(line, key,   at, rest, out, c, escaped, i) {
+              at = index(line, ",\"" key "\":\"")
+              if (at == 0) return ""
+              rest = substr(line, at + length(key) + 5)
+              out = ""
+              for (i = 1; i <= length(rest); i++) {
+                c = substr(rest, i, 1)
+                if (c == "\"") return out
+                if (c != "\\") { out = out c; continue }
+                i++
+                escaped = substr(rest, i, 1)
+                if (escaped == "n" || escaped == "t" || escaped == "r") out = out " "
+                else if (escaped == "u" && substr(rest, i + 1, 2) == "00") {
+                  out = out sprintf("%c", hex(substr(rest, i + 3, 1)) * 16 + hex(substr(rest, i + 4, 1)))
+                  i += 4
+                } else if (escaped == "u") out = out "\\u"
+                else out = out escaped
+              }
+              return out
+            }
+            /^\{/ {
+              line = "," substr($0, 2)
+              if (index(line, ",\"Action\":\"fail\"") == 0) next
+              pkg = field(line, "Package")
+              test = field(line, "Test")
+              if (test == "") {
+                if (!(pkg in pkg_seen)) { pkg_seen[pkg] = 1; pkgs[++npkgs] = pkg }
+                next
+              }
+              key = pkg SUBSEP test
+              if (key in failed) next
+              failed[key] = 1
+              order[++nfailed] = key
+              names[key] = pkg "." test
+              pkg_of[key] = pkg
+              test_of[key] = test
+              has_failure[pkg] = 1
+            }
+            END {
+              for (n = 1; n <= nfailed; n++) {
+                name = test_of[order[n]]
+                for (j = 1; j <= length(name); j++) {
+                  if (substr(name, j, 1) == "/") has_failed_child[pkg_of[order[n]] SUBSEP substr(name, 1, j - 1)] = 1
+                }
+              }
+              for (n = 1; n <= nfailed; n++) {
+                if (!(order[n] in has_failed_child)) print clean(names[order[n]])
+              }
+              for (n = 1; n <= npkgs; n++) {
+                if (pkgs[n] != "" && !(pkgs[n] in has_failure)) print clean(pkgs[n])
+              }
+            }' .ci/go-test.json > "$gg_failing"; then
+              rm -f "$gg_failing"
+              echo "failing tests go: cannot read .ci/go-test.json" >&2
+              exit 1
+            fi
+            mv "$gg_failing" .ci/failing.txt
+          fi
+          # <<< greengate failing tests go
+          # >>> greengate main-tests labels (keep every copy identical)
+          LC_ALL=C
+          export LC_ALL
+          gg_dir=.ci/baseline
+          mkdir -p "$gg_dir"
+          gg_present=0
+          gg_input=/dev/null
+          if [ -f .ci/failing.txt ]; then
+            gg_present=1
+            gg_input=.ci/failing.txt
+          fi
+          gg_status=$(mktemp .ci/.status.XXXXXX)
+          gg_tsv=$(mktemp "$gg_dir/.failing.XXXXXX")
+          gg_log=$(mktemp .ci/.label.XXXXXX)
+          awk -v present="$gg_present" -v base="$gg_dir/failing.tsv" \
+            -v status_file="$gg_status" -v tsv_file="$gg_tsv" -v log_file="$gg_log" '
+          function clean(s) {
+            gsub(/[\001-\037\177]+/, " ", s)
+            sub(/^ +/, "", s)
+            sub(/ +$/, "", s)
+            return s
+          }
+          function json(s,   i, c, out) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+              c = substr(s, i, 1)
+              if (c == "\\" || c == "\"") out = out "\\"
+              out = out c
+            }
+            return out
+          }
+          function cut(s) {
+            if (length(s) <= 140) return s
+            s = substr(s, 1, 140)
+            sub(/[\200-\377]+$/, "", s)
+            return s
+          }
+          BEGIN {
+            sha = ENVIRON["GITHUB_SHA"]
+            outcome = ENVIRON["TEST_OUTCOME"]
+            if (outcome == "") outcome = "skipped"
+            have_base = 0
+            base_sha = ""
+            red_since = "-"
+            lineno = 0
+            while ((getline row < base) > 0) {
+              lineno++
+              split_at = index(row, "\t")
+              if (split_at == 0) continue
+              key = substr(row, 1, split_at - 1)
+              value = substr(row, split_at + 1)
+              if (lineno == 1 && key == "sha") { have_base = 1; base_sha = value }
+              else if (lineno == 2 && key == "red_since") red_since = value
+              else if (lineno > 2 && value != "") prev[key] = value
+            }
+            close(base)
+          }
+          {
+            id = clean($0)
+            if (id == "" || (id in seen)) next
+            seen[id] = 1
+            ids[++count] = id
+          }
+          END {
+            save = 0
+            nlines = 0
+            nfresh = 0
+            nstill = 0
+            if (!present) {
+              state = "failure"
+              desc = "no report (test step " outcome "); see the run summary"
+            } else if (count == 0 && outcome == "success") {
+              state = "success"
+              desc = "main green"
+              save = 1
+            } else if (count == 0) {
+              state = "failure"
+              desc = "no failing test id (test step " outcome "); see the run summary"
+            } else {
+              for (i = 1; i <= count; i++) {
+                id = ids[i]
+                if (id in prev) {
+                  since[id] = prev[id]
+                  still[++nstill] = id
+                  detail[++nlines] = "still failing since " substr(prev[id], 1, 7) ": " id
+                } else {
+                  since[id] = sha
+                  fresh[++nfresh] = id
+                  if (have_base) detail[++nlines] = "new since " substr(base_sha, 1, 7) ": " id
+                  else detail[++nlines] = "new (no baseline): " id
+                }
+              }
+              red = sha
+              if (have_base && red_since != "-" && red_since != "") red = red_since
+              if (nfresh > 0) {
+                for (i = 1; i <= nfresh; i++) shown[i] = fresh[i]
+                nshown = nfresh
+              } else {
+                for (i = 1; i <= nstill; i++) shown[i] = still[i]
+                nshown = nstill
+              }
+              text = "red main since " substr(red, 1, 7) ":"
+              n = 0
+              for (i = 1; i <= nshown; i++) {
+                more = " +" (nshown - n) " more"
+                room = length(text " " shown[i])
+                if (n + 1 < nshown) room += length(more)
+                if (room > 140) { text = text more; break }
+                text = text " " shown[i]
+                n++
+              }
+              state = "failure"
+              desc = cut(text)
+              save = 1
+            }
+            printf "{\"state\":\"%s\",\"context\":\"greensummit/main-tests\",\"description\":\"%s\"}", state, json(desc) > status_file
+            close(status_file)
+            print "greensummit/main-tests: " state ": " desc > log_file
+            for (i = 1; i <= nlines; i++) print detail[i] > log_file
+            close(log_file)
+            if (save) {
+              print "sha\t" sha > tsv_file
+              print "red_since\t" (state == "success" ? "-" : red) > tsv_file
+              if (state != "success") for (i = 1; i <= count; i++) print ids[i] "\t" since[ids[i]] > tsv_file
+              close(tsv_file)
+            }
+          }' "$gg_input"
+          cat "$gg_log"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$gg_log" >> "$GITHUB_STEP_SUMMARY"; fi
+          mv "$gg_status" .ci/status.json
+          gg_save=false
+          if [ -s "$gg_tsv" ]; then
+            mv "$gg_tsv" "$gg_dir/failing.tsv"
+            rm -f "$gg_dir/failures.json"
+            gg_save=true
+          else
+            rm -f "$gg_tsv"
+          fi
+          rm -f "$gg_log"
+          echo "save=$gg_save" >> "${GITHUB_OUTPUT:-/dev/null}"
+          # <<< greengate main-tests labels
+      - if: ${{ always() && steps.label.outputs.save == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci/baseline
+          key: rnd-main-failures-${{ github.sha }}
+      # Posted on every rnd main run: when the labelling step itself failed,
+      # a failure says so, so main never keeps a stale or missing status.
+      - name: greensummit/main-tests
+        if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LABEL_OUTCOME: ${{ steps.label.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          if [ "$LABEL_OUTCOME" != success ] || [ ! -s .ci/status.json ]; then
+            mkdir -p .ci
+            printf '{"state":"failure","context":"greensummit/main-tests","description":"no status computed (label step %s)"}' \
+              "$LABEL_OUTCOME" > .ci/status.json
+          elif [ "$JOB_STATUS" = failure ] && grep -q '"state":"success"' .ci/status.json; then
+            # The tests passed but another step (lint, build) failed: main is red.
+            printf '{"state":"failure","context":"greensummit/main-tests","description":"tests green, a non-test step failed (see the run)"}' \
+              > .ci/status.json
+          fi
+          api="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
+          code=$(printf 'header = "Authorization: token %s"\n' "$TOKEN" | curl -K - -sS -o status.out -w '%{http_code}' -X POST \
+            -H "Content-Type: application/json" \
+            --data @.ci/status.json "$api/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA")
+          case "$code" in
+            2*) ;;
+            *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
+          esac
 
   # pre-push-audit-go's split: advisory on branches, blocking on a v* release.
   audit:
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}

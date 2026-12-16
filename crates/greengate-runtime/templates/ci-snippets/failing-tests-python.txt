@@ -1,0 +1,30 @@
+rm -f .ci/failing.txt
+if [ -f .ci/junit.xml ]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "python3 not found: needed to read .ci/junit.xml" >&2
+    exit 1
+  fi
+  gg_failing=$(mktemp .ci/.failing.XXXXXX)
+  if ! python3 - .ci/junit.xml "$gg_failing" <<'GG_FAILING'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ids = []
+for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+    if case.find("failure") is None and case.find("error") is None:
+        continue
+    name = case.get("name", "")
+    classname = case.get("classname", "")
+    ids.append(re.sub(r"[\x00-\x1f\x7f]+", " ", classname + "::" + name if classname else name).strip())
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    for test_id in ids:
+        out.write(test_id + "\n")
+GG_FAILING
+  then
+    rm -f "$gg_failing"
+    echo "failing tests python: cannot read .ci/junit.xml" >&2
+    exit 1
+  fi
+  mv "$gg_failing" .ci/failing.txt
+fi

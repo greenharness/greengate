@@ -1,20 +1,28 @@
-//! The project-mode parts of the JS CI templates (decisions ADR-0094): the
-//! shell snippet that reads `set mode`, the script that labels a red main,
-//! and the snippet with which an `rnd` release finds main's evidence. Each
-//! is copied verbatim between markers into each template (and the mode
-//! snippet into the `merge-when-green` skill), so these tests read them out
-//! of the templates and run them.
+//! The project-mode parts of the CI templates (decisions ADR-0094): the
+//! shell snippet that reads `set mode`, the extractors and the labeller that
+//! name and label a red main's failing tests, and the snippet with which an
+//! `rnd` release finds main's evidence. Each is copied verbatim between
+//! markers into the templates that carry it (and the mode snippet into the
+//! `merge-when-green` skill), so these tests read them out of the templates
+//! and run them.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn template(forge: &str) -> String {
+    template_of(forge, "js")
+}
+
+/// The template of `lang` (`rust`, `go`, `python` or `js`) for `forge`.
+fn template_of(forge: &str, lang: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../templates/ci")
         .join(forge)
-        .join("js.yaml");
+        .join(format!("{lang}.yaml"));
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
+
+const LANGS: [&str; 4] = ["rust", "go", "python", "js"];
 
 /// The lines strictly between `# >>> <name>` and `# <<< <name>`, dedented.
 fn between(text: &str, name: &str) -> String {
@@ -134,7 +142,8 @@ fn parser_mode(text: &str) -> &'static str {
 fn every_copy_of_the_snippets_is_identical() {
     for name in [
         "greengate project mode",
-        "greengate red-main labels",
+        "greengate main-tests labels",
+        "greengate failing tests js",
         "greengate release evidence",
         "greengate verified gate",
     ] {
@@ -142,6 +151,51 @@ fn every_copy_of_the_snippets_is_identical() {
             between(&template("github"), name),
             between(&template("forgejo"), name),
             "{name} differs between the two templates"
+        );
+    }
+}
+
+/// The names each language's template marks, spelled out: the expected
+/// result is the plan's list, not read back from the templates.
+fn expected_names(lang: &str) -> std::collections::BTreeSet<String> {
+    let mut names = vec!["project mode", "pull-request mode", "main-tests labels"];
+    match lang {
+        "js" => names.extend([
+            "failing tests js",
+            "release evidence",
+            "sign evidence",
+            "verified gate",
+        ]),
+        "rust" => names.push("failing tests rust"),
+        "go" => names.push("failing tests go"),
+        "python" => names.push("failing tests python"),
+        other => panic!("no language {other}"),
+    }
+    names.into_iter().map(str::to_string).collect()
+}
+
+/// Every block of the same name is the same bytes in all eight templates:
+/// the mode, the labeller and the extractors are copied, not adapted.
+#[test]
+fn every_copy_of_a_name_is_identical_across_templates() {
+    for name in ["project mode", "pull-request mode", "main-tests labels"] {
+        let wanted = between(&template("github"), &format!("greengate {name}"));
+        for (forge, _) in FORGES {
+            for lang in LANGS {
+                assert_eq!(
+                    between(&template_of(forge, lang), &format!("greengate {name}")),
+                    wanted,
+                    "{name} differs in {forge}/{lang}.yaml"
+                );
+            }
+        }
+    }
+    for lang in ["rust", "go", "python", "js"] {
+        let name = format!("greengate failing tests {lang}");
+        assert_eq!(
+            between(&template_of("github", lang), &name),
+            between(&template_of("forgejo", lang), &name),
+            "{name} differs between the forges"
         );
     }
 }
@@ -171,10 +225,23 @@ fn the_templates_mark_exactly_the_known_names() {
         .iter()
         .map(|s| s.name.to_string())
         .collect();
-    assert_eq!(known.len(), 6);
+    assert_eq!(known.len(), 11);
+    let deprecated = "red-main labels";
+    assert!(known.contains(deprecated));
+    let mut marked = std::collections::BTreeSet::new();
     for (forge, _) in FORGES {
-        assert_eq!(marker_names(&template(forge)), known, "{forge}/js.yaml");
+        for lang in LANGS {
+            let names = marker_names(&template_of(forge, lang));
+            assert_eq!(names, expected_names(lang), "{forge}/{lang}.yaml");
+            marked.extend(names);
+        }
     }
+    // `red-main labels` stays embedded so ticket-vision's copy still
+    // matches, and no template marks it any more.
+    assert!(!marked.contains(deprecated));
+    let mut every_name = marked.clone();
+    every_name.insert(deprecated.to_string());
+    assert_eq!(every_name, known);
 }
 
 /// Each embedded snippet file is the block in both templates, with the forge's
@@ -182,15 +249,19 @@ fn the_templates_mark_exactly_the_known_names() {
 #[test]
 fn every_embedded_snippet_equals_the_block_in_both_templates() {
     for (forge, dir) in FORGES {
-        let text = template(forge);
-        for snippet in &greengate_runtime::ci_snippets::SNIPPETS {
-            let wanted = snippet.body.replace("{forge_dir}", dir);
-            assert_eq!(
-                between(&text, &format!("greengate {}", snippet.name)),
-                wanted,
-                "{} differs between its snippet file and {forge}/js.yaml",
-                snippet.name
-            );
+        for lang in LANGS {
+            let text = template_of(forge, lang);
+            for name in marker_names(&text) {
+                let snippet = greengate_runtime::ci_snippets::SNIPPETS
+                    .iter()
+                    .find(|s| s.name == name)
+                    .unwrap_or_else(|| panic!("{forge}/{lang}.yaml marks unknown {name}"));
+                assert_eq!(
+                    between(&text, &format!("greengate {name}")),
+                    snippet.body.replace("{forge_dir}", dir),
+                    "{name} differs between its snippet file and {forge}/{lang}.yaml"
+                );
+            }
         }
     }
 }
@@ -205,7 +276,7 @@ fn a_changed_byte_in_a_copy_is_reported() {
         // the fixture below is written with `\n`.
         let text = template(forge).replace("\r\n", "\n");
         let clean = inspect(&text, dir).unwrap();
-        assert_eq!(clean.found.len(), 6);
+        assert_eq!(clean.found.len(), 7);
         assert!(clean.found.iter().all(|f| f.status == Status::Matches));
         assert_eq!(clean.rewritten, text, "{forge}: a match rewrites nothing");
 
@@ -353,11 +424,22 @@ fn pr_mode(
     head_conf: &str,
     bin: Option<&Path>,
 ) -> (String, String, String) {
-    let text = template("github");
+    pr_mode_in(&template("github"), name, base_ref, base, head_conf, bin)
+}
+
+/// `pr_mode` over the mode blocks of `text`, a template.
+fn pr_mode_in(
+    text: &str,
+    name: &str,
+    base_ref: &str,
+    base: Option<&str>,
+    head_conf: &str,
+    bin: Option<&Path>,
+) -> (String, String, String) {
     let script = format!(
         "{}{}",
-        between(&text, "greengate project mode"),
-        between(&text, "greengate pull-request mode")
+        between(text, "greengate project mode"),
+        between(text, "greengate pull-request mode")
     );
     let origin = scratch(&format!("{name}-origin"));
     git(&origin, &["init", "-q", "-b", "main"]);
@@ -558,15 +640,27 @@ fn report(dir: &Path, failing: &[&str]) {
     .unwrap();
 }
 
-/// Three main runs: a failure with no baseline, the same failure, then
-/// green; and a run whose test step never wrote a report.
+/// The embedded body of the snippet `name`.
+fn embedded(name: &str) -> String {
+    greengate_runtime::ci_snippets::SNIPPETS
+        .iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("no snippet {name}"))
+        .body
+        .to_string()
+}
+
+/// The deprecated node labeller, which no template marks any more but
+/// ticket-vision's copy still carries: three main runs, a failure with no
+/// baseline, the same failure, then green; and a run whose test step never
+/// wrote a report.
 #[cfg(unix)]
 #[test]
 fn the_labels_follow_main_from_red_to_green() {
     if tool_absent("node") || tool_absent("bash") {
         return;
     }
-    let script = between(&template("github"), "greengate red-main labels");
+    let script = embedded("red-main labels");
     let scratch_dir = scratch("label");
 
     report(&scratch_dir, &["adds up"]);
@@ -1290,8 +1384,8 @@ fn every_template_action_is_pinned_by_sha() {
     }
     // A floor, so a matcher that stops matching cannot pass with nothing read.
     assert!(
-        scanned >= 30,
-        "scanned only {scanned} action lines, expected at least 30"
+        scanned >= 70,
+        "scanned only {scanned} action lines, expected at least 70"
     );
     assert!(
         offenders.is_empty(),
@@ -1335,4 +1429,1058 @@ fn the_pin_check_reads_the_key_not_a_substring() {
     assert!(pinned(
         "https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0"
     ));
+}
+
+// ---- the language templates: jobs, steps, extractors, labeller ----
+
+/// One job of a template: its key, its `needs`, its job-level `if:` and its
+/// text.
+struct Job {
+    name: String,
+    needs: Vec<String>,
+    condition: Option<String>,
+    body: String,
+}
+
+/// The jobs of `text`, read by their indentation: a job key at two spaces,
+/// its `needs:` and `if:` at four.
+fn jobs_of(text: &str) -> Vec<Job> {
+    let text = text.replace("\r\n", "\n");
+    let after = text.split_once("\njobs:\n").expect("no jobs: key").1;
+    let mut jobs: Vec<Job> = Vec::new();
+    for line in after.lines() {
+        let key = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+        if let Some(key) = key {
+            jobs.push(Job {
+                name: key.to_string(),
+                needs: Vec::new(),
+                condition: None,
+                body: String::new(),
+            });
+        }
+        let Some(job) = jobs.last_mut() else { continue };
+        job.body.push_str(line);
+        job.body.push('\n');
+        if let Some(needs) = line.strip_prefix("    needs: ") {
+            job.needs = needs
+                .trim_matches(['[', ']'])
+                .split(',')
+                .map(|n| n.trim().to_string())
+                .collect();
+        }
+        if let Some(condition) = line.strip_prefix("    if: ") {
+            job.condition = Some(condition.to_string());
+        }
+    }
+    jobs
+}
+
+/// A value of the expression language of a job's `if:`.
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Text(String),
+    Flag(bool),
+}
+
+/// What the workflow context holds for one event.
+struct Context {
+    mode: &'static str,
+    full: &'static str,
+    event: &'static str,
+    git_ref: &'static str,
+}
+
+/// The few operators the templates' job conditions use: `&&`, `||`, `!`,
+/// `==`, `!=`, parentheses, string literals, `startsWith` and the context
+/// names of `Context`. Anything else panics, so a condition this cannot
+/// read fails the test instead of passing it.
+struct Condition<'a> {
+    tokens: Vec<String>,
+    at: usize,
+    context: &'a Context,
+}
+
+impl<'a> Condition<'a> {
+    fn evaluate(text: &str, context: &'a Context) -> bool {
+        let text = text.trim();
+        let text = text
+            .strip_prefix("${{")
+            .and_then(|t| t.strip_suffix("}}"))
+            .unwrap_or(text);
+        let mut parser = Condition {
+            tokens: Self::tokens(text),
+            at: 0,
+            context,
+        };
+        let value = parser.or();
+        assert_eq!(parser.at, parser.tokens.len(), "unread tail in {text:?}");
+        Self::truthy(&value)
+    }
+
+    fn tokens(text: &str) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut tokens = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let next = chars.get(i + 1).copied();
+            if c.is_whitespace() {
+                i += 1;
+            } else if c == '\'' {
+                let end = chars[i + 1..]
+                    .iter()
+                    .position(|&x| x == '\'')
+                    .expect("unterminated string")
+                    + i
+                    + 1;
+                tokens.push(chars[i..=end].iter().collect());
+                i = end + 1;
+            } else if (c == '&' || c == '|' || c == '=') && next == Some(c)
+                || c == '!' && next == Some('=')
+            {
+                tokens.push(chars[i..i + 2].iter().collect());
+                i += 2;
+            } else if "()!,".contains(c) {
+                tokens.push(c.to_string());
+                i += 1;
+            } else if c.is_alphanumeric() || c == '.' || c == '_' {
+                let end = chars[i..]
+                    .iter()
+                    .position(|&x| !(x.is_alphanumeric() || x == '.' || x == '_'))
+                    .map_or(chars.len(), |p| p + i);
+                tokens.push(chars[i..end].iter().collect());
+                i = end;
+            } else {
+                panic!("cannot read {c:?} in {text:?}");
+            }
+        }
+        tokens
+    }
+
+    fn truthy(value: &Value) -> bool {
+        match value {
+            Value::Flag(flag) => *flag,
+            Value::Text(text) => !text.is_empty(),
+        }
+    }
+
+    fn peek(&self) -> Option<&str> {
+        self.tokens.get(self.at).map(String::as_str)
+    }
+
+    fn take(&mut self) -> String {
+        let token = self
+            .tokens
+            .get(self.at)
+            .expect("expression ends early")
+            .clone();
+        self.at += 1;
+        token
+    }
+
+    fn or(&mut self) -> Value {
+        let mut left = self.and();
+        while self.peek() == Some("||") {
+            self.at += 1;
+            let right = self.and();
+            left = Value::Flag(Self::truthy(&left) || Self::truthy(&right));
+        }
+        left
+    }
+
+    fn and(&mut self) -> Value {
+        let mut left = self.not();
+        while self.peek() == Some("&&") {
+            self.at += 1;
+            let right = self.not();
+            left = Value::Flag(Self::truthy(&left) && Self::truthy(&right));
+        }
+        left
+    }
+
+    fn not(&mut self) -> Value {
+        if self.peek() == Some("!") {
+            self.at += 1;
+            return Value::Flag(!Self::truthy(&self.not()));
+        }
+        let left = self.primary();
+        match self.peek() {
+            Some(op @ ("==" | "!=")) => {
+                let equal = op == "==";
+                self.at += 1;
+                let right = self.primary();
+                Value::Flag((left == right) == equal)
+            }
+            _ => left,
+        }
+    }
+
+    fn primary(&mut self) -> Value {
+        let token = self.take();
+        if token == "(" {
+            let value = self.or();
+            assert_eq!(self.take(), ")");
+            return value;
+        }
+        if let Some(literal) = token.strip_prefix('\'') {
+            return Value::Text(literal.trim_end_matches('\'').to_string());
+        }
+        if self.peek() == Some("(") {
+            self.at += 1;
+            let mut args = Vec::new();
+            while self.peek() != Some(")") {
+                args.push(self.or());
+                if self.peek() == Some(",") {
+                    self.at += 1;
+                }
+            }
+            self.at += 1;
+            return match (token.as_str(), args.as_slice()) {
+                ("startsWith", [Value::Text(whole), Value::Text(prefix)]) => {
+                    Value::Flag(whole.starts_with(prefix.as_str()))
+                }
+                _ => panic!("unknown function {token}"),
+            };
+        }
+        let c = self.context;
+        Value::Text(
+            match token.as_str() {
+                "needs.mode.outputs.full" => c.full,
+                "needs.mode.outputs.mode" => c.mode,
+                "github.event_name" => c.event,
+                "github.ref" => c.git_ref,
+                other => panic!("unknown name {other}"),
+            }
+            .to_string(),
+        )
+    }
+}
+
+/// The six events the templates are judged on: what the `mode` job outputs
+/// for each (`full` is false only for a pull request in `rnd`).
+fn events() -> [(&'static str, Context); 6] {
+    let pull = "refs/pull/1/merge";
+    let main = "refs/heads/main";
+    let tag = "refs/tags/v1.0.0";
+    let context = |mode, full, event, git_ref| Context {
+        mode,
+        full,
+        event,
+        git_ref,
+    };
+    [
+        (
+            "rnd pull request",
+            context("rnd", "false", "pull_request", pull),
+        ),
+        ("rnd main", context("rnd", "true", "push", main)),
+        ("rnd tag", context("rnd", "true", "push", tag)),
+        (
+            "maintenance pull request",
+            context("maintenance", "true", "pull_request", pull),
+        ),
+        (
+            "maintenance main",
+            context("maintenance", "true", "push", main),
+        ),
+        (
+            "maintenance tag",
+            context("maintenance", "true", "push", tag),
+        ),
+    ]
+}
+
+/// The jobs of `jobs` that run for `context`: every job it needs ran and
+/// its `if:` holds (a job without one runs).
+fn runs(jobs: &[Job], context: &Context) -> Vec<String> {
+    let mut ran: Vec<String> = Vec::new();
+    for job in jobs {
+        let needed = job.needs.iter().all(|n| ran.contains(n));
+        let wanted = job
+            .condition
+            .as_deref()
+            .map_or(true, |c| Condition::evaluate(c, context));
+        if needed && wanted {
+            ran.push(job.name.clone());
+        }
+    }
+    ran.sort();
+    ran
+}
+
+/// Which jobs each template runs on each event, spelled out: an `rnd` pull
+/// request runs only `mode`; only the JS template signs and ships evidence;
+/// a Rust, Go or Python tag runs the suite, since nothing else would test the
+/// tagged tree.
+#[test]
+fn the_jobs_each_template_runs_per_event() {
+    for (forge, _) in FORGES {
+        for lang in LANGS {
+            let jobs = jobs_of(&template_of(forge, lang));
+            for (label, context) in events() {
+                let want: Vec<&str> = match (lang, label) {
+                    (_, "rnd pull request") => vec!["mode"],
+                    ("js", "rnd main") => vec!["audit", "js", "mode", "sign"],
+                    ("js", "rnd tag") => vec!["audit", "evidence", "mode"],
+                    ("js", _) => vec!["audit", "js", "mode"],
+                    (_, _) => {
+                        let mut want = vec!["audit", "mode", lang];
+                        want.sort_unstable();
+                        want
+                    }
+                };
+                assert_eq!(
+                    runs(&jobs, &context),
+                    want,
+                    "{forge}/{lang}.yaml on {label}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_condition_reader_reads_what_it_is_given() {
+    let context = Context {
+        mode: "rnd",
+        full: "true",
+        event: "push",
+        git_ref: "refs/tags/v1",
+    };
+    for (text, want) in [
+        ("needs.mode.outputs.full == 'true'", true),
+        ("needs.mode.outputs.full != 'true'", false),
+        (
+            "needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))",
+            false,
+        ),
+        (
+            "needs.mode.outputs.mode == 'maintenance' || github.event_name == 'push'",
+            true,
+        ),
+    ] {
+        assert_eq!(Condition::evaluate(text, &context), want, "{text}");
+    }
+}
+
+/// The text of `text` from `from` up to, not including, `to`.
+fn section<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let start = text.find(from).unwrap_or_else(|| panic!("no {from:?}"));
+    let end = text[start..]
+        .find(to)
+        .unwrap_or_else(|| panic!("no {to:?} after {from:?}"));
+    &text[start..start + end]
+}
+
+/// What each language's test job runs on `rnd` main, spelled out.
+fn test_command(lang: &str) -> &'static str {
+    match lang {
+        "rust" => "        shell: bash\n        run: |\n          set -o pipefail\n          mkdir -p .ci && CARGO_TERM_COLOR=never cargo test --workspace --all-features --no-fail-fast 2>&1 | tee .ci/test.log\n",
+        "go" => "        shell: bash\n        run: |\n          set -o pipefail\n          mkdir -p .ci && go test -json ./... | tee .ci/go-test.json\n",
+        "python" => "        run: mkdir -p .ci && pytest --color=no --junitxml=.ci/junit.xml\n",
+        other => panic!("no command for {other}"),
+    }
+}
+
+#[test]
+fn the_language_jobs_carry_the_mode_wiring() {
+    for (forge, _) in FORGES {
+        let js = template_of(forge, "js").replace("\r\n", "\n");
+        let mode_of = |text: &str, next: &str| {
+            let job = section(text, "  mode:\n", &format!("\n  {next}:\n"));
+            job.lines()
+                .map(|l| {
+                    if l.trim_start().starts_with("DEFERRED_TO_MAIN:") {
+                        "DEFERRED_TO_MAIN"
+                    } else {
+                        l
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let want_mode = mode_of(&js, "js");
+        let baseline = section(&js, "      - id: baseline\n", "      - id: label\n");
+        let save = section(
+            &js,
+            "      - if: ${{ always() && steps.label.outputs.save == 'true' }}\n",
+            "      # Posted on every rnd main run",
+        );
+        let post = section(&js, "      - name: greensummit/main-tests\n", "\n\n");
+        for lang in ["rust", "go", "python"] {
+            let text = template_of(forge, lang).replace("\r\n", "\n");
+            let at = format!("{forge}/{lang}.yaml");
+            assert_eq!(mode_of(&text, lang), want_mode, "{at}: the mode job");
+            assert!(text.contains(baseline), "{at}: the baseline restore");
+            assert!(text.contains(save), "{at}: the baseline save");
+            assert!(text.contains(post), "{at}: the main-tests post");
+            let jobs = jobs_of(&text);
+            let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
+            assert_eq!(names, ["mode", lang, "audit"], "{at}");
+            for job in &jobs[1..] {
+                assert_eq!(job.needs, ["mode"], "{at}: {}", job.name);
+                assert_eq!(
+                    job.condition.as_deref(),
+                    Some("needs.mode.outputs.full == 'true'"),
+                    "{at}: {} has no tag exclusion",
+                    job.name
+                );
+            }
+            let test_job = &jobs[1].body;
+            for want in [
+                "    permissions:\n      contents: read\n      statuses: write",
+                &format!(
+                    "    concurrency:\n      group: {lang}-${{{{ github.ref }}}}\n      cancel-in-progress: false\n"
+                ),
+                "      - id: test\n        if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}\n",
+                test_command(lang),
+                "!(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-",
+            ] {
+                assert!(test_job.contains(want), "{at}: test job lacks {want:?}");
+            }
+            let label = section(
+                test_job,
+                "      - id: label\n",
+                "      - if: ${{ always() &&",
+            );
+            let extractor = label
+                .find(&format!("# >>> greengate failing tests {lang} "))
+                .unwrap_or_else(|| panic!("{at}: no extractor in the label step"));
+            let labeller = label
+                .find("# >>> greengate main-tests labels ")
+                .unwrap_or_else(|| panic!("{at}: no labeller in the label step"));
+            assert!(extractor < labeller, "{at}: the extractor runs first");
+            assert!(
+                label.contains("TEST_OUTCOME: ${{ steps.test.outcome }}"),
+                "{at}"
+            );
+            assert!(!jobs[2].body.contains("permissions:"), "{at}: audit");
+        }
+        // The JS jobs keep what they had: `sign` after `js`, `evidence`
+        // on an rnd tag, and the label step now reads the shared blocks.
+        let jobs = jobs_of(&js);
+        let get = |name: &str| jobs.iter().find(|j| j.name == name).unwrap();
+        assert_eq!(get("sign").needs, ["mode", "js"]);
+        assert_eq!(get("evidence").needs, ["mode"]);
+        assert!(get("js").body.contains("failing tests js"));
+        assert!(!js.contains("greengate red-main labels"));
+    }
+}
+
+/// The mode step, run as a pull request over each template's blocks: `rnd`
+/// base and head defer the rest to main; a `maintenance` base runs it all.
+#[cfg(unix)]
+#[test]
+fn every_template_s_mode_step_defers_an_rnd_pull_request() {
+    if tool_absent("bash") || tool_absent("git") {
+        return;
+    }
+    for (forge, _) in FORGES {
+        for lang in LANGS {
+            let text = template_of(forge, lang);
+            let (out, _, _) = pr_mode_in(
+                &text,
+                "all-rnd",
+                "main",
+                Some("set mode rnd\n"),
+                "set mode rnd\n",
+                None,
+            );
+            assert_eq!(out, "mode=rnd\nfull=false\n", "{forge}/{lang}.yaml");
+            let (out, _, _) = pr_mode_in(
+                &text,
+                "all-maintenance",
+                "main",
+                Some("set mode maintenance\n"),
+                "set mode rnd\n",
+                None,
+            );
+            assert_eq!(out, "mode=maintenance\nfull=true\n", "{forge}/{lang}.yaml");
+        }
+    }
+}
+
+/// ticket-vision still carries the node labeller: the binary still knows it
+/// and compares a copy as matching.
+#[test]
+fn a_copy_of_the_deprecated_labeller_still_matches() {
+    use greengate_runtime::ci_snippets::{inspect, Status};
+    let indented: String = embedded("red-main labels")
+        .lines()
+        .map(|l| format!("          {l}\n"))
+        .collect();
+    let text = format!(
+        "          # >>> greengate red-main labels (keep every copy identical)\n{indented}          # <<< greengate red-main labels\n"
+    );
+    let got = inspect(&text, ".github").unwrap();
+    assert_eq!(got.found.len(), 1);
+    assert_eq!(got.found[0].status, Status::Matches);
+    assert_eq!(got.rewritten, text);
+}
+
+/// `--help` names every snippet one per line and none of its lines wraps.
+#[test]
+fn no_help_line_exceeds_80_columns() {
+    let help = greengate_runtime::ci_snippets::help();
+    for line in help.lines() {
+        assert!(
+            line.chars().count() <= 80,
+            "{} columns: {line}",
+            line.chars().count()
+        );
+    }
+    for snippet in &greengate_runtime::ci_snippets::SNIPPETS {
+        assert!(
+            help.lines().any(|l| l == format!("  {}", snippet.name)),
+            "{} is not on a line of its own",
+            snippet.name
+        );
+    }
+}
+
+/// Run `script` as a step does (`set -euo pipefail`), in `dir`, with `env`.
+#[cfg(unix)]
+fn step(script: &str, dir: &Path, env: &[(&str, &str)]) -> std::process::Output {
+    // Found before `env` may replace `PATH`: the child is spawned from it.
+    let bash = Command::new("sh")
+        .args(["-c", "command -v bash"])
+        .output()
+        .unwrap();
+    let mut cmd = Command::new(String::from_utf8_lossy(&bash.stdout).trim());
+    cmd.arg("-c")
+        .arg(format!("set -euo pipefail\n{script}"))
+        .current_dir(dir)
+        .env_remove("GITHUB_STEP_SUMMARY");
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.output().unwrap()
+}
+
+#[cfg(unix)]
+fn ids(dir: &Path, failing: &[&str]) {
+    std::fs::create_dir_all(dir.join(".ci")).unwrap();
+    let text: String = failing.iter().map(|id| format!("{id}\n")).collect();
+    std::fs::write(dir.join(".ci/failing.txt"), text).unwrap();
+}
+
+/// What one labeller run left behind.
+#[cfg(unix)]
+struct Labelled {
+    stdout: String,
+    status: String,
+    output: String,
+}
+
+#[cfg(unix)]
+fn labelled(script: &str, dir: &Path, sha: &str, outcome: &str) -> Labelled {
+    let output_file = dir.join("github-output.txt");
+    let _ = std::fs::remove_file(&output_file); // best-effort: a run's own output only
+    let out = step(
+        script,
+        dir,
+        &[
+            ("GITHUB_SHA", sha),
+            ("TEST_OUTCOME", outcome),
+            ("GITHUB_OUTPUT", output_file.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Labelled {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        status: std::fs::read_to_string(dir.join(".ci/status.json")).unwrap(),
+        output: std::fs::read_to_string(&output_file).unwrap(),
+    }
+}
+
+#[cfg(unix)]
+fn baseline(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join(".ci/baseline/failing.tsv")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn labeller() -> String {
+    between(
+        &template_of("github", "rust"),
+        "greengate main-tests labels",
+    )
+}
+
+/// Three main runs: red with no baseline, still failing and one new id,
+/// then green; then a run with no report, which leaves the baseline alone.
+#[cfg(unix)]
+#[test]
+fn the_shared_labeller_follows_main_from_red_to_green() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let script = labeller();
+    let dir = scratch("shared-label");
+
+    ids(&dir, &["adds up"]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    assert_eq!(
+        run.stdout,
+        "greensummit/main-tests: failure: red main since aaaaaaa: adds up\nnew (no baseline): adds up\n"
+    );
+    assert_eq!(
+        run.status,
+        r#"{"state":"failure","context":"greensummit/main-tests","description":"red main since aaaaaaa: adds up"}"#
+    );
+    assert_eq!(
+        baseline(&dir),
+        "sha\taaaaaaa1111111\nred_since\taaaaaaa1111111\nadds up\taaaaaaa1111111\n"
+    );
+    assert_eq!(run.output, "save=true\n");
+
+    ids(&dir, &["adds up", "subtracts"]);
+    let run = labelled(&script, &dir, "bbbbbbb2222222", "failure");
+    assert_eq!(
+        run.stdout,
+        "greensummit/main-tests: failure: red main since aaaaaaa: subtracts\nstill failing since aaaaaaa: adds up\nnew since aaaaaaa: subtracts\n"
+    );
+    assert_eq!(
+        baseline(&dir),
+        "sha\tbbbbbbb2222222\nred_since\taaaaaaa1111111\nadds up\taaaaaaa1111111\nsubtracts\tbbbbbbb2222222\n"
+    );
+
+    // Only still-failing ids: they are the ones the description shows.
+    ids(&dir, &["adds up"]);
+    let run = labelled(&script, &dir, "ccccccc3333333", "failure");
+    assert!(
+        run.status.contains("red main since aaaaaaa: adds up"),
+        "{}",
+        run.status
+    );
+    assert!(run
+        .stdout
+        .contains("still failing since aaaaaaa: adds up\n"));
+
+    ids(&dir, &[]);
+    let run = labelled(&script, &dir, "ddddddd4444444", "success");
+    assert_eq!(
+        run.status,
+        r#"{"state":"success","context":"greensummit/main-tests","description":"main green"}"#
+    );
+    assert_eq!(baseline(&dir), "sha\tddddddd4444444\nred_since\t-\n");
+
+    // After a green main, a new failure is new since that run and its
+    // streak starts here.
+    ids(&dir, &["again"]);
+    let run = labelled(&script, &dir, "eeeeeee5555555", "failure");
+    assert!(
+        run.stdout.contains("new since ddddddd: again\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.status.contains("red main since eeeeeee: again"));
+
+    std::fs::remove_file(dir.join(".ci/failing.txt")).unwrap();
+    let before = baseline(&dir);
+    let run = labelled(&script, &dir, "fffffff6666666", "skipped");
+    assert!(
+        run.status
+            .contains("no report (test step skipped); see the run summary"),
+        "{}",
+        run.status
+    );
+    assert_eq!(run.output, "save=false\n");
+    assert_eq!(
+        baseline(&dir),
+        before,
+        "no report must not replace the baseline"
+    );
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_list_after_a_failed_test_step_is_a_failure_that_saves_nothing() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let script = labeller();
+    let dir = scratch("shared-label-empty");
+    ids(&dir, &[]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    assert_eq!(
+        run.status,
+        r#"{"state":"failure","context":"greensummit/main-tests","description":"no failing test id (test step failure); see the run summary"}"#
+    );
+    assert_eq!(run.output, "save=false\n");
+    assert_eq!(baseline(&dir), "");
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+#[cfg(unix)]
+fn description(status: &str) -> String {
+    let value: serde_json::Value =
+        serde_json::from_str(status).unwrap_or_else(|e| panic!("{e}: {status}"));
+    value["description"].as_str().unwrap().to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_description_stays_within_140_bytes_and_is_valid_json() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let script = labeller();
+    let dir = scratch("shared-label-bytes");
+
+    // Forty failures: some names, then how many more.
+    let many: Vec<String> = (0..40).map(|i| format!("case {i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    ids(&dir, &many);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    let text = description(&run.status);
+    assert!(
+        text.len() <= 140 && text.starts_with("red main since aaaaaaa: case 0 case 1"),
+        "{text}"
+    );
+    let hidden: usize = text
+        .rsplit_once(" +")
+        .and_then(|(_, tail)| tail.strip_suffix(" more"))
+        .unwrap_or_else(|| panic!("no ' +N more' in {text}"))
+        .parse()
+        .unwrap();
+    assert_eq!(text.matches("case ").count() + hidden, 40, "{text}");
+
+    // A double quote and a backslash in an id stay valid JSON.
+    let _ = std::fs::remove_dir_all(dir.join(".ci/baseline")); // a fresh baseline
+    ids(&dir, &[r#"say "hi" \ bye"#]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    assert_eq!(
+        description(&run.status),
+        r#"red main since aaaaaaa: say "hi" \ bye"#
+    );
+
+    // Bytes, not characters: 59 two-byte characters are 118 bytes, which
+    // do not fit after the 24-byte prefix; 58 fill the 140 exactly.
+    let _ = std::fs::remove_dir_all(dir.join(".ci/baseline")); // a fresh baseline
+    ids(&dir, &["é".repeat(59).as_str()]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    assert_eq!(description(&run.status), "red main since aaaaaaa: +1 more");
+    let _ = std::fs::remove_dir_all(dir.join(".ci/baseline")); // a fresh baseline
+    let fits = "é".repeat(58);
+    ids(&dir, &[fits.as_str()]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    let text = description(&run.status);
+    assert_eq!(text, format!("red main since aaaaaaa: {fits}"));
+    assert_eq!(text.len(), 140);
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_failures_json_is_no_baseline_and_is_removed_on_save() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let script = labeller();
+    let dir = scratch("shared-label-old");
+    std::fs::create_dir_all(dir.join(".ci/baseline")).unwrap();
+    let old = dir.join(".ci/baseline/failures.json");
+    std::fs::write(
+        &old,
+        r#"{"sha":"oldoldold","red_since":null,"failing":{"x":"oldoldold"}}"#,
+    )
+    .unwrap();
+    ids(&dir, &["x"]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    assert!(
+        run.stdout.contains("new (no baseline): x\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(!old.exists(), "the save removes failures.json");
+    assert_eq!(
+        baseline(&dir),
+        "sha\taaaaaaa1111111\nred_since\taaaaaaa1111111\nx\taaaaaaa1111111\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+#[cfg(unix)]
+#[test]
+fn the_labeller_cleans_ids_and_leaves_no_temporary_file() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let script = labeller();
+    let dir = scratch("shared-label-clean");
+    std::fs::create_dir_all(dir.join(".ci")).unwrap();
+    std::fs::write(
+        dir.join(".ci/failing.txt"),
+        "  a\tb\r\n\n\x01\ntwice\ntwice\n a\x07b \n",
+    )
+    .unwrap();
+    let summary = dir.join("summary.md");
+    let output_file = dir.join("github-output.txt");
+    let out = step(
+        &script,
+        &dir,
+        &[
+            ("GITHUB_SHA", "aaaaaaa1111111"),
+            ("TEST_OUTCOME", "failure"),
+            ("GITHUB_OUTPUT", output_file.to_str().unwrap()),
+            ("GITHUB_STEP_SUMMARY", summary.to_str().unwrap()),
+        ],
+    );
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout,
+        "greensummit/main-tests: failure: red main since aaaaaaa: a b twice\nnew (no baseline): a b\nnew (no baseline): twice\n",
+        "an id is trimmed, its control characters become a space, empty lines and repeats are dropped"
+    );
+    assert_eq!(std::fs::read_to_string(&summary).unwrap(), stdout);
+    for directory in [".ci", ".ci/baseline"] {
+        let mut left: Vec<String> = std::fs::read_dir(dir.join(directory))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        left.sort();
+        assert!(left.is_empty(), "{directory} keeps {left:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+/// Run the extractor of `lang`'s template over `input` (a file name under
+/// `.ci`) holding `content`, after a stale `failing.txt`. Returns the exit
+/// code, stderr and the `failing.txt` it left, if any.
+#[cfg(unix)]
+fn extracted(lang: &str, input: &str, content: Option<&str>) -> (i32, String, Option<String>) {
+    let script = between(
+        &template_of("github", lang),
+        &format!("greengate failing tests {lang}"),
+    );
+    let dir = scratch(&format!("extract-{lang}"));
+    std::fs::create_dir_all(dir.join(".ci")).unwrap();
+    std::fs::write(dir.join(".ci/failing.txt"), "stale\n").unwrap();
+    if let Some(content) = content {
+        std::fs::write(dir.join(".ci").join(input), content).unwrap();
+    }
+    let out = step(&script, &dir, &[]);
+    let failing = std::fs::read_to_string(dir.join(".ci/failing.txt")).ok();
+    let mut left: Vec<String> = std::fs::read_dir(dir.join(".ci"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".failing"))
+        .collect();
+    left.sort();
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+    assert!(left.is_empty(), "temporary files left: {left:?}");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        failing,
+    )
+}
+
+const CARGO_LOG: &str = "   Compiling demo v0.1.0 (/w/demo)\r\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s\r\n     Running unittests src/lib.rs (target/debug/deps/demo-0a1b2c3d4e5f6071)\r\n\r\nrunning 2 tests\r\ntest tests::passes ... ok\r\ntest tests::fails ... FAILED\r\n\r\nfailures:\r\n\r\n---- tests::fails stdout ----\r\nthread 'tests::fails' panicked at src/lib.rs:9:9:\r\n  test not_a_result ... FAILED\r\n\r\nfailures:\r\n    tests::fails\r\n\r\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\r\n\r\n     Running tests\\it\\main.rs (target\\debug\\deps\\it-1122334455667788.exe)\r\n\r\nrunning 1 test\r\ntest api::rejects ... FAILED\r\n\r\ntest result: FAILED. 0 passed; 1 failed\r\n   Doc-tests demo\r\n\r\nrunning 1 test\r\ntest src/lib.rs - add (line 3) ... FAILED\r\n\r\ntest result: FAILED. 0 passed; 1 failed\r\n";
+
+#[cfg(unix)]
+#[test]
+fn the_rust_extractor_names_unit_integration_and_doc_test_failures() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let (code, stderr, failing) = extracted("rust", "test.log", Some(CARGO_LOG));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        failing.as_deref(),
+        Some("demo::tests::fails\nit::api::rejects\ndemo (doc)::src/lib.rs - add (line 3)\n")
+    );
+    // A compile error has no FAILED line: the report exists and is empty.
+    let (code, stderr, failing) = extracted(
+        "rust",
+        "test.log",
+        Some("error[E0425]: cannot find value `x` in this scope\nerror: could not compile `demo` (lib test) due to 1 previous error\n"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(failing.as_deref(), Some(""));
+    // No log, no report, and the stale one is gone.
+    let (code, _, failing) = extracted("rust", "test.log", None);
+    assert_eq!((code, failing), (0, None));
+}
+
+const GO_JSON: &str = r#"{"Time":"2026-12-16T10:00:00Z","Action":"start","Package":"ex.com/a"}
+{"Time":"2026-12-16T10:00:00Z","Action":"run","Package":"ex.com/a","Test":"TestParent"}
+{"Time":"2026-12-16T10:00:00Z","Action":"output","Package":"ex.com/a","Test":"TestParent","Output":"{\"Action\":\"fail\",\"Package\":\"fake\",\"Test\":\"Fake\"}\n"}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/a","Test":"TestParent/child","Elapsed":0}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/a","Test":"TestParent","Elapsed":0}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/a","Elapsed":0.01}
+{"Time":"2026-12-16T10:00:00Z","Action":"pass","Package":"ex.com/b","Test":"TestOk","Elapsed":0}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/b","Test":"TestPassParent/sub","Elapsed":0}
+{"Time":"2026-12-16T10:00:00Z","Action":"pass","Package":"ex.com/b","Test":"TestPassParent","Elapsed":0}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/b","Elapsed":0}
+{"ImportPath":"ex.com/c [ex.com/c.test]","Action":"build-output","Output":"c.go:3:1: syntax error\n"}
+{"ImportPath":"ex.com/c [ex.com/c.test]","Action":"build-fail"}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/c","Elapsed":0,"FailedBuild":"ex.com/c [ex.com/c.test]"}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/d","Test":"TestQuote/say \"hi\" <","Elapsed":0}
+{"Time":"2026-12-16T10:00:00Z","Action":"fail","Package":"ex.com/d","Elapsed":0}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn the_go_extractor_names_tests_subtests_and_build_failures() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let (code, stderr, failing) = extracted("go", "go-test.json", Some(GO_JSON));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        failing.as_deref(),
+        Some("ex.com/a.TestParent/child\nex.com/b.TestPassParent/sub\nex.com/d.TestQuote/say \"hi\" <\nex.com/c\n")
+    );
+    let (code, _, failing) = extracted("go", "go-test.json", None);
+    assert_eq!((code, failing), (0, None));
+}
+
+const JUNIT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="5">
+<testcase classname="tests.test_a" name="test_ok" time="0.01"/>
+<testcase classname="tests.test_a" name="test_bad" time="0.01"><failure message="assert 1 == 2">trace</failure></testcase>
+<testcase classname="tests.test_a" name="test_err" time="0.01"><error message="boom">trace</error></testcase>
+<testcase classname="" name="tests/test_broken.py" time="0"><error message="collection failure">trace</error></testcase>
+<testcase classname="tests.test_a" name="test_skip"><skipped message="why"/></testcase>
+</testsuite></testsuites>
+"#;
+
+#[cfg(unix)]
+#[test]
+fn the_python_extractor_names_failures_errors_and_collection_errors() {
+    if tool_absent("bash") || tool_absent("python3") {
+        return;
+    }
+    let (code, stderr, failing) = extracted("python", "junit.xml", Some(JUNIT));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        failing.as_deref(),
+        Some("tests.test_a::test_bad\ntests.test_a::test_err\ntests/test_broken.py\n")
+    );
+    let (code, stderr, failing) = extracted("python", "junit.xml", Some("<testsuites><testcase"));
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("failing tests python: cannot read .ci/junit.xml"),
+        "{stderr}"
+    );
+    assert_eq!(failing, None, "a parse failure leaves no report");
+    let (code, _, failing) = extracted("python", "junit.xml", None);
+    assert_eq!((code, failing), (0, None));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_python_extractor_without_python3_says_so() {
+    use std::os::unix::fs::symlink;
+    if tool_absent("bash") {
+        return;
+    }
+    let script = between(
+        &template_of("github", "python"),
+        "greengate failing tests python",
+    );
+    let dir = scratch("extract-no-python");
+    std::fs::create_dir_all(dir.join(".ci")).unwrap();
+    std::fs::write(dir.join(".ci/junit.xml"), JUNIT).unwrap();
+    // A PATH with `rm` and nothing else, so `python3` is not found.
+    let bin = scratch("extract-no-python-bin");
+    let rm = Command::new("sh")
+        .args(["-c", "command -v rm"])
+        .output()
+        .unwrap();
+    symlink(String::from_utf8_lossy(&rm.stdout).trim(), bin.join("rm")).unwrap();
+    let out = step(&script, &dir, &[("PATH", bin.to_str().unwrap())]);
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+    let _ = std::fs::remove_dir_all(&bin); // best-effort cleanup
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("python3 not found: needed to read .ci/junit.xml"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_js_extractor_makes_one_id_of_a_name_with_line_breaks() {
+    if tool_absent("bash") || tool_absent("node") {
+        return;
+    }
+    let dir = scratch("extract-js");
+    let real = dir.canonicalize().unwrap();
+    let report = format!(
+        r#"{{"testResults":[{{"name":"{root}/app/a.test.ts","status":"failed","assertionResults":[{{"fullName":"adds\nup\r\tnow","status":"failed"}},{{"fullName":"fine","status":"passed"}}]}},{{"name":"{root}/app/b.test.ts","status":"failed","assertionResults":[]}},{{"name":"{root}/app/c.test.ts","status":"passed","assertionResults":[]}}]}}"#,
+        root = real.display()
+    );
+    let script = between(&template_of("github", "js"), "greengate failing tests js");
+    std::fs::create_dir_all(dir.join(".ci")).unwrap();
+    std::fs::write(dir.join(".ci/test-report.json"), report).unwrap();
+    let out = step(&script, &dir, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".ci/failing.txt")).unwrap(),
+        "app/a.test.ts > adds up now\napp/b.test.ts\n"
+    );
+    std::fs::write(dir.join(".ci/test-report.json"), "{not json").unwrap();
+    let out = step(&script, &dir, &[]);
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("failing tests js: cannot read .ci/test-report.json"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!dir.join(".ci/failing.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+/// The extractor and the labeller as the label step runs them, one script:
+/// with no test log the step says so instead of ending early.
+#[cfg(unix)]
+#[test]
+fn a_step_with_no_test_output_labels_it_instead_of_ending() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let text = template_of("github", "rust");
+    let script = format!(
+        "{}{}",
+        between(&text, "greengate failing tests rust"),
+        between(&text, "greengate main-tests labels")
+    );
+    let dir = scratch("extract-and-label");
+    ids(&dir, &["stale"]);
+    let run = labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    assert!(
+        run.status
+            .contains("no report (test step failure); see the run summary"),
+        "{}",
+        run.status
+    );
+    assert_eq!(run.output, "save=false\n");
+    std::fs::write(dir.join(".ci/test.log"), CARGO_LOG).unwrap();
+    let run = labelled(&script, &dir, "bbbbbbb2222222", "failure");
+    assert!(
+        run.stdout
+            .contains("new (no baseline): demo::tests::fails\n"),
+        "{}",
+        run.stdout
+    );
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
 }

@@ -1,0 +1,47 @@
+rm -f .ci/failing.txt
+if [ -f .ci/test.log ]; then
+  gg_failing=$(mktemp .ci/.failing.XXXXXX)
+  if ! awk '
+  function clean(s) {
+    gsub(/[\001-\037\177]+/, " ", s)
+    sub(/^ +/, "", s)
+    sub(/ +$/, "", s)
+    return s
+  }
+  { gsub(/\r/, "") }
+  /^[ \t]*Running .*\)[ \t]*$/ {
+    path = $0
+    sub(/[ \t]+$/, "", path)
+    sub(/\)$/, "", path)
+    open = 0
+    for (i = length(path); i > 0; i--) {
+      if (substr(path, i, 1) == "(") { open = i; break }
+    }
+    path = substr(path, open + 1)
+    sub(/.*\//, "", path)
+    sub(/.*\\/, "", path)
+    sub(/\.exe$/, "", path)
+    sub(/-[0-9a-f]+$/, "", path)
+    target = path
+    next
+  }
+  /^[ \t]*Doc-tests / {
+    target = $0
+    sub(/^[ \t]*Doc-tests +/, "", target)
+    sub(/[ \t]+$/, "", target)
+    target = target " (doc)"
+    next
+  }
+  /^test .* \.\.\. FAILED$/ {
+    name = $0
+    sub(/^test /, "", name)
+    sub(/ \.\.\. FAILED$/, "", name)
+    if (target == "") print clean(name)
+    else print clean(target "::" name)
+  }' .ci/test.log > "$gg_failing"; then
+    rm -f "$gg_failing"
+    echo "failing tests rust: cannot read .ci/test.log" >&2
+    exit 1
+  fi
+  mv "$gg_failing" .ci/failing.txt
+fi

@@ -96,10 +96,11 @@ laptop warns when it drifts from what CI runs.
 
 ## Keeping the marked blocks in step
 
-Parts of the JS templates are meant to be copied verbatim into your own
-workflows: the project-mode reader, the pull-request mode step, the red-main
-labels, the release evidence, the verified-gate decision and the `sign` job's
-last step. Each sits between two marker lines:
+Parts of the templates are meant to be copied verbatim into your own
+workflows: the project-mode reader, the pull-request mode step, the
+`main-tests` labeller and the extractor of each language's failing test ids,
+the release evidence, the verified-gate decision and the `sign` job's last
+step. Each sits between two marker lines:
 
 ```
 # >>> greengate pull-request mode (keep every copy identical)
@@ -116,9 +117,13 @@ greengate ci-snippets           # rewrites the differing bodies in place
 greengate ci-snippets --root ../other-repo
 ```
 
-The six names are `project mode`, `pull-request mode`, `red-main labels`,
-`release evidence`, `sign evidence` and `verified gate`; `greengate
-ci-snippets --help` lists them. A name this greengate does not know is warned
+The eleven names are `failing tests go`, `failing tests js`, `failing tests
+python`, `failing tests rust`, `main-tests labels`, `project mode`,
+`pull-request mode`, `red-main labels`, `release evidence`, `sign evidence`
+and `verified gate`; `greengate ci-snippets --help` lists them, one per line.
+`red-main labels` is deprecated: no template marks it any more, it stays
+embedded so a copy that already carries it keeps matching, and it is removed
+after ticket-vision migrates (t05). A name this greengate does not know is warned
 about and counted, never a difference: a newer template may carry a name an
 older binary predates. A rewrite validates every file first, then replaces each
 file whole (a temporary file in the same directory, renamed over the original),
@@ -170,7 +175,8 @@ still declares it.
 
 A repository whose `greengate.conf` says `set mode rnd` (decisions ADR-0094,
 [custom checks](custom-checks.md)) drops the test gates on the laptop, and
-the JS templates move the proof to main:
+every template (Rust, Go, Python and JS, on GitHub and on Forgejo) carries
+the `mode` job and moves the proof to main:
 
 - **A pull request** runs only the `mode` job. It reads the mode from the
   base branch and from the head; it is `rnd` only when both say so, so a
@@ -180,18 +186,21 @@ the JS templates move the proof to main:
   with the command to run. That status is the pull request's green. The run
   summary names what it leaves to main.
 - **A push to main** runs every step, with no attestation skip. The test
-  step writes vitest's JSON report; a labelling step compares its failing
-  test ids with the previous main run's list (an actions cache entry,
+  step runs the suite once and keeps its raw output under `.ci/`; a label
+  step turns that output into failing test ids, compares them with the
+  previous main run's list (an actions cache entry,
   `rnd-main-failures-<sha>`), labels each `new since <sha>`, `still failing
   since <sha>` or `new (no baseline)`, and posts the status
   `greensummit/main-tests`: `main green`, or `red main since <sha>: <ids>`.
   The next agent that merges reads it and files it; nothing blocks the
-  merge (`ci.red-rnd-main-is-fixed-forward`). When the `js` job succeeded,
-  the `sign` job signs the gate `ci-main-js` for main's tree with the CI
-  key (see [Signing main's evidence](#signing-mains-evidence)); a red main
-  signs nothing.
-- **A `v*` tag** re-runs no test (`release.prerequisite-evidence`,
-  ADR-0041). The `js` job is skipped, and the `evidence` job fetches main's
+  merge (`ci.red-rnd-main-is-fixed-forward`). In the JS templates, when the
+  `js` job succeeded, the `sign` job signs the gate `ci-main-js` for main's
+  tree with the CI key (see [Signing main's evidence](#signing-mains-evidence));
+  a red main signs nothing.
+- **A `v*` tag** in the Rust, Go and Python templates still runs the whole
+  suite: they have no `sign` or `evidence` job, and nothing else would test
+  the tagged tree. In the JS templates it re-runs no test
+  (`release.prerequisite-evidence`, ADR-0041). The `js` job is skipped, and the `evidence` job fetches main's
   last 50 commits and looks, on main's first-parent line, for a commit with
   the tagged tree whose `greensummit/main-tests` status is `success`. A
   merge commit shares its tree with the pull request's head, so a tag on
@@ -213,23 +222,58 @@ the JS templates move the proof to main:
   second slot for main's run. `audit` still runs, blocking. A job you add
   to publish what ships needs `evidence`.
 
+The context a branch rule requires in `rnd` is `greensummit/push-gate`, the
+status the `mode` job posts: the jobs it skips never report, so a rule that
+names one of them would wait forever.
+
+What each language's test step leaves for the label step, and the extractor
+that reads it (`.ci/failing.txt` is its output, one id per line; an extractor
+removes it first, writes it through a temporary file renamed into place, and
+exits non-zero with `failing tests <lang>: cannot read <path>` when it cannot
+parse its input):
+
+| template | test step writes | extractor | an id is |
+|---|---|---|---|
+| Rust | `.ci/test.log` (`cargo test --no-fail-fast`, no colour) | `failing tests rust` (awk) | `<binary>::<test>`, or `<crate> (doc)::<test>` for a doc test |
+| Go | `.ci/go-test.json` (`go test -json`) | `failing tests go` (awk) | `<package>.<test>`; a test whose subtest failed is dropped; `<package>` for a package that failed to build |
+| Python | `.ci/junit.xml` (`pytest --junitxml`) | `failing tests python` (python3) | `<classname>::<name>`, or `<name>` for a collection error |
+| JS | `.ci/test-report.json` (vitest JSON) | `failing tests js` (node) | `<file> > <full name>`, or the file when it failed with no failed assertion |
+
+The Go extractor needs Go 1.24 or later: from that release a package that
+fails to build is a JSON event, and before it the build error is plain text
+the extractor cannot name. The Python extractor says `python3 not found:
+needed to read .ci/junit.xml` and exits non-zero where `python3` is absent.
+
+The labeller, `main-tests labels`, is POSIX `sh` and `awk` under `LC_ALL=C`
+(no node, no jq), so its lengths and cuts count bytes. It reads
+`.ci/failing.txt` (absent means no report: `no report (test step <outcome>);
+see the run summary`) and the baseline file `.ci/baseline/failing.tsv`, which
+holds `sha<TAB><sha>`, `red_since<TAB><sha or ->`, then one
+`<id><TAB><since-sha>` line per failing id. It writes `.ci/status.json` and
+the baseline through temporary files renamed into place, and only then
+writes `save=true` to `GITHUB_OUTPUT`. The description is cut to 140 bytes
+without ending inside a UTF-8 sequence. An older `failures.json` baseline is
+not read: the first run after the switch says `new (no baseline)` once, and
+the save removes the old file.
+
 The jobs need `statuses: write`. On Forgejo the automatic token must be
 allowed to post commit statuses. A pull request from a fork gets a
 read-only token, so its status post fails with HTTP 403 and it has no
 green until a maintainer pushes its head, through `greengate land`, to a
 branch of the base repository. A baseline the cache evicted (GitHub keeps an unused entry
-seven days) labels every failing id `new (no baseline)`. Main runs queue
-one at a time per ref, and a run still waiting when a newer push arrives is
-replaced by it: that skipped commit gets no `greensummit/main-tests`, and the
-next run's labels compare with the last run that finished.
+seven days) gives one `new (no baseline)` run, then the new entry takes
+over. Main runs queue one at a time per ref, and a run still waiting when a
+newer push arrives is replaced by it: that superseded pending run posts no
+`greensummit/main-tests` status, and the next run's labels compare with the
+last run that finished.
 
 `greengate list` prints the mode in effect and, when the manifest is not
 trusted, the mode it declares; `greengate list --json` carries both, as
 `"mode"` and `"mode_declared"` (`null` when no mode is declared), additive
-fields of `greengate-list-v1`. The mode snippet, the labelling script and
-the release-evidence snippet sit between `# >>>` and `# <<<` markers and
-are copied verbatim; greengate's own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
-the mode for now: each other stack needs its own failure-id extraction.
+fields of `greengate-list-v1`. The mode snippet, the extractors, the
+labelling script and the release-evidence snippet sit between `# >>>` and
+`# <<<` markers and are copied verbatim; greengate's own tests run them
+(`tests/it/ci_templates.rs`).
 
 ### Signing main's evidence
 

@@ -11,7 +11,7 @@
 //! ```
 //!
 //! The binary embeds each body (`templates/ci-snippets/<slug>.txt`, held equal
-//! to both `js.yaml` templates by a test) and compares it with the copy. The
+//! to the templates that mark it by a test) and compares it with the copy. The
 //! body is compared after removing the common indentation of its non-blank
 //! lines and the trailing whitespace of each line, `\r` included. The marker
 //! syntax and the names in [`SNIPPETS`] are public: a consumer's files depend
@@ -35,7 +35,30 @@ pub struct Snippet {
 
 /// THE table: the one source of the known names, for the unknown-name
 /// warning, `--help` and the tests. Alphabetical, as the warning prints it.
-pub const SNIPPETS: [Snippet; 6] = [
+/// `red-main labels` is deprecated: no template marks it, and it stays here
+/// so a copy that already carries it still matches (removed after
+/// ticket-vision moves to `main-tests labels`).
+pub const SNIPPETS: [Snippet; 11] = [
+    Snippet {
+        name: "failing tests go",
+        body: include_str!("../templates/ci-snippets/failing-tests-go.txt"),
+    },
+    Snippet {
+        name: "failing tests js",
+        body: include_str!("../templates/ci-snippets/failing-tests-js.txt"),
+    },
+    Snippet {
+        name: "failing tests python",
+        body: include_str!("../templates/ci-snippets/failing-tests-python.txt"),
+    },
+    Snippet {
+        name: "failing tests rust",
+        body: include_str!("../templates/ci-snippets/failing-tests-rust.txt"),
+    },
+    Snippet {
+        name: "main-tests labels",
+        body: include_str!("../templates/ci-snippets/main-tests-labels.txt"),
+    },
     Snippet {
         name: "project mode",
         body: include_str!("../templates/ci-snippets/project-mode.txt"),
@@ -81,13 +104,14 @@ const CLOSE_PREFIX: &str = "# <<< greengate ";
 const OLD_SENTENCE: &str = "deferred to main:";
 const SENTENCE_VARIABLE: &str = "DEFERRED_TO_MAIN";
 
-/// The known names, comma-separated, as the warning and `--help` print them.
+/// The known names, one per line and indented, as the warning and `--help`
+/// print them, so that none of them wraps at 80 columns.
 pub fn known_names() -> String {
     SNIPPETS
         .iter()
-        .map(|s| s.name)
+        .map(|s| format!("  {}", s.name))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join("\n")
 }
 
 /// What `greengate ci-snippets --help` prints.
@@ -108,7 +132,7 @@ pub fn help() -> String {
          \x20 --root <dir>   the repository root (default: the current repository)\n\
          \x20 -h, --help     this text\n\
          \n\
-         known names: {names}\n\
+         known names:\n{names}\n\
          \n\
          exit codes:\n\
          \x20 0  every block matches, or was rewritten\n\
@@ -565,7 +589,7 @@ pub fn run(root: &Path, mode: Mode, out: &mut impl Write, err: &mut impl Write) 
         emit(
             err,
             format_args!(
-                "warning: this {BIN} knows: {}; a typo is the usual cause",
+                "warning: this {BIN} knows:\n{}\na typo is the usual cause",
                 known_names()
             ),
         );
