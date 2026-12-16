@@ -190,6 +190,14 @@ Piloted: run the Rust extractor and labeller over a real
 `cargo test --no-fail-fast` log of a scratch crate with one failing test,
 and the Go one over a real `go test -json` run, when go is installed.
 
+### Observed (Phase 1)
+
+- `cargo test -p greengate --test it ci_` → all pass → 84 passed, 0 failed (applied candidate, 2026-12-16).
+- `cargo test -p greengate-runtime ci_snippets` → pass → pass.
+- Rust pilot: scratch crate with a failing unit test and a failing integration test, the template's exact `cargo test … | tee .ci/test.log` command, then `failing tests rust` and `main-tests labels` twice → ids `pilot::tests::breaks`, `it::integ_fails`, `new (no baseline)` then `still failing since aaaaaaa`, `save=true`, `failing.tsv` written → as expected.
+- Go pilot (relais worker, Go 1.27.5): a failing subtest and a package build failure → `ex.com/p.TestA/s`, `ex.com/p/bad` → as expected.
+- Full suite under relais verification: 1003 passed, 5 failed, the same five `ship::` netrc/forgejo tests that fail on the base tree on this host (985 passed, 5 failed) → no regression.
+
 ## Decision log
 
 - 2026-12-16 — Rollback trigger: a main whose tests pass posting `main-tests` as failure with `no report` or `no failing test id` in any of the first 3 main runs of the first migration (t03 to t06); that ticket reports it. Rollback is a revert of the Phase 1 PR. The baseline cache written meanwhile (`failing.tsv`, with `failures.json` removed) is unread by the old JS labeller, so the first main run afterwards says `new (no baseline)` once; no data is lost.
@@ -204,5 +212,8 @@ and the Go one over a real `go test -json` run, when go is installed.
   copies stay in step through `ci-snippets`.
 - 2026-12-16 — The Python extractor uses `python3` (present wherever pytest
   runs) instead of parsing XML in awk.
+
+- 2026-12-16 — Implementation went through relais run-662c2236cbe31-11606; it was cancelled at its wall time after hours in the host's verify queue, its only red check being the five base-red `ship::` tests. Its candidate (unchanged by the repair attempt) is salvaged as this commit and verified by hand above.
+
 
 <!-- panel: repos=greengate adds=contract reviewers=backend,lang:rust,platform,tui,unix,architect,po,codex body-sha=c8423c59dcad -->
