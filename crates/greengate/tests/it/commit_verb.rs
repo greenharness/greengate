@@ -82,6 +82,7 @@ fn a_bad_subject_is_refused_before_anything_is_staged() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_rejecting_hook_exits_11_and_head_stays() {
     let r = seeded();
     let hook = r.path(".git/hooks/pre-commit");
