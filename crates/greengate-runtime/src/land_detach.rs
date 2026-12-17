@@ -8,8 +8,8 @@
 
 use crate::json_read::{self, Value};
 use crate::land::{
-    finish, lock_held, now_nanos, receipt_body, receipt_dir, short, shown_ref, verdict_word,
-    write_atomic, Meta, Options, Report, Status,
+    finish, lock_held, now_nanos, quoted, receipt_body, receipt_dir, shell_word, short, shown_ref,
+    verdict_word, write_atomic, Meta, Options, Report, Status,
 };
 use crate::names::BIN;
 use crate::posix_signal::{libc_pipe, libc_read, libc_signal, libc_write, SIGHUP, SIGINT, SIGTERM};
@@ -26,8 +26,6 @@ const LAUNCH_LOCK_BUDGET: Duration = Duration::from_secs(10);
 /// Exit code of `--wait` when the worker died without finalizing: a
 /// refusal, as the plan says; the died lines tell it apart.
 const WORKER_DIED: i32 = 1;
-
-use crate::land::{quoted, shell_word};
 
 fn wait_command(receipt: &Path) -> String {
     format!("{BIN} land --wait {}", quoted(&receipt.to_string_lossy()))
@@ -590,38 +588,48 @@ fn wait_rerun(receipt: &str, cap_s: u64) -> String {
     line
 }
 
-/// The one `--json` object of ADR-0114 section 4. `detail` is the verb's own.
-#[allow(clippy::too_many_arguments)]
-fn json_object(
-    receipt: &str,
-    state: &str,
+/// What the `--json` object of ADR-0114 section 4 says; `detail` is the
+/// verb's own, already-escaped members.
+struct Object<'a> {
+    receipt: &'a str,
+    state: &'a str,
     exit: i32,
     elapsed_s: u64,
     cap_s: u64,
     polls: u32,
-    detail: &str,
-    rerun: Option<&str>,
-) -> String {
+    detail: &'a str,
+    rerun: Option<&'a str>,
+}
+
+fn json_object(o: &Object) -> String {
     use crate::json::escape;
-    let rerun = rerun.map_or(String::new(), |r| format!(",\"rerun\":\"{}\"", escape(r)));
+    let rerun = o
+        .rerun
+        .map_or(String::new(), |r| format!(",\"rerun\":\"{}\"", escape(r)));
     format!(
-        "{{\"verb\":\"greengate land --wait\",\"target\":\"{}\",\"state\":\"{state}\",\"exit\":{exit},\"elapsed_s\":{elapsed_s},\"cap_s\":{cap_s},\"polls\":{polls},\"detail\":{{{detail}}}{rerun}}}",
-        escape(receipt)
+        "{{\"verb\":\"greengate land --wait\",\"target\":\"{}\",\"state\":\"{}\",\"exit\":{},\"elapsed_s\":{},\"cap_s\":{},\"polls\":{},\"detail\":{{{}}}{rerun}}}",
+        escape(o.receipt),
+        o.state,
+        o.exit,
+        o.elapsed_s,
+        o.cap_s,
+        o.polls,
+        o.detail
     )
 }
 
 /// A usage error of `--wait` once `--json` was parsed: the object too.
 pub(crate) fn usage_json(receipt: &str, why: &str) -> String {
-    json_object(
+    json_object(&Object {
         receipt,
-        "error",
-        2,
-        0,
-        crate::ship_run::DEFAULT_WAIT_SECONDS,
-        0,
-        &format!("\"why\":\"{}\"", crate::json::escape(why)),
-        None,
-    )
+        state: "error",
+        exit: 2,
+        elapsed_s: 0,
+        cap_s: crate::ship_run::DEFAULT_WAIT_SECONDS,
+        polls: 0,
+        detail: &format!("\"why\":\"{}\"", crate::json::escape(why)),
+        rerun: None,
+    })
 }
 
 /// Sleeps `how_long` (nominal time, shortened by the test clock), in slices,
@@ -740,16 +748,16 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
         let rerun_field = stops.then_some(rerun.as_str());
         println!(
             "{}",
-            json_object(
+            json_object(&Object {
                 receipt,
                 state,
                 exit,
                 elapsed_s,
                 cap_s,
                 polls,
-                &detail,
-                rerun_field
-            )
+                detail: &detail,
+                rerun: rerun_field,
+            })
         );
     }
     if stops {
@@ -911,21 +919,23 @@ mod tests {
 
     #[test]
     fn the_json_object_has_the_contract_keys() {
-        let line = json_object(
-            "/t/r",
-            "pending",
-            75,
-            540,
-            540,
-            31,
-            "\"status\":\"running\"",
-            Some("x y"),
-        );
+        let mut object = Object {
+            receipt: "/t/r",
+            state: "pending",
+            exit: 75,
+            elapsed_s: 540,
+            cap_s: 540,
+            polls: 31,
+            detail: "\"status\":\"running\"",
+            rerun: Some("x y"),
+        };
+        let line = json_object(&object);
         assert_eq!(
             line,
             "{\"verb\":\"greengate land --wait\",\"target\":\"/t/r\",\"state\":\"pending\",\"exit\":75,\"elapsed_s\":540,\"cap_s\":540,\"polls\":31,\"detail\":{\"status\":\"running\"},\"rerun\":\"x y\"}"
         );
-        assert!(!json_object("r", "ok", 0, 1, 540, 1, "", None).contains("rerun"));
+        object.rerun = None;
+        assert!(!json_object(&object).contains("rerun"));
     }
 
     /// `land --wait` exits with the code of the receipt's word; a word this

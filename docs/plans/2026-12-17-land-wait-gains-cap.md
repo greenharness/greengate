@@ -39,9 +39,10 @@ wait. Rules: `reliability.every-wait-is-bounded`,
 - **Last line:** at 75, 130 and 143, `rerun: greengate land --wait '<receipt>'`
   (plus `--max-wait N` when not 540) is last on stderr. The dead-worker line
   `rerun: greengate land --detach …` stays as it is (exit 1, above).
-- **Progress and stop lines (ADR-0114 section 5):** one stderr line per state
-  change, at most one per 30 s, never on stdout; on a signal one line saying
-  the wait stopped, then `rerun:`.
+- **Progress and stop lines (ADR-0114 section 5):** a receipt has one state
+  change, running to final, and the wait ends on it, so no mid-wait progress
+  line exists beyond the first `waiting on` line; on a signal or at the cap one
+  line says the wait stopped, then `rerun:`.
 - **`--json`:** one object: verb, target, state, exit, elapsed_s, cap_s, polls,
   detail (status, verdict, log), rerun. 0 is `ok`, 75 `pending`, 130 and 143
   `stopped`, every other land code `error` (`exit` is the authority). In json
@@ -59,7 +60,8 @@ A `follow` loop with injected clock, pause, read and signal, so unit tests run
 without sleeping. The real pause is sliced like ship's (`SIGNAL_SLICE`) and
 checks `RECEIVED_SIGNAL`, because a sleep resumes after EINTR;
 `RECEIVED_SIGNAL` and `install_signal_handlers` become `pub(crate)`. The
-lock-free re-read stays inside one poll and keeps its pause, and the
+lock-free re-read (the worker may have finalized between the read and the
+lock) is immediate and part of the same poll, no pause, and the
 died-worker check (exit 1) runs before the cap check; `wait` wires it to the receipt, the monotonic clock and the
 ship signal handlers. `jittered` becomes `pub(crate)`.
 
