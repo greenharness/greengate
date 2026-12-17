@@ -112,6 +112,8 @@ keys:
     description: How a branch is pushed and the remote ref proven to have moved
   cli.ship-verb:
     description: How a pull request is waited on, merged pinned to the judged head, and the live checkout fast-forwarded
+  cli.ship-wait-contract:
+    description: How long `ship` waits, which exits end it, the re-run line, and the shape of its --json object, under the shared wait contract
   cli.ci-wait-verb:
     description: How a CI run or a commit's checks are waited on under the shared wait contract, and the failing job named
   hooks.runner-stamps:
