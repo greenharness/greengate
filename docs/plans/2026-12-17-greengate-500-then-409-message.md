@@ -3,8 +3,15 @@ status: open
 branch: prog/follow-ups/f256-greengate-500-then-409-reported-lost
 repos: [greengate]
 ticket: decisions:follow-ups/f256-greengate-500-then-409-reported-lost
+plan-id: p-01MA1SY1CRD4XWNTDEJ51DA3YC
 ---
 # publish-npm.sh: keep the 500-then-409 outcome, write why
+
+## Review panel
+
+none — approve if keeping the outcome and writing why is enough.
+📍 greengate · 1 phase · next: Phase 1. Panel: backend (sonnet-5-5).
+**Verdicts:** 2 approve-with-changes; 2 carried (cite script lines, comment may already say it).
 
 ## Goal
 
@@ -26,13 +33,26 @@ Keep the current outcome; no script change.
 - A 500 then 409 is indistinguishable from a plain 409: same tarball, same
   Sigstore answer, and only the registry's listing tells them apart.
 - Publishing without provenance to rescue the version stays refused (f59).
+- Before writing the comment, confirm the 4 x 10 s read, `timeout-minutes: 30` and the 409 wording against `scripts/publish-npm.sh` and the workflow file, and cite their `file:line` in the PR.
 - Unreadable registry stays a separate "re-run, no new version needed" path.
 
-## Phase 1
+## Phases
+
+### Phase 1
 
 - [ ] `scripts/test_publish_npm.sh`: replace the comment on the "500 then 409"
   case with the reason above. No assertion changes.
 
+## Non-goals
+
+No change to `scripts/publish-npm.sh` behaviour or messages.
+
+## Code review
+- greengate: none — comment only
+
 ## Verification
 
-`sh scripts/test_publish_npm.sh` and `dash scripts/test_publish_npm.sh` pass.
+- `sh scripts/test_publish_npm.sh` and `dash scripts/test_publish_npm.sh`: input is the existing "500 then 409" case; expected is exit 0 with the same number of cases passing as on `main`; actual is recorded in the PR.
+- `git diff -U0 -- scripts/test_publish_npm.sh | grep '^[+-][^+-]' | grep -v '^[+-][[:space:]]*#'` prints nothing, so only comment lines changed. `git diff --stat` shows no change to `scripts/publish-npm.sh`.
+
+<!-- panel: repos=greengate reviewers=backend body-sha=c0aca3d2f696 -->
