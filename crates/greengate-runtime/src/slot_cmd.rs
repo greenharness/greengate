@@ -1,17 +1,17 @@
 //! `amont slot run` and `amont slots` (ADR-0014): the host slots for any
 //! command, and who holds them.
 //!
-//! `amont slot run [--weight N] [--max-wait S | --now | --detach] -- <cmd…>` waits for a
+//! `amont slot run [--weight N] [--wait S | --now | --detach] [--json] -- <cmd…>` waits for a
 //! slot, runs the command with `GREENHARNESS_HOST_SLOT=held:<lease>` (a nested
 //! one passes the inherited marker through), passes its exit
 //! status through and frees the slot when the command exits. The wrapper
 //! alone holds the slot: its descriptors are close-on-exec, so a daemon the
 //! command leaves behind never keeps it. A wait ends, with exit 75 and nothing
-//! run, when `--max-wait` runs out (default 90 s, under Claude Code's 120 s
+//! run, when `--wait` (alias `--max-wait`) runs out (default 90 s, under the 570 s cap
 //! Bash timeout); a wait has no stall window (ADR-0022). `--now`
 //! skips the queue up front: the command runs at once, unqueued, journalled
 //! `now`. `--detach` queues the same run as a worker (its own process group,
-//! SIGHUP ignored, `--max-wait` 1800) and returns 0 with its log path (t39).
+//! SIGHUP ignored, `--wait` 1800) and returns 0 with its log path (t39).
 //!
 //! The run ends with its parent. It reads its parent's pid at the top of
 //! [`slot_command`] and, while it waits and while the command runs, notices
@@ -26,7 +26,7 @@
 //! and a harness that starts the run with SIGHUP ignored turns the watch off
 //! the same way. A parent that dies before the first read goes unnoticed.
 //!
-//! Exit codes: the command's status; 75 when `--max-wait` runs out; 74 when
+//! Exit codes: the command's status; 75 when `--wait` runs out (the last stderr line is then `rerun: <command>`); 74 when
 //! the queue fails; 129 when the parent exited while the run waited; 128 plus
 //! the signal when the command was stopped, or when the run itself was
 //! signalled while it waited.
@@ -73,6 +73,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy)]
 struct Watch {
     parent: Option<i32>,
+    /// This run's own SIGINT handler is installed (it was not ignored at the
+    /// start): only then does [`Watch::restore_interrupt`] put the default back.
+    caught_interrupt: bool,
 }
 
 /// Why the run ends early.
@@ -112,7 +115,7 @@ impl Stop {
 fn signal_name(sig: i32) -> String {
     match sig {
         SIGHUP => "SIGHUP".to_string(),
-        2 => "SIGINT".to_string(),
+        SIGINT => "SIGINT".to_string(),
         9 => "SIGKILL".to_string(),
         SIGTERM => "SIGTERM".to_string(),
         other => format!("signal {other}"),
@@ -124,7 +127,10 @@ impl Watch {
     /// wait). `parent_at_start` was read at the top of [`slot_command`].
     #[cfg(not(unix))]
     fn start(_parent_at_start: i32) -> Watch {
-        Watch { parent: None }
+        Watch {
+            parent: None,
+            caught_interrupt: false,
+        }
     }
 
     #[cfg(unix)]
@@ -141,12 +147,14 @@ impl Watch {
         }
         // SIGINT ends a wait the same way (130, with the rerun line). A
         // background job of a non-interactive shell has it ignored: that stays.
-        if !signal_ignored(SIGINT) {
+        let caught_interrupt = !signal_ignored(SIGINT);
+        if caught_interrupt {
             // SAFETY: the handler only stores into an atomic.
             unsafe { libc_signal(SIGINT, on_stop_signal as *const () as usize) };
         }
         Watch {
             parent: (parent_at_start != 1 && !hangup_ignored).then_some(parent_at_start),
+            caught_interrupt,
         }
     }
 
@@ -155,7 +163,7 @@ impl Watch {
     /// caught it.
     #[cfg(unix)]
     fn restore_interrupt(self) {
-        if STOPPED_BY.load(Ordering::SeqCst) != SIGINT {
+        if self.caught_interrupt {
             // SAFETY: restores the default disposition.
             unsafe { libc_signal(SIGINT, SIG_DFL) };
         }
@@ -340,9 +348,9 @@ fn usage_error(json: bool, message: &str) -> i32 {
 
 /// [`usage_error`] with one indented line of advice after the message.
 fn usage_error_hint(json: bool, message: &str, hint: Option<&str>) -> i32 {
-    eprintln!("{BIN}: {message}");
+    say_err(&format!("{BIN}: {message}"));
     if let Some(hint) = hint {
-        eprintln!("  {hint}");
+        say_err(&format!("  {hint}"));
     }
     WaitEnd {
         json,
@@ -385,7 +393,10 @@ fn jittered(interval: Duration) -> Duration {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos());
-    interval.mul_f64(0.8 + 0.4 * f64::from(nanos % 1000) / 1000.0)
+    // The clock may tick in whole microseconds: mix in the pid so that
+    // waiters started together still differ.
+    let spread = (nanos / 1000).wrapping_add(std::process::id().wrapping_mul(2_654_435_761)) % 1000;
+    interval.mul_f64(0.8 + 0.4 * f64::from(spread) / 1000.0)
 }
 
 /// Exit status for "the host stayed busy; nothing ran" (EX_TEMPFAIL).
@@ -534,7 +545,7 @@ pub fn slot_command(args: &[OsString]) -> i32 {
         Some("promote") => promote(&own[1..], cmd),
         _ => {
             eprintln!(
-                "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now | --detach] -- <command…>"
+                "{BIN}: usage: {BIN} slot run [--weight N] [--wait S | --now | --detach]\n         [--json] -- <command…>"
             );
             eprintln!("       {BIN} slot promote <id> --reason <text> [--to N]");
             2
@@ -935,12 +946,15 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
     // 1800 s it was started with (ADR-0028).
     let worker = std::env::var_os(DETACHED_ENV).is_some();
     if let Some(wait) = max_wait.filter(|w| !worker && w.as_secs() > MAX_FOREGROUND_WAIT) {
-        return usage_error(
+        return usage_error_hint(
             json,
             &format!(
-                "{wait_flag} {} exceeds {MAX_FOREGROUND_WAIT} (the Bash tool's kill is 600 s); use {wait_flag} {MAX_FOREGROUND_WAIT} or --detach",
+                "{wait_flag} {} exceeds {MAX_FOREGROUND_WAIT} (the Bash tool's kill is 600 s)",
                 wait.as_secs()
             ),
+            Some(&format!(
+                "use {wait_flag} {MAX_FOREGROUND_WAIT} or --detach"
+            )),
         );
     }
     let max_wait = max_wait.unwrap_or(DEFAULT_MAX_WAIT);
@@ -1149,7 +1163,6 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         ));
         return stopped_wait(stop, ended_with(polls), &rerun);
     }
-    watch.restore_interrupt();
     let (code, note) = spawn(
         program,
         rest,
@@ -1214,6 +1227,8 @@ fn spawn(
     label: &str,
     watch: Watch,
 ) -> (i32, Option<String>) {
+    // Every path that runs the command comes through here, queued or not.
+    watch.restore_interrupt();
     let mut cmd = Command::new(program);
     cmd.args(rest);
     if let Some(jobs) = jobs {

@@ -1689,15 +1689,45 @@ fn a_signal_while_queued_exits_130_or_143_with_the_rerun_line() {
     }
 }
 
-/// Once admitted, SIGINT is the default again: it ends the run, and prints no
-/// rerun line.
+/// Once admitted, SIGINT is the default again: it ends the run itself (by the
+/// signal, not by the stop path), and prints no stop line and no rerun line.
 #[test]
 fn sigint_after_admission_is_not_a_stopped_wait() {
+    use std::os::unix::process::ExitStatusExt;
     let slots = slot_dir("admitted-int");
-    let run = spawn(&slots, &["slot", "run", "--", "sleep", "30"]);
+    let pid_file = slots.join("command-pid");
+    let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+    let run = spawn(&slots, &["slot", "run", "--", "sh", "-c", &script]);
     until_held(&slots);
+    within_10s("the command wrote its pid", || pid_in(&pid_file).is_some());
     signal("-INT", &run.id().to_string());
     let out = run.wait_with_output().expect("run");
-    assert!(!text(&out).contains("rerun"), "{}", text(&out));
+    assert_eq!(out.status.signal(), Some(2), "{}", text(&out));
+    assert!(
+        !text(&out).contains("rerun") && !text(&out).contains("left the line"),
+        "{}",
+        text(&out)
+    );
+    if let Some(pid) = pid_in(&pid_file) {
+        let _ = Command::new("kill").arg(pid).output(); // best-effort: the orphaned command
+    }
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A run started with SIGINT ignored (a background job of a non-interactive
+/// shell) leaves it ignored for its command: the wait does not catch it, and
+/// admission does not put the default back.
+#[test]
+fn an_ignored_sigint_stays_ignored_for_the_command() {
+    let slots = slot_dir("ignored-int");
+    let script = format!(
+        "trap '' INT; exec {} slot run -- sh -c 'kill -INT $$; echo survived'",
+        env!("CARGO_BIN_EXE_greengate")
+    );
+    let mut cmd = Command::new("sh");
+    crate::common::sandbox_env(&mut cmd);
+    configure(&mut cmd, &slots);
+    let out = cmd.arg("-c").arg(script).output().expect("sh");
+    assert!(text(&out).contains("survived"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
