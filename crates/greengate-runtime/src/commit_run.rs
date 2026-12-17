@@ -118,6 +118,7 @@ pub fn remote_owner(url: &str) -> Option<String> {
 
 fn git(args: &[&str]) -> Option<(bool, String)> {
     let out = Command::new("git")
+        .arg("--literal-pathspecs")
         .args(args)
         .stdin(Stdio::null())
         .output()

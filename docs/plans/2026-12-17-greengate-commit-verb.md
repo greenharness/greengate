@@ -33,7 +33,7 @@ picks either (N1: no verb takes a judgement).
   11 git (a hook) rejected the commit; 12 git succeeded but HEAD did not advance.
 - `--json`: one object, `status`, `sha`, `subject`, `paths`, `trailer`, `stat`,
   or `kind` and `why` on a refusal.
-- Tests (HEAD-did-not-advance, exit 12, is not testable without a git that lies: covered by reading the guard only): named paths only, refused directory, subject too long / no prefix /
-  emoji, empty paths, trailer own vs not own, hook rejection, HEAD did not advance.
+- Tests (exit 12 needs a git that lies, so it is covered by reading the guard only; holds-until: a git shim seam exists): named paths only, refused directory, subject too long / no prefix /
+  emoji, empty paths, trailer own vs not own, hook rejection, pathspec magic, a subdirectory.
 - Release through the repository's usual flow; the ticket Resolution names the
   version and the exit codes.

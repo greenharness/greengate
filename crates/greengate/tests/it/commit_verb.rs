@@ -92,6 +92,9 @@ fn a_rejecting_hook_exits_11_and_head_stays() {
     let run = r.run(&["commit", "a.txt", "-m", "feat: x"]);
     assert_eq!(run.code, 11, "{}", run.output());
     assert_eq!(head(&r), before);
+    let staged =
+        String::from_utf8_lossy(&r.git(&["diff", "--cached", "--name-only"]).stdout).into_owned();
+    assert_eq!(staged.trim(), "a.txt");
 }
 
 #[test]
@@ -147,4 +150,15 @@ fn paths_resolve_from_the_directory_the_agent_stands_in() {
         String::from_utf8_lossy(&r.git(&["show", "--name-only", "--format=", "HEAD"]).stdout)
             .into_owned();
     assert_eq!(shown.trim(), "sub/a.txt");
+}
+
+#[test]
+fn pathspec_magic_is_taken_literally() {
+    let r = seeded();
+    r.write("a.txt", "a\n");
+    let run = r.run(&["commit", ":(top)a.txt", "-m", "feat: a"]);
+    assert_eq!(run.code, 10, "{}", run.output());
+    let staged =
+        String::from_utf8_lossy(&r.git(&["diff", "--cached", "--name-only"]).stdout).into_owned();
+    assert!(staged.is_empty(), "{staged}");
 }
