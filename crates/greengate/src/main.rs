@@ -197,6 +197,11 @@ const USAGE: &str = concat!(
     "                 missing; GREENGATE_SELECTION=full or git config\n",
     "                 greengate.selection full runs the full suite\n",
     "\n",
+    "  ci wait        wait for a CI run or a commit's checks, name the failing job\n",
+    "                 (--pr N | --sha S | --run ID) [--wait SECONDS] [--json]\n",
+    "                 exits 0 passed, 10 red, 11 blocked, 75 pending at the cap,\n",
+    "                 3 not found, 1 environment, 2 usage\n",
+    "\n",
     "  ship           wait for a pull request's checks, merge it pinned to the judged\n",
     "                 head, verify, and fast-forward the live checkout\n",
     "                 [<pr>] [--wait SECONDS] [--json]\n",
@@ -265,6 +270,7 @@ enum Sub {
     Ship,
     CiSnippets,
     Commit,
+    Ci,
 }
 
 impl Sub {
@@ -310,6 +316,7 @@ impl Sub {
             Sub::Ship => 25,
             Sub::CiSnippets => 26,
             Sub::Commit => 27,
+            Sub::Ci => 28,
         }
     }
 }
@@ -319,7 +326,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 28] = [
+const SUBCOMMANDS: [(&str, Sub); 29] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -348,6 +355,7 @@ const SUBCOMMANDS: [(&str, Sub); 28] = [
     ("ship", Sub::Ship),
     ("ci-snippets", Sub::CiSnippets),
     ("commit", Sub::Commit),
+    ("ci", Sub::Ci),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -759,6 +767,13 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
             greengate_runtime::commit_run::VALUED,
         ),
         #[cfg(unix)]
+        Sub::Ci => (
+            greengate_runtime::ci_wait::SWITCHES,
+            greengate_runtime::ci_wait::VALUED,
+        ),
+        #[cfg(not(unix))]
+        Sub::Ci => (&[], &[]),
+        #[cfg(unix)]
         Sub::Ship => (ship_run::SWITCHES, ship_run::VALUED),
         #[cfg(not(unix))]
         Sub::Ship => (&[], &[]),
@@ -1000,6 +1015,13 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::TestSelected => greengate_runtime::test_select::command(args),
         #[cfg(unix)]
         Sub::Ship => greengate_runtime::ship_run::command(args),
+        #[cfg(unix)]
+        Sub::Ci => greengate_runtime::ci_wait::command(args),
+        #[cfg(not(unix))]
+        Sub::Ci => {
+            eprintln!("{BIN}: ci: why: ci is unix-only");
+            1
+        }
         #[cfg(not(unix))]
         Sub::Ship => {
             eprintln!("{BIN}: ship: why: ship is unix-only");
