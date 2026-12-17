@@ -494,6 +494,22 @@ fn finalize_refused(path: &Path, view: Option<&View>) -> i32 {
     report.status.code()
 }
 
+/// Stdout and stderr lines of `wait`, without the panic of `println!` on a
+/// closed pipe: the handlers ignore SIGPIPE, so a caller that closes early
+/// (`| head -1`) gets an EPIPE error, and the exit code must stay the verdict.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+macro_rules! warn {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 /// What one read of the receipt showed.
 enum Seen {
     /// The worker finalized the receipt.
@@ -655,17 +671,19 @@ fn sliced_pause(how_long: Duration) {
 /// still running, and 130 and 143 when a signal stops the waiting (the worker
 /// is its own process and goes on).
 pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
+    // First: a signal before the handlers exist would end the process with
+    // no stop line and no `rerun:`.
+    crate::ship_run::install_signal_handlers();
     let path = Path::new(receipt);
     let Some(first) = read_view(path) else {
         let why = format!("no readable receipt at {receipt}");
-        eprintln!("{BIN}: land: {why}");
+        warn!("{BIN}: land: {why}");
         if json {
-            println!("{}", usage_json(receipt, &why));
+            say!("{}", usage_json(receipt, &why));
         }
         return 2;
     };
-    eprintln!("waiting on {receipt} (log: {})", first.log);
-    crate::ship_run::install_signal_handlers();
+    warn!("waiting on {receipt} (log: {})", first.log);
     let began = std::time::Instant::now();
     // The cap is nominal seconds; a test clock shortens each by one factor.
     let unit = crate::clock::scaled(Duration::from_secs(1)).as_secs_f64();
@@ -699,12 +717,12 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
                 verdict_word(&view.status, &view.remote_before, &view.remote_after, shown);
             let exit = view.exit.unwrap_or_else(|| code_of_word(&view.status));
             if !json {
-                println!("{verdict}");
+                say!("{verdict}");
             }
             // As a foreground land ends: where to answer, and the land to
             // run again, the tag included. Talk, so stderr.
             if view.status == Status::AnswerNeeded.as_str() {
-                eprintln!(
+                warn!(
                     "{}",
                     crate::land::answer_line(&crate::land::again_for(&view.dst))
                 );
@@ -726,7 +744,7 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
             ("error", exit, detail, false)
         }
         Ended::Unreadable => {
-            eprintln!("{BIN}: land: the receipt {receipt} is gone or unreadable");
+            warn!("{BIN}: land: the receipt {receipt} is gone or unreadable");
             (
                 "error",
                 2,
@@ -735,11 +753,11 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
             )
         }
         Ended::Pending => {
-            eprintln!("still running after {cap_s} s: the land goes on without this wait");
+            warn!("still running after {cap_s} s: the land goes on without this wait");
             ("pending", 75, "\"status\":\"running\"".to_string(), true)
         }
         Ended::Signal(n) => {
-            eprintln!("stopped waiting (signal {n}): the land goes on without this wait");
+            warn!("stopped waiting (signal {n}): the land goes on without this wait");
             (
                 "stopped",
                 128 + n,
@@ -750,7 +768,7 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
     };
     if json {
         let rerun_field = stops.then_some(rerun.as_str());
-        println!(
+        say!(
             "{}",
             json_object(&Object {
                 receipt,
@@ -766,7 +784,7 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
     }
     if stops {
         // Last on stderr, and nothing after it.
-        eprintln!("rerun: {rerun}");
+        warn!("rerun: {rerun}");
     }
     exit
 }
@@ -785,9 +803,9 @@ fn died(view: &View, json: bool) -> i32 {
     ];
     for line in lines {
         if json {
-            eprintln!("{line}");
+            warn!("{line}");
         } else {
-            println!("{line}");
+            say!("{line}");
         }
     }
     WORKER_DIED
