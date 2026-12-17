@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.21.0
+
+`greengate commit <path>… -m <subject>` stages the named paths, commits exactly them, checks the subject (prefix, no emoji, at most 50 characters) and that HEAD advanced, and prints the sha and `--stat`; exits 0 committed, 10 refused, 11 a hook rejected it, 12 HEAD did not advance, 1 environment, 2 usage; `--json` for the machine reading; `--trailer` is added only for an origin owner in `greengate.commit.ownOwners`.
+
 ## v6.20.0
 
 `greengate ci-snippets [--check] [--root <dir>]` compares the marked `# >>> greengate <name>` blocks of a repository's `.github` and `.forgejo` workflows with the copies the binary embeds: `--check` exits 1 naming `<file>:<line>` and the block, a plain run rewrites the differing bodies atomically, an unpaired marker exits 3 and writes nothing (see docs/ci.md). The new built-in `pre-commit-ci-snippets` (warn, fixes with `greengate.fix true`, leaves a file with unstaged changes alone) reports the same difference at commit time, and the built-in count is now forty. The `pull-request mode` block of both `js.yaml` templates now reads its `deferred to main:` sentence from `DEFERRED_TO_MAIN` in the step's `env:` (default text `every job but this one`), so a consumer that edited the sentence in place gets the default text until it sets `DEFERRED_TO_MAIN`; the templates also point to https://greenharness.github.io/greengate/ci.html instead of `docs/ci.md`, and a new `sign evidence` marked block covers the `sign` job's last step.
