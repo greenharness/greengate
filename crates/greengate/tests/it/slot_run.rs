@@ -219,7 +219,7 @@ fn a_second_command_queues_behind_the_first_and_names_it() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 
-/// A wait past `--max-wait` exits 75 and runs nothing (ADR-0022), and its
+/// A wait past `--wait` exits 75 and runs nothing (ADR-0022), and its
 /// journal row says the ceiling ended it.
 #[test]
 fn a_timed_out_wait_exits_75_without_running_anything() {
@@ -1620,6 +1620,7 @@ fn wait_zero_reads_the_queue_once() {
     )
     .output()
     .expect("zero json");
+    assert_eq!(json.status.code(), Some(75), "{}", text(&json));
     let obj: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
     assert_eq!(obj["polls"], 1, "one read of the queue: {obj}");
     let _ = holder.wait(); // best-effort: reap the holder
