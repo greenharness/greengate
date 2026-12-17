@@ -3,7 +3,7 @@
 //! of decisions ADR-0114 and greengate's ADR-0025.
 //!
 //! [`wait`] is the loop over a [`Source`]; the reading of the forge is
-//! [`CliSource`], which reuses `ship`'s forge reading (`CliGateway`, the
+//! `CliSource`, which reuses `ship`'s forge reading (`CliGateway`, the
 //! argv and parsers of `forge.rs`, `ship::dedupe`). The verb reads and never
 //! merges; what to do once the wait ends stays with the caller.
 //!
