@@ -35,6 +35,8 @@ pub const VALUED: &[&str] = &["--wait"];
 pub const EXIT_MERGED: i32 = 0;
 pub const EXIT_ENVIRONMENT: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
+/// The pull request does not exist.
+pub const EXIT_NOT_FOUND: i32 = 3;
 pub const EXIT_RED: i32 = 10;
 /// Blocked or unreadable: an agent must read why.
 pub const EXIT_BLOCKED: i32 = 11;
@@ -68,11 +70,13 @@ const MAX_LINE_BYTES: usize = 79;
 /// A progress line at most this often, and only when the checks changed.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const MAX_FAILED_ROUNDS: u32 = 5;
-/// One forge or git call is cut off after this many time units (45 seconds
+/// One forge or git call is cut off after this many time units (25 seconds
 /// unless `GREENGATE_SHIP_TIME_UNIT_MS` shrinks the unit in a debug build),
 /// but never in under [`CALL_DEADLINE_FLOOR`], so a loaded machine does not
 /// time out an honest call.
-const CALL_DEADLINE_UNITS: u64 = 45;
+/// 570 s (the largest cap) plus one last read of 25 s stays inside the Bash
+/// tool's 600 s, so `rerun:` is printed before the tool could kill the verb.
+const CALL_DEADLINE_UNITS: u64 = 25;
 const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
 const MAX_STREAM_BYTES: usize = 4 << 20;
 const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
@@ -372,6 +376,16 @@ fn run_flow(
     let mut read_once = false;
     let initial_view = match gateway.view() {
         Ok(pr) => pr,
+        Err(e) if names_no_such_pull_request(&e) => {
+            return ended(
+                EXIT_NOT_FOUND,
+                "unknown",
+                "",
+                &[],
+                format!("no such pull request: {e}"),
+                vec![],
+            )
+        }
         Err(e) => {
             return ended(
                 EXIT_ENVIRONMENT,
@@ -560,7 +574,24 @@ fn run_flow(
         interval = interval.mul_f64(1.5).min(max_interval);
     }
 
-    match gateway.view() {
+    // A failed read retries at the next interval, as the checks' reads do.
+    let mut view_failures = 0u32;
+    let reread = loop {
+        match gateway.view() {
+            Err(e) if view_failures + 1 < MAX_FAILED_ROUNDS => {
+                view_failures += 1;
+                gateway.note(&format!(
+                    "pull request read failed ({view_failures}/{MAX_FAILED_ROUNDS}): {e}"
+                ));
+                if let Some(stopped) = interrupted(gateway, &head, &settled) {
+                    return stopped;
+                }
+                gateway.pause(jittered(first_interval, gateway.jitter()));
+            }
+            other => break other,
+        }
+    };
+    match reread {
         Ok(pr) if pr.state == PrState::Merged && pr.head_sha == head => {
             return merged(&head, &settled, MergedBy::ThisRun)
         }
@@ -752,6 +783,8 @@ pub struct CliGateway {
     merge_enabled: bool,
     client_cert: Option<(String, Option<String>)>,
     started: Instant,
+    /// `--wait` as typed, for the re-run line.
+    rerun_wait: Option<u64>,
 }
 
 impl CliGateway {
@@ -769,6 +802,7 @@ impl CliGateway {
             merge_enabled: false,
             client_cert,
             started: Instant::now(),
+            rerun_wait: None,
         }
     }
 
@@ -983,7 +1017,7 @@ impl Gateway for CliGateway {
     }
 
     fn rerun_command(&self) -> String {
-        format!("{BIN} ship {}", self.pr)
+        rerun_line(self.pr, self.rerun_wait)
     }
 
     fn note(&self, line: &str) {
@@ -1151,11 +1185,18 @@ struct Report2<'a> {
 }
 
 /// The contract's `state` for an exit.
+/// Whether a failed read says the pull request is not there: GitHub's
+/// "Could not resolve to a PullRequest" or an HTTP 404.
+fn names_no_such_pull_request(error: &str) -> bool {
+    error.contains("Could not resolve to a PullRequest") || http_status(error) == Some(404)
+}
+
 fn state_word(exit: i32) -> &'static str {
     match exit {
         EXIT_MERGED => "ok",
         EXIT_RED => "bad",
         EXIT_BLOCKED | EXIT_REFUSED | EXIT_UNKNOWN => "blocked",
+        EXIT_NOT_FOUND => "unknown",
         EXIT_PENDING => "pending",
         130 | 143 => "stopped",
         _ => "error",
@@ -1525,6 +1566,7 @@ pub fn command(args: &[OsString]) -> i32 {
         merge_enabled,
         client_cert,
         started,
+        rerun_wait: options.wait,
     };
     let verdict = flow(&gateway, wait, first_interval, max_interval);
     conclude(&options, pr, &verdict)
@@ -1649,6 +1691,9 @@ mod tests {
         fn pause(&self, how_long: Duration) {
             self.pauses.borrow_mut().push(how_long);
             *self.clock.borrow_mut() += how_long;
+        }
+        fn jitter(&self) -> f64 {
+            0.0
         }
         fn clock_deadline(&self, _: Duration) -> String {
             "12:00:00+00:00".to_string()
@@ -1827,15 +1872,43 @@ mod tests {
             .iter()
             .map(Duration::as_secs_f64)
             .collect();
-        // The mid jitter (0.5) leaves each interval as it is.
-        assert_eq!(&pauses[..5], &[5.0, 7.5, 11.25, 16.875, 25.3125]);
-        assert!(pauses[5..pauses.len() - 1]
-            .iter()
-            .all(|p| (*p - 30.0).abs() < 1e-9));
+        // The test gateway's jitter is 0.0: each interval is scaled by 0.8.
+        let close = |left: f64, right: f64| (left - right).abs() < 1e-9;
+        for (got, want) in pauses.iter().zip([4.0, 6.0, 9.0, 13.5, 20.25]) {
+            assert!(close(*got, want), "{pauses:?}");
+        }
+        assert!(pauses[5..pauses.len() - 1].iter().all(|p| close(*p, 24.0)));
         // The last sleep is cut to the time left, so the cap is never passed.
         assert_eq!(*script.clock.borrow(), Duration::from_secs(200));
         assert_eq!(verdict.elapsed, Duration::from_secs(200));
         assert_eq!(verdict.exit, EXIT_PENDING);
+    }
+
+    #[test]
+    fn a_pull_request_that_does_not_exist_exits_3() {
+        let script = Script::new(
+            vec![Ok(vec![])],
+            vec![Err(
+                "GraphQL: Could not resolve to a PullRequest with the number of 99.".into(),
+            )],
+        );
+        let verdict = run_script(&script, 60);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_NOT_FOUND, "unknown"));
+        assert_eq!(state_word(verdict.exit), "unknown");
+        let other = Script::new(vec![Ok(vec![])], vec![Err("dns failure".into())]);
+        assert_eq!(run_script(&other, 60).exit, EXIT_ENVIRONMENT);
+    }
+
+    #[test]
+    fn a_failed_reread_before_the_merge_is_retried_five_times_then_ends_11() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), open(SHA), Err("down".into())],
+        );
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
+        assert_eq!(script.pauses.borrow().len(), 4);
+        assert_eq!(*script.merges.borrow(), 0);
     }
 
     #[test]

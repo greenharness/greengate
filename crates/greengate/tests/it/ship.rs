@@ -549,6 +549,19 @@ fn wait_exit(child: &mut Child) -> Option<i32> {
     None
 }
 
+/// The last line a finished child wrote to its piped standard error.
+fn last_stderr_line(child: &mut Child) -> String {
+    use std::io::Read;
+    let mut text = String::new();
+    child
+        .stderr
+        .take()
+        .expect("piped stderr")
+        .read_to_string(&mut text)
+        .expect("read stderr");
+    text.lines().last().unwrap_or_default().to_string()
+}
+
 #[test]
 fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
     let fixture = Fixture::github(&[("build", "pending")]);
@@ -566,6 +579,10 @@ fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
     assert!(sent.success());
     let code = wait_exit(&mut child);
     assert_eq!(code, Some(143));
+    assert_eq!(
+        last_stderr_line(&mut child),
+        "rerun: greengate ship 7 --wait 570"
+    );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
 
@@ -585,6 +602,10 @@ fn sigint_during_a_poll_exits_130_and_records_no_merge() {
         .expect("kill");
     assert!(sent.success());
     assert_eq!(wait_exit(&mut child), Some(130));
+    assert_eq!(
+        last_stderr_line(&mut child),
+        "rerun: greengate ship 7 --wait 570"
+    );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
 

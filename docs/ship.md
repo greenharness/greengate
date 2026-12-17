@@ -39,6 +39,7 @@ is green.
 | 0 | Merged and verified (or the pull request was already merged). |
 | 1 | Environment or credential failure: no `origin`, unknown forge, Forgejo merging off, bad `~/.netrc`, pull request unreadable, no pull request found. |
 | 2 | Usage error: unknown argument, bad or too large `--wait`, more than one pull request. |
+| 3 | The pull request does not exist (named by number). |
 | 10 | A check is red. Nothing was merged. |
 | 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), or the pull request could not be re-read before the merge. Nothing was merged. |
 | 12 | Not mergeable: closed, conflicting, head moved, merged at another head, or the forge rejected the merge request. |
