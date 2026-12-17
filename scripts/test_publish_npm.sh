@@ -89,7 +89,12 @@ want_out "without provenance" "409 absent"
 want_out "re-run the failed job once" "409 absent"
 [ "$(cat "$tmp/pn")" = 1 ] || fail "409 absent: retried"
 
-# A 500, then a 409 on a package npm does not list: lost (same tarball, same answer).
+# A 500, then a 409 on a package npm does not list (f256). Sigstore may have
+# logged the entry on the 500, but the same tarball gets the same 409 forever,
+# so this is a plain 409: the message says NOT on npm, asks for ONE re-run a few
+# minutes later (npm lists late, and a re-run then continues), and only then
+# names the next patch version. A longer in-job registry read adds nothing the
+# re-run does not give. Kept on purpose.
 reset; printf '%s\n' "$S500" > "$tmp/publish.1"; printf '%s\n' "$S409" > "$tmp/publish.last"
 run 0; [ "$rc" = 1 ] || fail "500 then 409 exited $rc"
 want_out "release the next patch version" "500 then 409"
