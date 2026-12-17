@@ -32,6 +32,7 @@ mod ci_attest_scripts;
 mod ci_snippets;
 mod ci_templates;
 mod cli_dispatch;
+mod commit_verb;
 // The fake `kubectl` is a POSIX shell script.
 #[cfg(unix)]
 mod cluster_gates;

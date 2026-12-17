@@ -169,6 +169,7 @@ pub mod check;
 pub mod ci_snippets;
 pub mod clock;
 pub mod cluster;
+pub mod commit_run;
 pub mod commit_style;
 pub mod config;
 pub mod content;
