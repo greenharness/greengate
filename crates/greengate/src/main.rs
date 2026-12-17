@@ -203,6 +203,14 @@ const USAGE: &str = concat!(
     "                 exits 0 merged, 10 red check, 11 pending, 12 not mergeable,\n",
     "                 13 outcome unknown, 1 environment, 2 usage\n",
     "\n",
+    "  commit         stage the named paths, commit exactly them, prove HEAD moved\n",
+    "                 <path>… -m <subject> [-m <body>]… [--trailer <line>] [--json]\n",
+    "                 refuses no paths, a directory holding untracked files, a bad\n",
+    "                 subject (prefix, no emoji, <= 50); the trailer is added only\n",
+    "                 for an origin owner in greengate.commit.ownOwners\n",
+    "                 exits 0 committed, 10 refused, 11 hook rejected, 12 HEAD did\n",
+    "                 not advance, 1 environment, 2 usage\n",
+    "\n",
     "  add            vendor a pack's declarations into greengate.conf — a pack is a\n",
     "                 git repository carrying a `greengate.pack` of manifest rows.\n",
     "                 Resolves the revision to a commit id, refuses anything that\n",
@@ -256,6 +264,7 @@ enum Sub {
     TestSelected,
     Ship,
     CiSnippets,
+    Commit,
 }
 
 impl Sub {
@@ -300,6 +309,7 @@ impl Sub {
             Sub::TestSelected => 24,
             Sub::Ship => 25,
             Sub::CiSnippets => 26,
+            Sub::Commit => 27,
         }
     }
 }
@@ -309,7 +319,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 27] = [
+const SUBCOMMANDS: [(&str, Sub); 28] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -337,6 +347,7 @@ const SUBCOMMANDS: [(&str, Sub); 27] = [
     ("test-selected", Sub::TestSelected),
     ("ship", Sub::Ship),
     ("ci-snippets", Sub::CiSnippets),
+    ("commit", Sub::Commit),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -743,6 +754,10 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Doctor => (&[], &[]),
         Sub::Changelog => (changelog::SWITCHES, changelog::VALUED),
         Sub::TestSelected => (test_select::SWITCHES, &[]),
+        Sub::Commit => (
+            greengate_runtime::commit_run::SWITCHES,
+            greengate_runtime::commit_run::VALUED,
+        ),
         #[cfg(unix)]
         Sub::Ship => (ship_run::SWITCHES, ship_run::VALUED),
         #[cfg(not(unix))]
@@ -980,6 +995,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::AgentsMd => agents_md(args),
         Sub::CiSnippets => ci_snippets(args),
         Sub::Changelog => greengate_runtime::changelog::command(args),
+        Sub::Commit => greengate_runtime::commit_run::command(args),
         // Maintenance's test gate: the selection, the ask-back, the run.
         Sub::TestSelected => greengate_runtime::test_select::command(args),
         #[cfg(unix)]
