@@ -163,3 +163,48 @@ fn pathspec_magic_is_taken_literally() {
         String::from_utf8_lossy(&r.git(&["diff", "--cached", "--name-only"]).stdout).into_owned();
     assert!(staged.is_empty(), "{staged}");
 }
+
+/// A `git` first on PATH that answers `commit` (after any leading options such
+/// as `--literal-pathspecs`) with success and moves nothing, and hands every
+/// other subcommand to the real one.
+#[cfg(unix)]
+fn lying_git_path(r: &Repo) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let real = std::env::split_paths(&path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH");
+    let bin = r.path("lying-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let body = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    commit) exit 0 ;;\n    -*) ;;\n    *) break ;;\n  esac\ndone\nexec '{}' \"$@\"\n",
+        real.to_str().expect("utf8")
+    );
+    crate::common::fixture_exec(&bin.join("git"), &body);
+    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).expect("PATH")
+}
+
+#[test]
+#[cfg(unix)]
+fn a_git_that_succeeds_without_moving_head_exits_12_and_reports_no_success() {
+    let r = seeded();
+    r.write("a.txt", "a\n");
+    let before = head(&r);
+    let mut cmd = crate::common::amont_cmd();
+    cmd.args(["commit", "a.txt", "-m", "feat: add a"])
+        .current_dir(r.path("."))
+        .stdin(std::process::Stdio::null())
+        .env("GIT_CONFIG_GLOBAL", r.path("fake-gitconfig"))
+        .env("PATH", lying_git_path(&r));
+    let out = cmd.output().expect("run greengate commit");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(12), "{text}");
+    assert!(text.contains("HEAD did not advance"), "{text}");
+    assert!(!text.contains(&before[..9]), "{text}");
+    assert!(!text.contains("a.txt |"), "{text}");
+    assert_eq!(head(&r), before);
+}
