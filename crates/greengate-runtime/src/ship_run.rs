@@ -192,7 +192,7 @@ fn merged(sha: &str, checks: &[Settled], by: MergedBy) -> Flow {
 }
 
 /// GitHub check runs through `ship::github_outcome`.
-fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
+pub(crate) fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
     records
         .iter()
         .map(|record| {
@@ -207,7 +207,7 @@ fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
 }
 
 /// Forgejo commit statuses through `ship::forgejo_outcome`.
-fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
+pub(crate) fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
     records
         .iter()
         .map(|record| ship::forgejo_report(&record.context, &record.status, record.at))
@@ -233,7 +233,7 @@ fn summary(settled: &[Settled]) -> String {
     )
 }
 
-fn short_sha(sha: &str) -> &str {
+pub(crate) fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
@@ -601,7 +601,7 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
     Ok(options)
 }
 
-enum Exec {
+pub(crate) enum Exec {
     Done {
         success: bool,
         /// The exit code; absent when a signal ended the child.
@@ -613,7 +613,7 @@ enum Exec {
     Lost(String),
 }
 
-fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
+pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -641,7 +641,7 @@ fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) ->
     }
 }
 
-fn git_output(args: &[&str]) -> Option<String> {
+pub(crate) fn git_output(args: &[&str]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     match exec("git", &args, Stdin::Null, None) {
         Exec::Done {
@@ -660,7 +660,7 @@ fn json_bool(field: Option<&Value>) -> Option<bool> {
     }
 }
 
-fn json_number(field: Option<&Value>) -> Option<u64> {
+pub(crate) fn json_number(field: Option<&Value>) -> Option<u64> {
     match field? {
         Value::Num(text) => text.parse().ok(),
         Value::Null | Value::Bool(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
@@ -678,6 +678,36 @@ pub struct CliGateway {
 }
 
 impl CliGateway {
+    /// A gateway for reading only (`ci wait`): no merge is ever asked of it.
+    pub(crate) fn for_reading(
+        remote: Remote,
+        pr: u64,
+        netrc: String,
+        client_cert: Option<(String, Option<String>)>,
+    ) -> Self {
+        CliGateway {
+            remote,
+            pr,
+            netrc,
+            merge_enabled: false,
+            client_cert,
+            started: Instant::now(),
+        }
+    }
+
+    pub(crate) fn netrc(&self) -> &str {
+        &self.netrc
+    }
+
+    /// One read through `gh`, or through `curl` with the client certificate.
+    pub(crate) fn read_forge(&self, program: &str, argv: Vec<String>) -> Result<String, String> {
+        if program == "curl" {
+            self.read_ok(program, &self.with_client_cert(argv))
+        } else {
+            self.read_ok(program, &argv)
+        }
+    }
+
     fn with_client_cert(&self, mut argv: Vec<String>) -> Vec<String> {
         if let Some((cert_path, key)) = &self.client_cert {
             argv.extend(["--cert".to_string(), cert_path.clone()]);
@@ -710,7 +740,7 @@ impl CliGateway {
     }
 }
 
-fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
+pub(crate) fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
     let document = json_read::parse(text).ok_or("pull request response is not JSON")?;
     let missing = |field: &str| format!("pull request response has no usable `{field}`");
     match kind {
@@ -922,7 +952,7 @@ const CURL_HTTP_ERROR: i32 = 22;
 
 /// The HTTP status a failed `gh api` (`(HTTP 422)`) or curl (`returned error:
 /// 502`) names in its stderr.
-fn http_status(stderr: &str) -> Option<u16> {
+pub(crate) fn http_status(stderr: &str) -> Option<u16> {
     ["(HTTP ", "returned error: "].iter().find_map(|marker| {
         let rest = &stderr[stderr.find(marker)? + marker.len()..];
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -930,10 +960,10 @@ fn http_status(stderr: &str) -> Option<u16> {
     })
 }
 
-const SIGNAL_SLICE: Duration = Duration::from_millis(200);
+pub(crate) const SIGNAL_SLICE: Duration = Duration::from_millis(200);
 
 /// Set by [`on_signal`], read between poll rounds; 0 when none arrived.
-static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+pub(crate) static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// Async-signal-safe: one atomic store, no allocation, no lock, no wait.
 extern "C" fn on_signal(signal_number: i32) {
@@ -943,7 +973,7 @@ extern "C" fn on_signal(signal_number: i32) {
 /// Ignore SIGPIPE, so a closed stdout or stderr is an EPIPE error the writes
 /// below swallow and the post-merge steps still finish; then catch SIGINT and
 /// SIGTERM.
-fn install_signal_handlers() {
+pub(crate) fn install_signal_handlers() {
     // SAFETY: SIG_IGN is a valid disposition.
     unsafe { libc_signal(SIGPIPE, SIG_IGN) };
     for signal_number in [SIGINT, SIGTERM] {
@@ -956,7 +986,7 @@ fn install_signal_handlers() {
 /// override exists only in a build with debug assertions, which is the build
 /// the integration tests run; a release binary does not contain the read.
 #[cfg(debug_assertions)]
-fn millis_per_unit() -> u64 {
+pub(crate) fn millis_per_unit() -> u64 {
     std::env::var(TIME_UNIT_ENV)
         .ok()
         .and_then(|text| text.parse::<u64>().ok())
@@ -964,7 +994,7 @@ fn millis_per_unit() -> u64 {
 }
 
 #[cfg(not(debug_assertions))]
-fn millis_per_unit() -> u64 {
+pub(crate) fn millis_per_unit() -> u64 {
     MILLIS_PER_UNIT
 }
 
@@ -986,7 +1016,7 @@ fn swallow_broken_pipe(
     }
 }
 
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     swallow_broken_pipe(
         writeln!(std::io::stderr(), "{BIN}: ship: {line}"),
         "stderr",
@@ -994,7 +1024,7 @@ fn say(line: &str) {
     );
 }
 
-fn print_stdout(line: &str) {
+pub(crate) fn print_stdout(line: &str) {
     swallow_broken_pipe(writeln!(std::io::stdout(), "{line}"), "stdout", |note| {
         writeln!(std::io::stderr(), "{BIN}: ship: {note}")
     });
@@ -1086,14 +1116,14 @@ fn fast_forward() -> String {
     }
 }
 
-fn config(key: &str) -> Option<String> {
+pub(crate) fn config(key: &str) -> Option<String> {
     git_output(&["config", "--get", key])
 }
 
 /// The client certificate for a Forgejo behind mutual TLS: the git config
 /// pair wins, else `SSL_CLIENT_CERT` (one file, certificate and key
 /// together, as curl and npm read it). Nothing else is consulted.
-fn client_cert_from(
+pub(crate) fn client_cert_from(
     config: impl Fn(&str) -> Option<String>,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<(String, Option<String>)> {
@@ -1112,11 +1142,11 @@ const CLIENT_CERT_HINT: &str = "no client certificate is configured; if this for
 /// Whether a forge is reached with curl: GitHub goes through `gh`, which the
 /// client certificate settings do not touch; every other forge speaks the
 /// Forgejo API over curl, behind mutual TLS or not as its operator chose.
-fn over_curl(kind: ForgeKind) -> bool {
+pub(crate) fn over_curl(kind: ForgeKind) -> bool {
     kind != ForgeKind::Github
 }
 
-fn with_cert_hint(error: String, over_curl: bool, has_cert: bool) -> String {
+pub(crate) fn with_cert_hint(error: String, over_curl: bool, has_cert: bool) -> String {
     let tls = ["SSL", "TLS", "certificate", "handshake"]
         .iter()
         .any(|word| error.contains(word));
@@ -1223,7 +1253,7 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
     }
 }
 
-fn netrc_path() -> Result<String, String> {
+pub(crate) fn netrc_path() -> Result<String, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is not set, so ~/.netrc cannot be found")?;
     Ok(Path::new(&home)
         .join(".netrc")
@@ -1231,7 +1261,7 @@ fn netrc_path() -> Result<String, String> {
         .into_owned())
 }
 
-fn check_netrc(path: &str) -> Result<(), String> {
+pub(crate) fn check_netrc(path: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = std::fs::metadata(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     forge::check_netrc_mode(metadata.permissions().mode()).map_err(|e| e.to_string())

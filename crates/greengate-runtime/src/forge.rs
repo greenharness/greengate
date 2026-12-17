@@ -221,6 +221,29 @@ pub fn forgejo_merge_body(head_sha: &str) -> String {
     )
 }
 
+/// `gh api repos/<repo>/actions/runs/<id>`: one Actions run.
+pub fn gh_run_argv(repo: &str, run_id: &str) -> Vec<String> {
+    let mut argv = strings(&["api"]);
+    argv.push(format!("repos/{repo}/actions/runs/{run_id}"));
+    argv
+}
+
+/// `gh api repos/<repo>/actions/runs/<id>/jobs`: the jobs of one run.
+pub fn gh_run_jobs_argv(repo: &str, run_id: &str) -> Vec<String> {
+    let mut argv = strings(&["api"]);
+    argv.push(format!(
+        "repos/{repo}/actions/runs/{run_id}/jobs?per_page={CHECK_RUNS_PER_PAGE}"
+    ));
+    argv
+}
+
+/// One Actions run on Forgejo (15 has no per-run jobs endpoint).
+pub fn forgejo_run_argv(host: &str, repo: &str, run_id: &str, netrc_file: &str) -> Vec<String> {
+    let mut argv = curl_base(netrc_file);
+    argv.push(api_url(host, repo, &format!("actions/runs/{run_id}")));
+    argv
+}
+
 /// One check or commit status exactly as the forge reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRecord {
