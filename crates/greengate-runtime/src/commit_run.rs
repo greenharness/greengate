@@ -214,13 +214,10 @@ fn usage(o: &Options, why: &str) -> i32 {
 }
 
 fn run(o: &Options) -> i32 {
-    let Some(top) = git_ok(&["rev-parse", "--show-toplevel"]) else {
+    if git_ok(&["rev-parse", "--show-toplevel"]).is_none() {
         return env_fail(o, "not inside a git repository");
-    };
-    if std::env::set_current_dir(&top).is_err() {
-        return env_fail(o, "cannot enter the repository root");
     }
-    // Paths are relative to where the agent stood; resolve before moving.
+    // Git resolves each path against the directory the agent stood in.
     let paths: Vec<String> = o.paths.clone();
 
     let subject = &o.messages[0];
@@ -261,9 +258,11 @@ fn run(o: &Options) -> i32 {
     }
 
     let mut commit = Command::new("git");
-    commit.arg("commit").arg("-q");
-    for (i, m) in o.messages.iter().enumerate() {
-        let _ = i;
+    commit.arg("--literal-pathspecs").arg("commit").arg("-q");
+    if o.json {
+        commit.stdout(Stdio::from(std::io::stderr()));
+    }
+    for m in &o.messages {
         commit.arg("-m").arg(m);
     }
     if let Some(t) = &trailer {
@@ -281,7 +280,7 @@ fn run(o: &Options) -> i32 {
                 code: EXIT_REJECTED,
                 status: "rejected",
                 fields: vec![("why", "git commit failed; its output is above".into())],
-                text: "git commit failed (a hook or git refused); its output is above; nothing was committed"
+                text: "git commit failed (a hook or git refused); its output is above; nothing was committed, the named paths stay staged"
                     .into(),
             },
         );

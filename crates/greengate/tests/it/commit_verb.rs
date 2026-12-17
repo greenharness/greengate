@@ -103,6 +103,8 @@ fn the_trailer_is_added_only_for_an_owned_origin() {
     let run = r.run(&["commit", "a.txt", "-m", "feat: a", "--trailer", t]);
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.says("not added"), "{}", run.output());
+    let first = String::from_utf8_lossy(&r.git(&["log", "-1", "--format=%B"]).stdout).into_owned();
+    assert!(!first.contains(t), "{first}");
     r.git(&["config", "--add", "greengate.commit.ownOwners", "me"]);
     r.write("b.txt", "b\n");
     let run = r.run(&["commit", "b.txt", "-m", "feat: b", "--trailer", t]);
@@ -122,4 +124,27 @@ fn json_names_the_sha() {
         "{}",
         run.output()
     );
+}
+
+#[test]
+fn paths_resolve_from_the_directory_the_agent_stands_in() {
+    let r = seeded();
+    r.write("sub/a.txt", "sub\n");
+    r.write("a.txt", "root\n");
+    let out = crate::common::amont_cmd()
+        .args(["commit", "a.txt", "-m", "feat: sub a"])
+        .current_dir(r.path("sub"))
+        .env("GIT_CONFIG_GLOBAL", r.path("fake-gitconfig"))
+        .output()
+        .expect("run");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown =
+        String::from_utf8_lossy(&r.git(&["show", "--name-only", "--format=", "HEAD"]).stdout)
+            .into_owned();
+    assert_eq!(shown.trim(), "sub/a.txt");
 }
