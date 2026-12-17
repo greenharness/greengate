@@ -353,7 +353,7 @@ it:
 | hook check, `onBusy wait` (and every rehearsal, its snapshot prepare included) | none | `greengate.timeout` (3600 s when 0) | defers to CI |
 | heavy `warn` check of land's pre-stage | none | `greengate.warnSlotWait` (600 s, never above the timeout) | defers |
 | hook check, `onBusy defer` | none | `slotWait` (60 s) | defers |
-| `greengate slot run` | none | `--max-wait` (90 s) | exits 75 (74 when the queue failed) |
+| `greengate slot run` | none | `--wait` (90 s) | exits 75 (74 when the queue failed) |
 | relais verification command | `admission_wait_seconds`, at least 300 s (300 s up to relais 0.96.1) | the run's total budget | blocks `admission_wait_exhausted` |
 
 A gate that defers inside a rehearsal or land's pre-stage (only there) writes a
@@ -411,12 +411,19 @@ in `greengate slots`, beside the processes that have the slot file open.
 
 ## Commands
 
-- `greengate slot run [--weight N] [--max-wait S | --now] -- <cmd…>` waits for a
-  slot, then runs the command with the held marker set and passes its
-  exit status through. When `--max-wait` runs out (default 90 s, under Claude
-  Code's 120 s Bash timeout), it exits 75 and runs nothing. A long wait in a
-  full line keeps its place: pass `--max-wait 3000` and run it in the
-  background (the Bash tool kills a foreground command at 120 s). `--now` runs it at once, unqueued and width-bound. From
+- `greengate slot run [--weight N] [--wait S | --now | --detach] [--json] -- <cmd…>`
+  waits for a slot, then runs the command with the held marker set and passes
+  its exit status through (a command's own 75, 10 or 11 is its code and prints no
+  `rerun:`). `--wait` (alias `--max-wait`) is the queue cap, default 90 s; above 570 is
+  exit 2 (ADR-0114, the Bash tool's kill is 600 s). When it runs out, the run exits 75,
+  runs nothing, and the last stderr line is `rerun: greengate slot run [--weight N]
+  [--wait S] -- <cmd…>`, a foreground command to run as it stands; SIGINT and SIGTERM
+  while queued exit 130 and 143 with the same line. `--json` prints one object on
+  stdout (verb, target, state, exit, elapsed_s, cap_s, polls, detail, rerun) when the
+  verb ends without running the command; when the command runs, stdout is its own.
+  A long wait in a full line keeps its place: use `--detach` (its worker waits up to
+  1800 s) and follow the log. The queue is polled every 200 ms, jittered by 20 %, a
+  stated exception to ADR-0114's 5 s to 30 s (ADR-0028). `--now` runs it at once, unqueued and width-bound. From
   5.0 `--on-timeout run` exits 2, and `--on-timeout exit` warns that it is
   deprecated.
 - `greengate slot promote <id> --reason <text> [--to N]` moves one of the
