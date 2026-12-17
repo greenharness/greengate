@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 branch: prog/follow-ups/f68-ship-forgejo-integration-tests-fail-on-main
 repos: [greengate]
 ticket: greengate:follow-ups/f68-ship-forgejo-integration-tests-fail-on-main
@@ -26,6 +26,12 @@ inherit the variable because `Fixture::command` never clears it.
    the tests do not depend on the host.
 2. The fake curl matches `*/status` and `*/merge` with or without trailing
    arguments, so a configured certificate cannot hide a call.
+
+3. `zero_checks_on_a_dirty_pull_request_exit_12` waited `--wait 5` (100 ms at
+   the test's 20 ms unit). A round that starts at the cap makes one forge call
+   and skips the conflict read (the t10 contract, `ship_run.rs`), so on a host
+   where two process spawns take over 100 ms the test saw exit 75. It now
+   waits 60 units; the contract is unchanged.
 
 ## Verification
 

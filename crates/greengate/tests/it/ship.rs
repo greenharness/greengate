@@ -50,9 +50,9 @@ const FAKE_CURL: &str = r#"#!/bin/sh
 state_dir="$(dirname "$0")/state"
 echo "curl $*" >> "$state_dir/calls.log"
 case "$*" in
-*/merge)
+*/merge|*/merge\ *)
   body=$(cat); echo "body $body" >> "$state_dir/calls.log"; touch "$state_dir/merged"; exit 0 ;;
-*/status) cat "$state_dir/checks" ;;
+*/status|*/status\ *) cat "$state_dir/checks" ;;
 */pulls/*)
   if [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
 *) exit 9 ;;
@@ -168,7 +168,9 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .stdin(Stdio::null())
-            .env("GREENGATE_SHIP_TIME_UNIT_MS", UNIT_MS);
+            .env("GREENGATE_SHIP_TIME_UNIT_MS", UNIT_MS)
+            // The host's certificate would add `--cert` to every curl call.
+            .env_remove("SSL_CLIENT_CERT");
         common::sandbox_env(&mut command);
         let rest = std::env::var_os("PATH").unwrap_or_default();
         let path =
@@ -691,7 +693,9 @@ fn zero_checks_on_a_dirty_pull_request_exit_12() {
             "{{\"state\":\"OPEN\",\"headRefOid\":\"{HEAD}\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"DIRTY\"}}"
         ),
     );
-    let ran = fixture.ship(&["7", "--wait", "5"]);
+    // A round at the cap makes one forge call and skips the conflict read, so the
+    // cap must outlast the first round (60 units = 1.2 s) on a loaded host.
+    let ran = fixture.ship(&["7", "--wait", "60"]);
     assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty());
     assert!(fixture.merge_calls().is_empty());
