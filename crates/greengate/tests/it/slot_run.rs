@@ -219,7 +219,7 @@ fn a_second_command_queues_behind_the_first_and_names_it() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 
-/// A wait past `--max-wait` exits 75 and runs nothing (ADR-0022), and its
+/// A wait past `--wait` exits 75 and runs nothing (ADR-0022), and its
 /// journal row says the ceiling ended it.
 #[test]
 fn a_timed_out_wait_exits_75_without_running_anything() {
@@ -232,7 +232,7 @@ fn a_timed_out_wait_exits_75_without_running_anything() {
         &[
             "slot",
             "run",
-            "--max-wait",
+            "--wait",
             "1",
             "--",
             "touch",
@@ -244,15 +244,27 @@ fn a_timed_out_wait_exits_75_without_running_anything() {
     assert_eq!(out.status.code(), Some(75), "{}", text(&out));
     assert!(!marker.exists(), "nothing may run on a timeout");
     assert!(
-        text(&out).contains("no host slot within --max-wait 1s"),
+        text(&out).contains("no host slot within --wait 1s"),
         "{}",
         text(&out)
     );
     assert!(
-        text(&out).contains("rerun with: greengate slot run --detach -- <cmd>"),
+        text(&out).contains("or detached: greengate slot run --detach -- <cmd>"),
         "{}",
         text(&out)
     );
+    // The last stderr line is the command to run again, as it was run.
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let last = err.lines().last().unwrap_or_default().to_string();
+    assert_eq!(
+        last,
+        format!(
+            "rerun: greengate slot run --wait 1 -- touch {}",
+            marker.display()
+        ),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "no --json, no stdout");
     assert!(
         text(&out).contains("pass --now to skip the queue"),
         "{}",
@@ -300,7 +312,7 @@ fn a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall() {
     );
     assert!(!marker.exists(), "nothing may run when a wait ends");
     assert!(
-        text(&out).contains("no host slot within --max-wait 5s"),
+        text(&out).contains("no host slot within --wait 5s"),
         "{}",
         text(&out)
     );
@@ -1382,10 +1394,14 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let log = detached_log(&path);
     assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
-    assert!(log.contains("no host slot within --max-wait 1s"), "{log}");
+    assert!(log.contains("no host slot within --wait 1s"), "{log}");
     assert!(
-        !log.contains("rerun with"),
-        "a worker's log advises nothing: {log}"
+        !log.contains("or detached"),
+        "a worker's log does not advise detaching: {log}"
+    );
+    assert!(
+        log.contains("\nrerun: greengate slot run --wait 1 -- true\n"),
+        "the worker prints a foreground rerun line: {log}"
     );
     let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
     assert!(waits.contains("\"why\":\"slots full 1/1\""), "{waits}");
@@ -1450,5 +1466,277 @@ fn detached_runs_keep_their_order_and_a_kill_leaves_the_line() {
     }
     assert_eq!(std::fs::read_to_string(&order).unwrap(), "one\ntwo\n");
     let _ = holder.wait(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// The same wait through the alias and under `--json`: one object on stdout,
+/// and the `rerun` field is the last stderr line (ADR-0114 sections 3 and 4).
+#[test]
+fn a_timeout_under_json_prints_one_object_and_the_same_rerun_line() {
+    let slots = slot_dir("timeout-json");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "4"]);
+    until_held(&slots);
+    let out = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--json",
+            "--weight",
+            "1",
+            "--max-wait",
+            "1",
+            "--",
+            "echo",
+            "it's here",
+        ],
+    )
+    .output()
+    .expect("timed out");
+    assert_eq!(out.status.code(), Some(75), "{}", text(&out));
+    let obj: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one object");
+    assert_eq!(obj["verb"], "greengate slot run");
+    assert_eq!(obj["state"], "pending");
+    assert_eq!(obj["exit"], 75);
+    assert_eq!(obj["cap_s"], 1);
+    assert!(obj["polls"].as_u64().unwrap_or(0) >= 1, "{obj}");
+    assert_eq!(obj["target"], "echo it's here");
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let last = err.lines().last().unwrap_or_default();
+    assert_eq!(
+        last,
+        format!("rerun: {}", obj["rerun"].as_str().unwrap()),
+        "{err}"
+    );
+    assert_eq!(
+        obj["rerun"],
+        "greengate slot run --wait 1 -- echo 'it'\\''s here'"
+    );
+    // Run as a shell would, the line queues the same command again.
+    let again = Command::new("sh")
+        .arg("-c")
+        .arg(obj["rerun"].as_str().unwrap().replacen(
+            "greengate",
+            env!("CARGO_BIN_EXE_greengate"),
+            1,
+        ))
+        .env("GREENHARNESS_SLOT_DIR", &slots)
+        .env("GREENGATE_HOST_SLOTS", "1")
+        .env("GREENGATE_HOST_CORES", cores().to_string())
+        .env_remove("GREENHARNESS_HOST_SLOT")
+        .output()
+        .expect("rerun");
+    assert!(
+        matches!(again.status.code(), Some(0) | Some(75)),
+        "{}",
+        text(&again)
+    );
+    let _ = holder.wait(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// Both spellings of the cap, a cap past 570, and `--detach` past it.
+#[test]
+fn the_cap_has_one_flag_an_alias_and_a_limit() {
+    let slots = slot_dir("cap");
+    let both = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--wait",
+            "1",
+            "--max-wait",
+            "2",
+            "--",
+            "true",
+        ],
+    )
+    .output()
+    .expect("both");
+    assert_eq!(both.status.code(), Some(2), "{}", text(&both));
+    assert!(
+        text(&both).contains("--wait and --max-wait"),
+        "{}",
+        text(&both)
+    );
+    for flag in ["--wait", "--max-wait"] {
+        let over = amont(&slots, &["slot", "run", flag, "571", "--", "true"])
+            .output()
+            .expect("over");
+        assert_eq!(over.status.code(), Some(2), "{}", text(&over));
+        assert!(
+            text(&over).contains(&format!("{flag} 571 exceeds 570")),
+            "{}",
+            text(&over)
+        );
+        let edge = amont(&slots, &["slot", "run", flag, "570", "--", "true"])
+            .output()
+            .expect("edge");
+        assert_eq!(edge.status.code(), Some(0), "{}", text(&edge));
+    }
+    let json = amont(
+        &slots,
+        &["slot", "run", "--json", "--wait", "9999", "--", "true"],
+    )
+    .output()
+    .expect("json");
+    assert_eq!(json.status.code(), Some(2), "{}", text(&json));
+    let obj: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    assert_eq!(
+        (obj["state"].as_str(), obj["exit"].as_i64()),
+        (Some("error"), Some(2))
+    );
+    let worker = amont(
+        &slots,
+        &["slot", "run", "--detach", "--wait", "600", "--", "true"],
+    )
+    .output()
+    .expect("detach");
+    assert_eq!(worker.status.code(), Some(0), "{}", text(&worker));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// `--wait 0` looks once and ends 75 without sleeping a poll.
+#[test]
+fn wait_zero_reads_the_queue_once() {
+    let slots = slot_dir("wait-zero");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "4"]);
+    until_held(&slots);
+    let started = Instant::now();
+    let out = amont(&slots, &["slot", "run", "--wait", "0", "--", "true"])
+        .output()
+        .expect("zero");
+    assert_eq!(out.status.code(), Some(75), "{}", text(&out));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(text(&out).contains("--wait 0s"), "{}", text(&out));
+    let json = amont(
+        &slots,
+        &["slot", "run", "--json", "--wait", "0", "--", "true"],
+    )
+    .output()
+    .expect("zero json");
+    assert_eq!(json.status.code(), Some(75), "{}", text(&json));
+    let obj: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    assert_eq!(obj["polls"], 1, "one read of the queue: {obj}");
+    let _ = holder.wait(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A command's own 75, 10 or 11 is its code, never the verb's: no `rerun:`
+/// line and no object, with or without `--json`.
+#[test]
+fn a_commands_own_75_prints_no_rerun_line() {
+    let slots = slot_dir("child-75");
+    for code in ["75", "10", "11"] {
+        let out = amont(
+            &slots,
+            &[
+                "slot",
+                "run",
+                "--json",
+                "--now",
+                "--",
+                "sh",
+                "-c",
+                &format!("exit {code}"),
+            ],
+        )
+        .output()
+        .expect("child");
+        assert_eq!(
+            out.status.code(),
+            Some(code.parse().unwrap()),
+            "{}",
+            text(&out)
+        );
+        assert!(!text(&out).contains("rerun"), "{}", text(&out));
+        assert!(
+            out.stdout.is_empty(),
+            "the command owns stdout: {}",
+            text(&out)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// SIGINT and SIGTERM while queued leave the line, exit 130 and 143, and end
+/// with the rerun line; the holder is untouched.
+#[test]
+fn a_signal_while_queued_exits_130_or_143_with_the_rerun_line() {
+    for (name, code, state) in [("-INT", 130, "stopped"), ("-TERM", 143, "stopped")] {
+        let slots = slot_dir("queued-signal");
+        let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "6"]);
+        until_held(&slots);
+        let waiter = spawn(&slots, &["slot", "run", "--json", "--", "true"]);
+        until_waiting(&slots, 1);
+        signal(name, &waiter.id().to_string());
+        let out = waiter.wait_with_output().expect("waiter");
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out));
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(
+            err.lines().last(),
+            Some("rerun: greengate slot run -- true"),
+            "{err}"
+        );
+        assert!(err.contains("left the line"), "{err}");
+        let obj: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one object");
+        assert_eq!(obj["state"], state);
+        assert_eq!(obj["exit"], code);
+        assert_eq!(obj["rerun"], "greengate slot run -- true");
+        assert!(
+            slots_json(&slots).contains("\"held\":1"),
+            "the holder keeps its slot"
+        );
+        let _ = holder.kill(); // best-effort: stop the holder
+        let _ = holder.wait(); // best-effort: reap the holder
+        let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+    }
+}
+
+/// Once admitted, SIGINT is the default again: it ends the run itself (by the
+/// signal, not by the stop path), and prints no stop line and no rerun line.
+#[test]
+fn sigint_after_admission_is_not_a_stopped_wait() {
+    use std::os::unix::process::ExitStatusExt;
+    let slots = slot_dir("admitted-int");
+    let pid_file = slots.join("command-pid");
+    let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+    let run = spawn(&slots, &["slot", "run", "--", "sh", "-c", &script]);
+    until_held(&slots);
+    within_10s("the command wrote its pid", || pid_in(&pid_file).is_some());
+    signal("-INT", &run.id().to_string());
+    let out = run.wait_with_output().expect("run");
+    assert_eq!(out.status.signal(), Some(2), "{}", text(&out));
+    assert!(
+        !text(&out).contains("rerun") && !text(&out).contains("left the line"),
+        "{}",
+        text(&out)
+    );
+    if let Some(pid) = pid_in(&pid_file) {
+        let _ = Command::new("kill").arg(pid).output(); // best-effort: the orphaned command
+    }
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A run started with SIGINT ignored (a background job of a non-interactive
+/// shell) leaves it ignored for its command: the wait does not catch it, and
+/// admission does not put the default back.
+#[test]
+fn an_ignored_sigint_stays_ignored_for_the_command() {
+    let slots = slot_dir("ignored-int");
+    let script = format!(
+        "trap '' INT; exec {} slot run -- sh -c 'kill -INT $$; echo survived'",
+        env!("CARGO_BIN_EXE_greengate")
+    );
+    let mut cmd = Command::new("sh");
+    crate::common::sandbox_env(&mut cmd);
+    configure(&mut cmd, &slots);
+    let out = cmd.arg("-c").arg(script).output().expect("sh");
+    assert!(text(&out).contains("survived"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
