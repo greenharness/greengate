@@ -553,6 +553,10 @@ fn follow(
         }
         let elapsed = now();
         if elapsed >= cap {
+            // The last read failed: nothing says the worker is still running.
+            if failed > 0 {
+                return (Ended::Unreadable, polls);
+            }
             return (Ended::Pending, polls);
         }
         pause(crate::ship_run::jittered(interval, jitter()).min(cap - elapsed));
@@ -882,7 +886,7 @@ mod tests {
         assert!(matches!(ended, Ended::Unreadable));
         assert_eq!(polls, 5);
         let (ended, _, _) = run(
-            20,
+            570,
             vec![
                 bad(),
                 bad(),
@@ -897,6 +901,11 @@ mod tests {
             None,
         );
         assert!(matches!(ended, Ended::Pending), "the count was reset");
+        let (ended, _, _) = run(0, vec![Seen::Unreadable], None);
+        assert!(
+            matches!(ended, Ended::Unreadable),
+            "a failed read at the cap is not pending"
+        );
     }
 
     #[test]
