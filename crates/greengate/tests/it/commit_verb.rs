@@ -204,7 +204,7 @@ fn a_git_that_succeeds_without_moving_head_exits_12_and_reports_no_success() {
     );
     assert_eq!(out.status.code(), Some(12), "{text}");
     assert!(text.contains("HEAD did not advance"), "{text}");
-    assert!(!text.contains(&before), "{text}");
+    assert!(!text.contains(&before[..9]), "{text}");
     assert!(!text.contains("a.txt |"), "{text}");
     assert_eq!(head(&r), before);
 }
