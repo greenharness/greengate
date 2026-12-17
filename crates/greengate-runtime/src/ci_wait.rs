@@ -979,6 +979,23 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_pr_is_unknown_and_a_dns_failure_is_not() {
+        for gone in [
+            "GraphQL: Could not resolve to a PullRequest with the number of 9",
+            "no pull requests found for branch x",
+        ] {
+            assert!(
+                matches!(classify_error(gone.into()), Read::NotFound(_)),
+                "{gone}"
+            );
+        }
+        assert!(matches!(
+            classify_error("curl: (6) Could not resolve host: x".into()),
+            Read::Failed(_)
+        ));
+    }
+
+    #[test]
     fn the_json_object_has_the_contract_fields() {
         let v = verdict(
             75,
