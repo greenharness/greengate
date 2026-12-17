@@ -75,6 +75,7 @@ struct Watch {
     parent: Option<i32>,
     /// This run's own SIGINT handler is installed (it was not ignored at the
     /// start): only then does [`Watch::restore_interrupt`] put the default back.
+    #[cfg_attr(not(unix), allow(dead_code))]
     caught_interrupt: bool,
 }
 
@@ -214,11 +215,6 @@ fn signal_ignored(sig: i32) -> bool {
     // SAFETY: restores what the call above returned.
     unsafe { libc_signal(sig, previous) };
     previous == SIG_IGN
-}
-
-#[cfg(not(unix))]
-fn signal_ignored(_: i32) -> bool {
-    false
 }
 
 /// One stderr line, written to `out` with its failure ignored: a run whose
