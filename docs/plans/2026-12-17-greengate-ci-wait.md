@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 branch: prog/bounded-waits/t06-greengate-ci-wait
 repos: [greengate]
 ticket: decisions:bounded-waits/t06-greengate-ci-wait
@@ -30,9 +30,8 @@ New `crates/greengate-runtime/src/ci_wait.rs`, wired as `greengate ci wait` in
 
 - `--sha` and `--pr` (head sha through ship's view argv) read checks per sha
   through ship's reading (`forge.rs` argv and parsers, `ship::dedupe`,
-  `ship::decide`), so the verb judges what the merge gate judges. Check
-  reading is split out of ship's `Gateway` into its own small trait so the
-  verb needs neither `view` nor `merge`.
+  `ship::decide`), so the verb judges what the merge gate judges. It reuses
+  `CliGateway` built for reading only (`merge_enabled` off); no new trait.
 - `--run` reads one Actions run by id: GitHub `actions/runs/{id}` and its
   `/jobs`; Forgejo `actions/runs/{id}` (no jobs API: the failing name comes
   from the head sha's commit statuses). GitHub `startup_failure` and `stale`

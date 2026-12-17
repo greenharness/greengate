@@ -38,3 +38,8 @@ behaves the same in the foreground and under `run_in_background`.
 
 Settings are `ship`'s: `greengate.ship.forge`, `greengate.ship.client-cert`,
 `greengate.ship.client-key`; Forgejo reads `~/.netrc` (mode 600).
+
+The cap bounds when the last read starts, not when it ends: each `gh` or
+`curl` call is cut at 45 s, and `--pr` makes two calls per read, so a read
+begun just before the cap on a hung forge can run past it. Use the default,
+which leaves the Bash tool's kill 60 s of margin.

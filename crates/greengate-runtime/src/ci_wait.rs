@@ -403,8 +403,10 @@ fn settle(settled: &[Settled]) -> Read {
 }
 
 fn classify_error(error: String) -> Read {
+    let gone = error.contains("Could not resolve to a") || error.contains("no pull requests found");
     match http_status(&error) {
         Some(404 | 422) => Read::NotFound(error),
+        _ if gone => Read::NotFound(error),
         _ => Read::Failed(error),
     }
 }
@@ -450,7 +452,12 @@ impl CliSource {
             Outcome::Pending => Read::Pending(format!("run {id} is {}", run.word)),
             Outcome::Blocked => Read::Blocked(format!("run {id} is {}: cannot tell", run.word)),
             Outcome::Red => {
-                let mut names = self.failed_names(id, &run);
+                let mut names = self.failed_names(id, &run).unwrap_or_else(|why| {
+                    vec![format!(
+                        "run {id} ({}; job names unreadable: {why})",
+                        run.word
+                    )]
+                });
                 if names.is_empty() {
                     names.push(format!("run {id} ({})", run.word));
                 }
@@ -461,25 +468,22 @@ impl CliSource {
 
     /// The failing jobs: GitHub's jobs endpoint; on Forgejo (no per-run jobs
     /// API) the red commit statuses of the run's head sha.
-    fn failed_names(&self, id: &str, run: &RunDoc) -> Vec<String> {
+    fn failed_names(&self, id: &str, run: &RunDoc) -> Result<Vec<String>, String> {
         match self.remote.kind {
             ForgeKind::Github => self
                 .gateway
                 .read_forge("gh", forge::gh_run_jobs_argv(&self.remote.repo, id))
-                .and_then(|text| failed_jobs(&text))
-                .unwrap_or_default(),
-            ForgeKind::Forgejo => run
-                .head_sha
-                .as_deref()
-                .and_then(|sha| self.gateway.checks(sha).ok())
-                .map(|reports| {
+                .and_then(|text| failed_jobs(&text)),
+            ForgeKind::Forgejo => match run.head_sha.as_deref() {
+                None => Ok(vec![]),
+                Some(sha) => self.gateway.checks(sha).map(|reports| {
                     ship::dedupe(&reports)
                         .into_iter()
                         .filter(|s| s.outcome == Outcome::Red)
                         .map(|s| s.context)
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
+            },
         }
     }
 }
