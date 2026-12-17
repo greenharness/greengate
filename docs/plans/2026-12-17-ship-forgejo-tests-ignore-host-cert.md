@@ -25,7 +25,7 @@ inherit the variable because `Fixture::command` never clears it.
 1. `Fixture::command` removes `SSL_CLIENT_CERT` from the child environment, so
    the tests do not depend on the host.
 2. The fake curl matches `*/status` and `*/merge` with or without trailing
-   arguments, so a configured certificate cannot hide a call.
+   arguments.
 
 3. `zero_checks_on_a_dirty_pull_request_exit_12` waited `--wait 5` (100 ms at
    the test's 20 ms unit). A round that starts at the cap makes one forge call
@@ -35,4 +35,13 @@ inherit the variable because `Fixture::command` never clears it.
 
 ## Verification
 
-The five tests pass with `SSL_CLIENT_CERT` set and unset; `ship::` suite green.
+Seen before the change, with `SSL_CLIENT_CERT=~/.config/mtls/daddyshome-client.pem`
+exported: `a_forgejo_green_pr_with_the_gate_on_merges_once…`,
+`a_forgejo_remote_with_the_gate_unset_reads_the_checks_then_refuses_only_the_merge`
+and `a_forgejo_red_pr_with_the_gate_unset_exits_10_not_1` failed with
+"check read failed (5/5)" (the fake curl exited 9 on `…/status --cert …`);
+the other two Forgejo cases fail the same way.
+`cargo test -p greengate --test it -- ship::` after the change: 22 passed,
+twice with the variable exported and once with it unset
+(`env -u SSL_CLIENT_CERT`). Change 2 only loosens the fake's patterns; no test
+sets a certificate on purpose, so the claim is not exercised separately.
