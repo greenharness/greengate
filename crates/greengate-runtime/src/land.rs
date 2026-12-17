@@ -347,6 +347,8 @@ pub(crate) struct Options {
     pub(crate) lock_fd: Option<i32>,
     pub(crate) wait: Option<String>,
     pub(crate) quiet: bool,
+    /// `--max-wait SECONDS`: the cap of `--wait`, in seconds.
+    pub(crate) max_wait: Option<u64>,
 }
 
 impl Options {
@@ -400,15 +402,28 @@ pub const SWITCHES: &[&str] = &[
     "--quiet",
 ];
 
-/// The flags `land` takes with a value; only `--tag` and `--wait` also take
+/// The flags `land` takes with a value; only `--tag`, `--wait` and `--max-wait` take
 /// it inline, as `--flag=value`.
-pub const VALUED: &[&str] = &["--tag", "--wait", "--receipt", "--lock-fd"];
+pub const VALUED: &[&str] = &["--tag", "--wait", "--max-wait", "--receipt", "--lock-fd"];
 
 fn unknown_argument(word: &str) -> String {
     format!(
         "unknown argument `{word}`; takes only [--force] [--json] [--dry-run] \
-         [--quiet] [--tag <name>] [--detach], or --wait <receipt> alone"
+         [--quiet] [--tag <name>] [--detach], or --wait <receipt> [--max-wait SECONDS] [--json]"
     )
+}
+
+/// The cap of `--wait`, in seconds: 0 reads the receipt once, above
+/// [`crate::ship_run::MAX_WAIT_SECONDS`] a call the Bash tool would kill first.
+fn cap_seconds(text: &str) -> Result<u64, String> {
+    let max = crate::ship_run::MAX_WAIT_SECONDS;
+    match text.parse::<u64>() {
+        Ok(n) if n <= max => Ok(n),
+        Ok(n) => Err(format!(
+            "--max-wait {n} is above {max}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
+        )),
+        Err(_) => Err(format!("--max-wait needs a non-negative integer, got `{text}`")),
+    }
 }
 
 fn parse_options(args: &[OsString]) -> Result<Options, String> {
@@ -432,10 +447,8 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                 options.force = true;
                 others += 1;
             }
-            "--json" => {
-                options.json = true;
-                others += 1;
-            }
+            // `--wait` takes `--json` too, so it is not counted against it.
+            "--json" => options.json = true,
             "--dry-run" => {
                 options.dry_run = true;
                 others += 1;
@@ -474,6 +487,9 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                 others += 1;
             }
             "--wait" => options.wait = Some(value_of("--wait", &mut it)?),
+            "--max-wait" => {
+                options.max_wait = Some(cap_seconds(&value_of("--max-wait", &mut it)?)?)
+            }
             other if other.starts_with("--tag=") => match &other["--tag=".len()..] {
                 "" => return Err(tag_needs_name()),
                 name => {
@@ -481,6 +497,9 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                     others += 1;
                 }
             },
+            other if other.starts_with("--max-wait=") => {
+                options.max_wait = Some(cap_seconds(&other["--max-wait=".len()..])?)
+            }
             other if other.starts_with("--wait=") => match &other["--wait=".len()..] {
                 "" => return Err("--wait needs a receipt path".to_string()),
                 path => options.wait = Some(path.to_string()),
@@ -489,7 +508,10 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
         }
     }
     if options.wait.is_some() && others > 0 {
-        return Err("--wait takes a receipt and no other flag".to_string());
+        return Err("--wait takes a receipt, --max-wait and --json, and no other flag".to_string());
+    }
+    if options.max_wait.is_some() && options.wait.is_none() {
+        return Err("--max-wait is the cap of --wait <receipt>; it takes nothing else".to_string());
     }
     if options.detach && options.dry_run {
         return Err("--detach cannot be combined with --dry-run".to_string());
@@ -512,12 +534,23 @@ pub fn command(args: &[OsString]) -> i32 {
         Ok(options) => options,
         Err(why) => {
             eprintln!("{BIN}: land: {why}");
+            // A usage error of `--wait` prints the wait contract's object.
+            #[cfg(unix)]
+            if json_out {
+                if let Some(at) = args.iter().position(|a| a == "--wait") {
+                    let target = args
+                        .get(at + 1)
+                        .map_or_else(String::new, |t| t.to_string_lossy().into_owned());
+                    println!("{}", crate::land_detach::usage_json(&target, &why));
+                    return 2;
+                }
+            }
             return finish(&Report::new(Status::Usage), json_out);
         }
     };
     let (dry_run, mode) = (options.dry_run, options.mode());
     if let Some(receipt) = &options.wait {
-        return wait_on(receipt);
+        return wait_on(receipt, options.max_wait, options.json);
     }
     if options.worker {
         return worker_of(&options);
@@ -577,12 +610,16 @@ fn worker_of(options: &Options) -> i32 {
 }
 
 #[cfg(unix)]
-fn wait_on(receipt: &str) -> i32 {
-    crate::land_detach::wait(receipt)
+fn wait_on(receipt: &str, cap: Option<u64>, json: bool) -> i32 {
+    crate::land_detach::wait(
+        receipt,
+        cap.unwrap_or(crate::ship_run::DEFAULT_WAIT_SECONDS),
+        json,
+    )
 }
 
 #[cfg(not(unix))]
-fn wait_on(_receipt: &str) -> i32 {
+fn wait_on(_receipt: &str, _cap: Option<u64>, _json: bool) -> i32 {
     eprintln!("{BIN}: land: --wait needs a unix host");
     finish(&Report::new(Status::Usage), false)
 }
@@ -2215,6 +2252,32 @@ mod tests {
         super::parse_options(&args)
     }
 
+    #[test]
+    fn wait_takes_its_cap_and_json_and_nothing_else() {
+        assert_eq!(
+            parsed(&["--wait", "r", "--max-wait", "60", "--json"])
+                .unwrap()
+                .max_wait,
+            Some(60)
+        );
+        assert_eq!(
+            parsed(&["--wait", "r", "--max-wait=0"]).unwrap().max_wait,
+            Some(0)
+        );
+        assert!(parsed(&["--wait", "r", "--max-wait", "570"]).is_ok());
+        for bad in ["571", "x", "-1"] {
+            assert!(
+                parsed(&["--wait", "r", "--max-wait", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parsed(&["--max-wait", "5"])
+            .err()
+            .unwrap_or_default()
+            .contains("--wait"));
+        assert!(parsed(&["--wait", "r", "--force"]).is_err());
+    }
+
     /// The dispatcher's allowlist reads `SWITCHES` and `VALUED`: each must
     /// be a flag `parse_options` takes, and only `--tag` and `--wait` take
     /// their value inline.
@@ -2228,11 +2291,17 @@ mod tests {
             assert!(parsed(args).is_ok(), "land refused its own {flag}");
         }
         for flag in super::VALUED {
-            let value = if *flag == "--lock-fd" { "3" } else { "v" };
-            assert!(
-                parsed(&[flag, value]).is_ok(),
-                "land refused its own {flag}"
-            );
+            let value = match *flag {
+                "--lock-fd" => "3",
+                "--max-wait" => "5",
+                _ => "v",
+            };
+            let args: &[&str] = if *flag == "--max-wait" {
+                &["--wait", "r", flag, value]
+            } else {
+                &[flag, value]
+            };
+            assert!(parsed(args).is_ok(), "land refused its own {flag}");
         }
         assert!(parsed(&["--tag=v1"]).is_ok());
         assert!(parsed(&["--wait=w"]).is_ok());

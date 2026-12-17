@@ -20,9 +20,6 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How often `--wait` reads the receipt.
-const WAIT_POLL: Duration = Duration::from_secs(2);
-
 /// How long a launch waits for another launch's check to end.
 const LAUNCH_LOCK_BUDGET: Duration = Duration::from_secs(10);
 
@@ -499,29 +496,199 @@ fn finalize_refused(path: &Path, view: Option<&View>) -> i32 {
     report.status.code()
 }
 
-/// `land --wait <receipt>`.
-pub(crate) fn wait(receipt: &str) -> i32 {
+/// What one read of the receipt showed.
+enum Seen {
+    /// The worker finalized the receipt.
+    Finished(View),
+    Running,
+    /// `running`, and no worker holds the lock.
+    Died(View),
+    Unreadable,
+}
+
+/// How [`follow`] ended.
+enum Ended {
+    Finished(View),
+    Died(View),
+    /// The cap ran out with the worker still running.
+    Pending,
+    /// SIGINT or SIGTERM, by number.
+    Signal(i32),
+    /// Five reads in a row failed.
+    Unreadable,
+}
+
+/// A good read resets the count; five failed reads in a row end the wait.
+const MAX_FAILED_READS: u32 = 5;
+const FIRST_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The poll loop of ADR-0114: the first read is immediate, then 5 s growing by
+/// 1.5 to 30 s, each interval jittered by 20 %, the last sleep cut to the time
+/// left. `now` is the time since the wait began; the died-worker check runs
+/// before the cap check, so a dead worker at the deadline is exit 1, not 75.
+fn follow(
+    cap: Duration,
+    mut read: impl FnMut() -> Seen,
+    now: impl Fn() -> Duration,
+    mut pause: impl FnMut(Duration),
+    signal: impl Fn() -> Option<i32>,
+    mut jitter: impl FnMut() -> f64,
+) -> (Ended, u32) {
+    let mut interval = FIRST_INTERVAL;
+    let (mut polls, mut failed) = (0u32, 0u32);
+    loop {
+        if let Some(n) = signal() {
+            return (Ended::Signal(n), polls);
+        }
+        polls += 1;
+        match read() {
+            Seen::Finished(view) => return (Ended::Finished(view), polls),
+            Seen::Died(view) => return (Ended::Died(view), polls),
+            Seen::Unreadable => {
+                failed += 1;
+                if failed >= MAX_FAILED_READS {
+                    return (Ended::Unreadable, polls);
+                }
+            }
+            Seen::Running => failed = 0,
+        }
+        let elapsed = now();
+        if elapsed >= cap {
+            return (Ended::Pending, polls);
+        }
+        pause(crate::ship_run::jittered(interval, jitter()).min(cap - elapsed));
+        interval = interval.mul_f64(1.5).min(MAX_INTERVAL);
+    }
+}
+
+fn look(path: &Path) -> Seen {
+    let Some(view) = read_view(path) else {
+        return Seen::Unreadable;
+    };
+    if view.status != "running" {
+        return Seen::Finished(view);
+    }
+    if lock_held(path) {
+        return Seen::Running;
+    }
+    // The worker may have finalized between the read and the lock.
+    match read_view(path) {
+        Some(again) if again.status == "running" => Seen::Died(again),
+        Some(again) => Seen::Finished(again),
+        None => Seen::Unreadable,
+    }
+}
+
+/// `greengate land --wait '<receipt>'`, with `--max-wait N` when the cap is
+/// not the default: the line printed when the wait stops short.
+fn wait_rerun(receipt: &str, cap_s: u64) -> String {
+    let mut line = format!("{BIN} land --wait {}", quoted(receipt));
+    if cap_s != crate::ship_run::DEFAULT_WAIT_SECONDS {
+        line.push_str(&format!(" --max-wait {cap_s}"));
+    }
+    line
+}
+
+/// The one `--json` object of ADR-0114 section 4. `detail` is the verb's own.
+#[allow(clippy::too_many_arguments)]
+fn json_object(
+    receipt: &str,
+    state: &str,
+    exit: i32,
+    elapsed_s: u64,
+    cap_s: u64,
+    polls: u32,
+    detail: &str,
+    rerun: Option<&str>,
+) -> String {
+    use crate::json::escape;
+    let rerun = rerun.map_or(String::new(), |r| format!(",\"rerun\":\"{}\"", escape(r)));
+    format!(
+        "{{\"verb\":\"greengate land --wait\",\"target\":\"{}\",\"state\":\"{state}\",\"exit\":{exit},\"elapsed_s\":{elapsed_s},\"cap_s\":{cap_s},\"polls\":{polls},\"detail\":{{{detail}}}{rerun}}}",
+        escape(receipt)
+    )
+}
+
+/// A usage error of `--wait` once `--json` was parsed: the object too.
+pub(crate) fn usage_json(receipt: &str, why: &str) -> String {
+    json_object(
+        receipt,
+        "error",
+        2,
+        0,
+        crate::ship_run::DEFAULT_WAIT_SECONDS,
+        0,
+        &format!("\"why\":\"{}\"", crate::json::escape(why)),
+        None,
+    )
+}
+
+/// Sleeps `how_long` (nominal time, shortened by the test clock), in slices,
+/// and returns early on SIGINT or SIGTERM: a plain sleep would run out its
+/// 30 s first.
+fn sliced_pause(how_long: Duration) {
+    let end = std::time::Instant::now() + crate::clock::scaled(how_long);
+    while crate::ship_run::RECEIVED_SIGNAL.load(Ordering::SeqCst) == 0 {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(crate::ship_run::SIGNAL_SLICE));
+    }
+}
+
+/// `land --wait <receipt> [--max-wait SECONDS] [--json]`. It keeps the land's
+/// own exits (0, 1, 3, 4, 5, 2) and adds 75 when the cap ends with the worker
+/// still running, and 130 and 143 when a signal stops the waiting (the worker
+/// is its own process and goes on).
+pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
     let path = Path::new(receipt);
     let Some(first) = read_view(path) else {
-        eprintln!("{BIN}: land: no readable receipt at {receipt}");
+        let why = format!("no readable receipt at {receipt}");
+        eprintln!("{BIN}: land: {why}");
+        if json {
+            println!("{}", usage_json(receipt, &why));
+        }
         return 2;
     };
     eprintln!("waiting on {receipt} (log: {})", first.log);
-    loop {
-        let Some(view) = read_view(path) else {
-            eprintln!("{BIN}: land: the receipt {receipt} is gone or unreadable");
-            return 2;
-        };
-        if view.status != "running" {
+    crate::ship_run::install_signal_handlers();
+    let began = std::time::Instant::now();
+    // The cap is nominal seconds; a test clock shortens each by one factor.
+    let unit = crate::clock::scaled(Duration::from_secs(1)).as_secs_f64();
+    let nominal = move || began.elapsed().div_f64(unit.max(f64::EPSILON));
+    let (ended, polls) = follow(
+        Duration::from_secs(cap_s),
+        || look(path),
+        nominal,
+        sliced_pause,
+        || match crate::ship_run::RECEIVED_SIGNAL.load(Ordering::SeqCst) {
+            0 => None,
+            n => Some(n),
+        },
+        || {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.subsec_nanos());
+            f64::from(nanos % 1000) / 1000.0
+        },
+    );
+    let elapsed_s = nominal().as_secs();
+    let rerun = wait_rerun(receipt, cap_s);
+    let (state, exit, detail, stops) = match ended {
+        Ended::Finished(view) => {
             let shown = if view.branch.is_empty() {
                 view.dst.strip_prefix("refs/tags/").unwrap_or(&view.dst)
             } else {
                 &view.branch
             };
-            println!(
-                "{}",
-                verdict_word(&view.status, &view.remote_before, &view.remote_after, shown)
-            );
+            let verdict =
+                verdict_word(&view.status, &view.remote_before, &view.remote_after, shown);
+            let exit = view.exit.unwrap_or_else(|| code_of_word(&view.status));
+            if !json {
+                println!("{verdict}");
+            }
             // As a foreground land ends: where to answer, and the land to
             // run again, the tag included. Talk, so stderr.
             if view.status == Status::AnswerNeeded.as_str() {
@@ -530,32 +697,237 @@ pub(crate) fn wait(receipt: &str) -> i32 {
                     crate::land::answer_line(&crate::land::again_for(&view.dst))
                 );
             }
-            return view.exit.unwrap_or_else(|| code_of_word(&view.status));
+            let detail = format!(
+                "\"status\":\"{}\",\"verdict\":\"{}\",\"log\":\"{}\"",
+                crate::json::escape(&view.status),
+                crate::json::escape(&verdict),
+                crate::json::escape(&view.log)
+            );
+            (if exit == 0 { "ok" } else { "error" }, exit, detail, false)
         }
-        if !lock_held(path) {
-            // The worker may have finalized between the read and the lock.
-            match read_view(path) {
-                Some(again) if again.status == "running" => return died(&again),
-                _ => continue,
-            }
+        Ended::Died(view) => {
+            let detail = format!(
+                "\"status\":\"running\",\"why\":\"worker died\",\"log\":\"{}\"",
+                crate::json::escape(&view.log)
+            );
+            let exit = died(&view, json);
+            ("error", exit, detail, false)
         }
-        std::thread::sleep(crate::clock::scaled(WAIT_POLL));
+        Ended::Unreadable => {
+            eprintln!("{BIN}: land: the receipt {receipt} is gone or unreadable");
+            (
+                "error",
+                2,
+                "\"why\":\"receipt unreadable\"".to_string(),
+                false,
+            )
+        }
+        Ended::Pending => {
+            eprintln!("still running after {cap_s} s: the land goes on without this wait");
+            ("pending", 75, "\"status\":\"running\"".to_string(), true)
+        }
+        Ended::Signal(n) => {
+            eprintln!("stopped waiting (signal {n}): the land goes on without this wait");
+            (
+                "stopped",
+                128 + n,
+                "\"status\":\"running\"".to_string(),
+                true,
+            )
+        }
+    };
+    if json {
+        let rerun_field = stops.then_some(rerun.as_str());
+        println!(
+            "{}",
+            json_object(
+                receipt,
+                state,
+                exit,
+                elapsed_s,
+                cap_s,
+                polls,
+                &detail,
+                rerun_field
+            )
+        );
     }
+    if stops {
+        // Last on stderr, and nothing after it.
+        eprintln!("rerun: {rerun}");
+    }
+    exit
 }
 
-fn died(view: &View) -> i32 {
+/// A worker that died without finalizing: exit 1, and the lines that say how
+/// to land again. Stdout, except under `--json`, which keeps it for the object.
+fn died(view: &View, json: bool) -> i32 {
     let pid = view
         .worker_pid
         .map_or_else(|| "unknown".to_string(), |p| p.to_string());
-    println!("worker {pid} died");
-    println!("  log: {}", quoted(&view.log));
     let flags: Vec<String> = view.flags.iter().map(|f| shell_word(f)).collect();
-    println!("  rerun: {BIN} land --detach {}", flags.join(" "));
+    let lines = [
+        format!("worker {pid} died"),
+        format!("  log: {}", quoted(&view.log)),
+        format!("  rerun: {BIN} land --detach {}", flags.join(" ")),
+    ];
+    for line in lines {
+        if json {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    }
     WORKER_DIED
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    fn view(status: &str) -> View {
+        View {
+            status: status.to_string(),
+            exit: None,
+            branch: String::new(),
+            dst: String::new(),
+            remote_before: String::new(),
+            remote_after: String::new(),
+            started: 0,
+            judged: String::new(),
+            log: String::new(),
+            worker_pid: None,
+            flags: vec![],
+        }
+    }
+
+    /// Runs `follow` on a fake clock that only `pause` advances, returning how
+    /// it ended, the polls, and every pause it asked for.
+    fn run(
+        cap: u64,
+        mut seen: Vec<Seen>,
+        signal_after: Option<(u32, i32)>,
+    ) -> (Ended, u32, Vec<Duration>) {
+        seen.reverse();
+        let clock = Cell::new(Duration::ZERO);
+        let pauses = RefCell::new(vec![]);
+        let reads = Cell::new(0u32);
+        let (ended, polls) = follow(
+            Duration::from_secs(cap),
+            || {
+                reads.set(reads.get() + 1);
+                seen.pop().unwrap_or(Seen::Running)
+            },
+            || clock.get(),
+            |d| {
+                pauses.borrow_mut().push(d);
+                clock.set(clock.get() + d);
+            },
+            || {
+                signal_after
+                    .filter(|(n, _)| reads.get() >= *n)
+                    .map(|(_, s)| s)
+            },
+            || 0.5,
+        );
+        (ended, polls, pauses.into_inner())
+    }
+
+    #[test]
+    fn the_cap_ends_a_running_worker_pending_and_zero_reads_once() {
+        let (ended, polls, pauses) = run(0, vec![], None);
+        assert!(matches!(ended, Ended::Pending));
+        assert_eq!((polls, pauses.len()), (1, 0));
+        let (ended, _, pauses) = run(20, vec![], None);
+        assert!(matches!(ended, Ended::Pending));
+        // 5, 7.5, then the last sleep is cut to the 7.5 s left.
+        let secs: Vec<f64> = pauses.iter().map(Duration::as_secs_f64).collect();
+        assert_eq!(secs, vec![5.0, 7.5, 7.5]);
+    }
+
+    #[test]
+    fn the_interval_grows_by_half_to_thirty() {
+        let (_, _, pauses) = run(570, vec![], None);
+        let secs: Vec<f64> = pauses.iter().map(Duration::as_secs_f64).collect();
+        assert_eq!(&secs[..6], &[5.0, 7.5, 11.25, 16.875, 25.3125, 30.0]);
+        assert!(secs[6..secs.len() - 1].iter().all(|s| *s == 30.0));
+    }
+
+    #[test]
+    fn a_finished_receipt_ends_the_wait_before_the_cap() {
+        let (ended, polls, _) = run(0, vec![Seen::Finished(view("landed"))], None);
+        assert!(matches!(ended, Ended::Finished(_)));
+        assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn a_dead_worker_at_the_deadline_is_a_death_not_pending() {
+        let (ended, _, _) = run(0, vec![Seen::Died(view("running"))], None);
+        assert!(matches!(ended, Ended::Died(_)));
+    }
+
+    #[test]
+    fn five_failed_reads_in_a_row_end_the_wait_and_a_good_read_resets() {
+        let bad = || Seen::Unreadable;
+        let (ended, polls, _) = run(570, vec![bad(), bad(), bad(), bad(), bad()], None);
+        assert!(matches!(ended, Ended::Unreadable));
+        assert_eq!(polls, 5);
+        let (ended, _, _) = run(
+            20,
+            vec![
+                bad(),
+                bad(),
+                bad(),
+                bad(),
+                Seen::Running,
+                bad(),
+                bad(),
+                bad(),
+                bad(),
+            ],
+            None,
+        );
+        assert!(matches!(ended, Ended::Pending), "the count was reset");
+    }
+
+    #[test]
+    fn a_signal_stops_the_waiting() {
+        let (ended, _, _) = run(570, vec![], Some((2, 15)));
+        assert!(matches!(ended, Ended::Signal(15)));
+    }
+
+    #[test]
+    fn the_rerun_line_is_the_wait_with_its_cap_when_not_the_default() {
+        assert_eq!(
+            wait_rerun("/t/r 1.json", 540),
+            format!("{BIN} land --wait '/t/r 1.json'")
+        );
+        assert_eq!(
+            wait_rerun("/t/r", 60),
+            format!("{BIN} land --wait '/t/r' --max-wait 60")
+        );
+    }
+
+    #[test]
+    fn the_json_object_has_the_contract_keys() {
+        let line = json_object(
+            "/t/r",
+            "pending",
+            75,
+            540,
+            540,
+            31,
+            "\"status\":\"running\"",
+            Some("x y"),
+        );
+        assert_eq!(
+            line,
+            "{\"verb\":\"greengate land --wait\",\"target\":\"/t/r\",\"state\":\"pending\",\"exit\":75,\"elapsed_s\":540,\"cap_s\":540,\"polls\":31,\"detail\":{\"status\":\"running\"},\"rerun\":\"x y\"}"
+        );
+        assert!(!json_object("r", "ok", 0, 1, 540, 1, "", None).contains("rerun"));
+    }
+
     /// `land --wait` exits with the code of the receipt's word; a word this
     /// version does not know stays a refusal.
     #[test]
