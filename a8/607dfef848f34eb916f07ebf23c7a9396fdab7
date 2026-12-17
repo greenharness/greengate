@@ -1,0 +1,16 @@
+greengate-provenance-v1
+commit a8607dfef848f34eb916f07ebf23c7a9396fdab7
+tree ba1832fae7adde98dcd1bf5605303e61b3f2d75e
+canon 1fdc5d8ccebf2cd8cdc1a32212bf0ef7d1073950
+patch e48fd652da422b27176874cceb0be89f74644921
+plan docs/plans/2026-12-17-ship-forgejo-tests-ignore-host-cert.md eec8999b4ecd542fff8e6764e4148112c37f160c12817c6954288362b303a4b3
+review reviewed ab13bfa624a1d04c668a0483925734536e635fc9ddf22eb68747e539148ba372
+preview not-required
+producer greenbelay 6.31.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAoGdvjomeOCwEVC6v3v731eIVG7+9MWxIDD7B2ChyV3
+Sy8tRL7H3YGKqjZrYjOuh2UbehGrYQ2upSq7jGkrCEBQ==
+-----END SSH SIGNATURE-----
