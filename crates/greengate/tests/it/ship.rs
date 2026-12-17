@@ -301,25 +301,54 @@ fn a_red_check_exits_10_naming_it_and_merges_nothing() {
 }
 
 #[test]
-fn a_pending_check_at_wait_5_exits_11_with_a_next_line_naming_wait() {
+fn a_pending_check_at_wait_5_exits_75_and_ends_on_the_rerun_line() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let ran = fixture.ship(&["7", "--wait", "5"]);
-    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
-    let next = ran
-        .stderr
-        .lines()
-        .find(|l| l.contains("next:") && l.contains("--wait"));
-    assert!(next.is_some(), "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stderr.lines().last(),
+        Some("rerun: greengate ship 7 --wait 5"),
+        "stderr: {}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("<seconds>"), "{}", ran.stderr);
     assert!(ran.stderr.contains("build"));
     assert!(fixture.merge_calls().is_empty());
 }
 
 #[test]
-fn wait_0_reads_once_and_exits_11_when_pending() {
+fn the_default_cap_leaves_the_wait_flag_out_of_the_rerun_line() {
+    let fixture = Fixture::github(&[("build", "pending")]);
+    let ran = fixture.ship(&["7", "--wait", "540", "--json"]);
+    // 540 s of the shrunken test unit is a fraction of a second.
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
+    assert_eq!(ran.stderr.lines().last(), Some("rerun: greengate ship 7"));
+    let object = ran.stdout.clone();
+    assert!(object.contains("\"verb\":\"greengate ship\""), "{object}");
+    assert!(object.contains("\"state\":\"pending\""), "{object}");
+    assert!(object.contains("\"cap_s\":540"), "{object}");
+    assert!(
+        object.contains("\"rerun\":\"greengate ship 7\""),
+        "{object}"
+    );
+    assert!(object.contains("\"status\":\"pending\""), "{object}");
+}
+
+#[test]
+fn a_cap_above_570_is_a_usage_error() {
+    let fixture = Fixture::github(&[("build", "pending")]);
+    let ran = fixture.ship(&["7", "--wait", "571"]);
+    assert_eq!(ran.code, 2, "stderr: {}", ran.stderr);
+    assert!(ran.stderr.contains("570"), "{}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn wait_0_reads_once_and_exits_75_when_pending() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let ran = fixture.ship(&["7", "--wait", "0"]);
-    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty());
     let reads = fixture
         .calls()
@@ -524,7 +553,7 @@ fn wait_exit(child: &mut Child) -> Option<i32> {
 fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let mut child = fixture
-        .command(&["7", "--wait", "100000"])
+        .command(&["7", "--wait", "570"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -544,7 +573,7 @@ fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
 fn sigint_during_a_poll_exits_130_and_records_no_merge() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let mut child = fixture
-        .command(&["7", "--wait", "100000"])
+        .command(&["7", "--wait", "570"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -568,12 +597,12 @@ fn alive(pid: &str) -> bool {
 }
 
 #[test]
-fn a_hanging_gh_ends_in_11_within_its_bound_and_leaves_no_child() {
+fn a_hanging_gh_ends_in_1_within_its_bound_and_leaves_no_child() {
     let fixture = Fixture::github(&[("build", "pass")]);
     fixture.state("hang", "");
     let started = Instant::now();
     let ran = fixture.ship(&["7", "--wait", "1"]);
-    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "{:?}",

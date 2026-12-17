@@ -8,10 +8,11 @@
 //! `bounded_child`. [`CliGateway`] is the one place that spawns `gh`, `curl`
 //! and `git` for the forge.
 //!
-//! Exit codes: 0 merged, 10 a check is red, 11 pending or timed out (or the
-//! checks could not be read) before the merge request, 12 not mergeable, head
-//! moved, foreign merge or policy rejection, 13 outcome unknown after the
-//! merge request, 1 environment or credential failure, 2 usage.
+//! Exit codes (decisions ADR-0114, greengate ADR-0026): 0 merged, 10 a check
+//! is red, 11 blocked or unreadable before the merge request, 12 not
+//! mergeable, head moved, foreign merge or policy rejection, 13 outcome
+//! unknown after the merge request, 75 still pending at the cap, 1
+//! environment or credential failure, 2 usage, 130 and 143 for a signal.
 
 use crate::bounded_child::{run, ChildRead, Limits, Stdin};
 use crate::forge::{self, CheckRecord, ForgeKind, Remote};
@@ -35,15 +36,23 @@ pub const EXIT_MERGED: i32 = 0;
 pub const EXIT_ENVIRONMENT: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_RED: i32 = 10;
-pub const EXIT_PENDING: i32 = 11;
+/// Blocked or unreadable: an agent must read why.
+pub const EXIT_BLOCKED: i32 = 11;
+/// Still pending at the cap (EX_TEMPFAIL).
+pub const EXIT_PENDING: i32 = 75;
 pub const EXIT_REFUSED: i32 = 12;
 pub const EXIT_UNKNOWN: i32 = 13;
 /// The exit of a process ended by signal `n` is `128 + n`: 130 for SIGINT,
 /// 143 for SIGTERM.
 const EXIT_SIGNAL_BASE: i32 = 128;
 
-const DEFAULT_WAIT_SECONDS: u64 = 3600;
-const POLL_INTERVAL_UNITS: u64 = 15;
+const DEFAULT_WAIT_SECONDS: u64 = 540;
+/// A cap above this is a usage error: 570 s plus 30 s is the Bash tool's
+/// 600 s maximum.
+const MAX_WAIT_SECONDS: u64 = 570;
+/// The first poll interval and its ceiling, in units; each grows by 1.5.
+const FIRST_INTERVAL_UNITS: u64 = 5;
+const MAX_INTERVAL_UNITS: u64 = 30;
 /// What one second of `--wait` and of the poll interval lasts, in
 /// milliseconds, outside the test knob.
 const MILLIS_PER_UNIT: u64 = 1000;
@@ -56,7 +65,8 @@ const TIME_UNIT_ENV: &str = "GREENGATE_SHIP_TIME_UNIT_MS";
 const UNKNOWN_REREAD: Duration = Duration::from_secs(10);
 /// The last stdout line is cut to fit this many bytes, on a character boundary.
 const MAX_LINE_BYTES: usize = 79;
-const HEARTBEAT: Duration = Duration::from_secs(60);
+/// A progress line at most this often, and only when the checks changed.
+const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const MAX_FAILED_ROUNDS: u32 = 5;
 /// One forge or git call is cut off after this many time units (45 seconds
 /// unless `GREENGATE_SHIP_TIME_UNIT_MS` shrinks the unit in a debug build),
@@ -126,6 +136,15 @@ pub trait Gateway {
     fn note(&self, line: &str);
     /// The number of a SIGINT or SIGTERM received since the flow began.
     fn signal(&self) -> Option<i32>;
+    /// A value in 0..=1 that scales each poll interval by +-20 %.
+    fn jitter(&self) -> f64 {
+        0.5
+    }
+}
+
+/// `interval` scaled by +-20 % from `jitter`.
+fn jittered(interval: Duration, jitter: f64) -> Duration {
+    interval.mul_f64(0.8 + 0.4 * jitter.clamp(0.0, 1.0))
 }
 
 fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
@@ -136,7 +155,7 @@ fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<
         head,
         checks,
         format!("signal {signal_number} received before the merge request; nothing was merged"),
-        vec!["greengate ship".to_string()],
+        vec![],
     ))
 }
 
@@ -151,6 +170,10 @@ pub struct Flow {
     pub next: Vec<String>,
     /// The pull request was already merged when `ship` started.
     pub already_merged: bool,
+    /// Rounds of reading the checks.
+    pub polls: u32,
+    /// Time from the first line the verb ran to the end of the flow.
+    pub elapsed: Duration,
 }
 
 fn ended(
@@ -169,6 +192,8 @@ fn ended(
         why: Some(why.into()),
         next,
         already_merged: false,
+        polls: 0,
+        elapsed: Duration::ZERO,
     }
 }
 
@@ -188,6 +213,8 @@ fn merged(sha: &str, checks: &[Settled], by: MergedBy) -> Flow {
         why: None,
         next: Vec::new(),
         already_merged: by == MergedBy::Earlier,
+        polls: 0,
+        elapsed: Duration::ZERO,
     }
 }
 
@@ -319,8 +346,30 @@ fn conflict_verdict(view: &PrView, head: &str) -> Option<Flow> {
 }
 
 /// Poll to the deadline, decide, merge pinned to the judged head and verify.
-/// Nothing is merged on any exit but 0, 12 after a rejection, and 13.
-pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
+/// Nothing is merged on any exit but 0, 12 after a rejection, and 13. The
+/// poll interval starts at `first_interval` and grows by 1.5 to `max_interval`.
+pub fn flow(
+    gateway: &dyn Gateway,
+    wait: Duration,
+    first_interval: Duration,
+    max_interval: Duration,
+) -> Flow {
+    let mut polls = 0;
+    let mut verdict = run_flow(gateway, wait, first_interval, max_interval, &mut polls);
+    verdict.polls = polls;
+    verdict.elapsed = gateway.elapsed();
+    verdict
+}
+
+fn run_flow(
+    gateway: &dyn Gateway,
+    wait: Duration,
+    first_interval: Duration,
+    max_interval: Duration,
+    polls: &mut u32,
+) -> Flow {
+    let mut interval = first_interval;
+    let mut read_once = false;
     let initial_view = match gateway.view() {
         Ok(pr) => pr,
         Err(e) => {
@@ -377,6 +426,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         if let Some(stopped) = interrupted(gateway, &head, &settled) {
             return stopped;
         }
+        *polls += 1;
         match gateway.checks(&head) {
             Err(read_error) => {
                 if !std::mem::replace(&mut announced, true) {
@@ -387,18 +437,25 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                     "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {read_error}"
                 ));
                 if failed_rounds >= MAX_FAILED_ROUNDS {
+                    // 11 when an earlier read had worked, 1 when none had.
+                    let (exit, status) = if read_once {
+                        (EXIT_BLOCKED, "unreadable")
+                    } else {
+                        (EXIT_ENVIRONMENT, "environment")
+                    };
                     return ended(
-                        EXIT_PENDING,
-                        "pending",
+                        exit,
+                        status,
                         &head,
                         &settled,
                         format!("checks could not be read {MAX_FAILED_ROUNDS} times in a row: {read_error}"),
-                        vec!["greengate ship".to_string()],
+                        vec![],
                     );
                 }
             }
             Ok(reports) => {
                 failed_rounds = 0;
+                read_once = true;
                 if !std::mem::replace(&mut announced, true) {
                     announce(gateway, &head, Some(reports.len()), wait);
                 }
@@ -447,7 +504,7 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                     } => {
                         let unreadable = names_where(&settled, Outcome::Blocked).join(", ");
                         return ended(
-                            EXIT_PENDING,
+                            EXIT_BLOCKED,
                             "blocked",
                             &head,
                             &settled,
@@ -456,14 +513,17 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
                             } else {
                                 format!("{reason}: {unreadable}")
                             },
-                            vec!["greengate ship".to_string()],
+                            vec![],
                         );
                     }
                     Decision::Pending => {}
                 }
                 let line = summary(&settled);
                 let now = gateway.elapsed();
-                if line != last_line || now.saturating_sub(last_said) >= HEARTBEAT {
+                // One line per change, at most one every 30 s; nothing new, nothing said.
+                if last_line.is_empty()
+                    || (line != last_line && now.saturating_sub(last_said) >= PROGRESS_EVERY)
+                {
                     gateway.note(&line);
                     last_line = line;
                     last_said = now;
@@ -472,22 +532,32 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         }
         let elapsed = gateway.elapsed();
         if elapsed >= wait {
+            if failed_rounds > 0 {
+                // The cap ended on a failed read: nothing says the checks are pending.
+                let (exit, status) = if read_once {
+                    (EXIT_BLOCKED, "unreadable")
+                } else {
+                    (EXIT_ENVIRONMENT, "environment")
+                };
+                return ended(
+                    exit,
+                    status,
+                    &head,
+                    &settled,
+                    format!("the last {failed_rounds} read(s) of the checks failed at the cap"),
+                    vec![],
+                );
+            }
             let why = if settled.is_empty() {
                 "no checks reported at the deadline".to_string()
             } else {
                 let pending = names_where(&settled, Outcome::Pending).join(", ");
                 format!("checks still pending at the deadline: {pending}")
             };
-            return ended(
-                EXIT_PENDING,
-                "pending",
-                &head,
-                &settled,
-                why,
-                vec!["greengate ship --wait <seconds>".to_string()],
-            );
+            return ended(EXIT_PENDING, "pending", &head, &settled, why, vec![]);
         }
-        gateway.pause(interval.min(wait - elapsed));
+        gateway.pause(jittered(interval, gateway.jitter()).min(wait - elapsed));
+        interval = interval.mul_f64(1.5).min(max_interval);
     }
 
     match gateway.view() {
@@ -511,12 +581,12 @@ pub fn flow(gateway: &dyn Gateway, wait: Duration, interval: Duration) -> Flow {
         }
         Err(e) => {
             return ended(
-                EXIT_PENDING,
-                "pending",
+                EXIT_BLOCKED,
+                "unreadable",
                 &head,
                 &settled,
                 format!("cannot re-read the pull request before the merge: {e}"),
-                vec!["greengate ship".to_string()],
+                vec![],
             )
         }
     }
@@ -564,8 +634,15 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
     let mut options = Options::default();
     let mut words = args.iter().map(|a| a.to_string_lossy().into_owned());
     let seconds = |text: &str| {
-        text.parse::<u64>()
-            .map_err(|_| format!("--wait needs a non-negative integer, got `{text}`"))
+        let value = text
+            .parse::<u64>()
+            .map_err(|_| format!("--wait needs a non-negative integer, got `{text}`"))?;
+        if value > MAX_WAIT_SECONDS {
+            return Err(format!(
+                "--wait {value} is above {MAX_WAIT_SECONDS}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
+            ));
+        }
+        Ok(value)
     };
     // After `--` every word is an operand, whatever it starts with.
     let mut operands_only = false;
@@ -919,6 +996,13 @@ impl Gateway for CliGateway {
             signal_number => Some(signal_number),
         }
     }
+
+    fn jitter(&self) -> f64 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        f64::from(nanos % 1000) / 1000.0
+    }
 }
 
 /// Say what became of a merge request that did not succeed. Only an HTTP 4xx
@@ -1016,6 +1100,13 @@ fn swallow_broken_pipe(
     }
 }
 
+/// A stderr line with no prefix: the `rerun:` line a shell can copy.
+fn say_bare(line: &str) {
+    swallow_broken_pipe(writeln!(std::io::stderr(), "{line}"), "stderr", |note| {
+        writeln!(std::io::stdout(), "{note}")
+    });
+}
+
 pub(crate) fn say(line: &str) {
     swallow_broken_pipe(
         writeln!(std::io::stderr(), "{BIN}: ship: {line}"),
@@ -1048,7 +1139,31 @@ fn outcome_word(outcome: Outcome) -> &'static str {
     }
 }
 
-fn json_report(pr: u64, flow: &Flow, live: &str) -> String {
+/// What `--json` prints for a flow that ended: the contract's keys of
+/// ADR-0114, with the former keys (`status`, `pr`, `sha`, `checks`, `live`)
+/// beside them and inside `detail` for one release.
+struct Report2<'a> {
+    pr: u64,
+    flow: &'a Flow,
+    live: &'a str,
+    cap_s: u64,
+    rerun: Option<&'a str>,
+}
+
+/// The contract's `state` for an exit.
+fn state_word(exit: i32) -> &'static str {
+    match exit {
+        EXIT_MERGED => "ok",
+        EXIT_RED => "bad",
+        EXIT_BLOCKED | EXIT_REFUSED | EXIT_UNKNOWN => "blocked",
+        EXIT_PENDING => "pending",
+        130 | 143 => "stopped",
+        _ => "error",
+    }
+}
+
+fn json_report(report: &Report2<'_>) -> String {
+    let flow = report.flow;
     let checks: Vec<String> = flow
         .checks
         .iter()
@@ -1060,12 +1175,38 @@ fn json_report(pr: u64, flow: &Flow, live: &str) -> String {
             )
         })
         .collect();
-    json_object(flow.status, flow.exit, pr, &flow.sha, &checks, live)
+    json_object(
+        &Contract {
+            state: state_word(flow.exit),
+            elapsed_s: flow.elapsed.as_secs(),
+            cap_s: report.cap_s,
+            polls: flow.polls,
+            why: flow.why.as_deref().unwrap_or(""),
+            rerun: report.rerun.unwrap_or(""),
+        },
+        flow.status,
+        flow.exit,
+        report.pr,
+        &flow.sha,
+        &checks,
+        report.live,
+    )
+}
+
+/// The contract's keys that are not the former ones.
+struct Contract<'a> {
+    state: &'a str,
+    elapsed_s: u64,
+    cap_s: u64,
+    polls: u32,
+    why: &'a str,
+    rerun: &'a str,
 }
 
 /// The one `--json` object every exit prints: `checks` are already-rendered
 /// objects, every string field is escaped here.
 fn json_object(
+    contract: &Contract<'_>,
     status: &str,
     exit: i32,
     pr: u64,
@@ -1073,12 +1214,25 @@ fn json_object(
     checks: &[String],
     live: &str,
 ) -> String {
-    format!(
-        "{{\"status\":\"{}\",\"exit\":{exit},\"pr\":{pr},\"sha\":\"{}\",\"checks\":[{}],\"live\":\"{}\"}}",
+    let former = format!(
+        "\"status\":\"{}\",\"pr\":{pr},\"sha\":\"{}\",\"checks\":[{}],\"live\":\"{}\"",
         escape(status),
         escape(sha),
         checks.join(","),
         escape(live)
+    );
+    let rerun = if contract.rerun.is_empty() {
+        String::new()
+    } else {
+        format!(",\"rerun\":\"{}\"", escape(contract.rerun))
+    };
+    format!(
+        "{{\"verb\":\"greengate ship\",\"target\":\"{pr}\",\"state\":\"{}\",\"exit\":{exit},\"elapsed_s\":{},\"cap_s\":{},\"polls\":{},\"detail\":{{{former},\"why\":\"{}\"}},{former}{rerun}}}",
+        contract.state,
+        contract.elapsed_s,
+        contract.cap_s,
+        contract.polls,
+        escape(contract.why),
     )
 }
 
@@ -1169,6 +1323,14 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
             "environment"
         };
         print_stdout(&json_object(
+            &Contract {
+                state: "error",
+                elapsed_s: 0,
+                cap_s: options.wait.unwrap_or(DEFAULT_WAIT_SECONDS),
+                polls: 0,
+                why,
+                rerun: "",
+            },
             status,
             exit,
             options.pr.unwrap_or(0),
@@ -1268,6 +1430,8 @@ pub(crate) fn check_netrc(path: &str) -> Result<(), String> {
 }
 
 pub fn command(args: &[OsString]) -> i32 {
+    // The cap runs on the monotonic clock from the first line the verb runs.
+    let started = Instant::now();
     install_signal_handlers();
     let mut options = match parse_options(args) {
         Ok(options) => options,
@@ -1352,16 +1516,17 @@ pub fn command(args: &[OsString]) -> i32 {
             .unwrap_or(DEFAULT_WAIT_SECONDS)
             .saturating_mul(ms_per_unit),
     );
-    let interval = Duration::from_millis(POLL_INTERVAL_UNITS * ms_per_unit);
+    let first_interval = Duration::from_millis(FIRST_INTERVAL_UNITS * ms_per_unit);
+    let max_interval = Duration::from_millis(MAX_INTERVAL_UNITS * ms_per_unit);
     let gateway = CliGateway {
         remote,
         pr,
         netrc,
         merge_enabled,
         client_cert,
-        started: Instant::now(),
+        started,
     };
-    let verdict = flow(&gateway, wait, interval);
+    let verdict = flow(&gateway, wait, first_interval, max_interval);
     conclude(&options, pr, &verdict)
 }
 
@@ -1377,8 +1542,16 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
     for line in &verdict.next {
         say(&format!("next: {line}"));
     }
+    let rerun = (verdict.exit == EXIT_PENDING || verdict.exit > EXIT_SIGNAL_BASE)
+        .then(|| rerun_line(pr, options.wait));
     if options.json {
-        print_stdout(&json_report(pr, verdict, &live));
+        print_stdout(&json_report(&Report2 {
+            pr,
+            flow: verdict,
+            live: &live,
+            cap_s: options.wait.unwrap_or(DEFAULT_WAIT_SECONDS),
+            rerun: rerun.as_deref(),
+        }));
     } else if verdict.exit == EXIT_MERGED {
         let verb = if verdict.already_merged {
             "already merged"
@@ -1388,7 +1561,21 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
         let line = format!("{verb} #{pr} {}; live: {live}", short_sha(&verdict.sha));
         print_stdout(fit_line(&line));
     }
+    // Last on stderr, after the JSON object and the verdict lines.
+    if let Some(command) = &rerun {
+        say_bare(&format!("rerun: {command}"));
+    }
     verdict.exit
+}
+
+/// The exact command that waits again: `--wait` only when it is not the default.
+fn rerun_line(pr: u64, wait: Option<u64>) -> String {
+    match wait {
+        Some(seconds) if seconds != DEFAULT_WAIT_SECONDS => {
+            format!("{BIN} ship {pr} --wait {seconds}")
+        }
+        _ => format!("{BIN} ship {pr}"),
+    }
 }
 
 #[cfg(test)]
@@ -1403,6 +1590,7 @@ mod tests {
         reply: MergeReply,
         merges: RefCell<u32>,
         clock: RefCell<Duration>,
+        pauses: RefCell<Vec<Duration>>,
         signal: RefCell<Option<i32>>,
         signal_on_merge: Option<i32>,
         merge_allowed: bool,
@@ -1420,6 +1608,7 @@ mod tests {
                 reply: MergeReply::Accepted,
                 merges: RefCell::new(0),
                 clock: RefCell::new(Duration::ZERO),
+                pauses: RefCell::new(Vec::new()),
                 signal: RefCell::new(None),
                 signal_on_merge: None,
                 merge_allowed: true,
@@ -1458,6 +1647,7 @@ mod tests {
             *self.clock.borrow()
         }
         fn pause(&self, how_long: Duration) {
+            self.pauses.borrow_mut().push(how_long);
             *self.clock.borrow_mut() += how_long;
         }
         fn clock_deadline(&self, _: Duration) -> String {
@@ -1505,7 +1695,7 @@ mod tests {
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "blocked"));
+        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "blocked"));
         assert!(verdict.why.unwrap().contains("lint"));
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -1552,7 +1742,12 @@ mod tests {
     const OTHER_SHA: &str = "fedcba9876543210";
 
     fn run_script(script: &Script, wait: u64) -> Flow {
-        flow(script, Duration::from_secs(wait), Duration::from_secs(15))
+        flow(
+            script,
+            Duration::from_secs(wait),
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+        )
     }
 
     #[test]
@@ -1571,7 +1766,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_check_at_the_deadline_exits_11_without_a_merge_request() {
+    fn a_pending_check_at_the_deadline_exits_75_without_a_merge_request() {
         let script = Script::new(
             vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
@@ -1583,7 +1778,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_zero_reads_once_and_exits_11_when_pending() {
+    fn wait_zero_reads_once_and_exits_75_when_pending() {
         let script = Script::new(
             vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
@@ -1593,11 +1788,62 @@ mod tests {
     }
 
     #[test]
-    fn five_unreadable_rounds_exit_11_not_10() {
+    fn five_unreadable_rounds_with_no_good_read_exit_1() {
         let script = Script::new(vec![Err("boom".into())], vec![open(SHA)]);
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_ENVIRONMENT, "environment")
+        );
+        assert_eq!(verdict.polls, 5);
         assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn five_unreadable_rounds_after_a_good_read_exit_11() {
+        let script = Script::new(
+            vec![
+                Ok(vec![check("build", Outcome::Pending)]),
+                Err("boom".into()),
+            ],
+            vec![open(SHA)],
+        );
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
+        assert_eq!(verdict.polls, 6);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn the_poll_interval_starts_at_5_grows_by_half_to_30_and_is_jittered() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pending)])],
+            vec![open(SHA)],
+        );
+        let verdict = run_script(&script, 200);
+        let pauses: Vec<f64> = script
+            .pauses
+            .borrow()
+            .iter()
+            .map(Duration::as_secs_f64)
+            .collect();
+        // The mid jitter (0.5) leaves each interval as it is.
+        assert_eq!(&pauses[..5], &[5.0, 7.5, 11.25, 16.875, 25.3125]);
+        assert!(pauses[5..pauses.len() - 1]
+            .iter()
+            .all(|p| (*p - 30.0).abs() < 1e-9));
+        // The last sleep is cut to the time left, so the cap is never passed.
+        assert_eq!(*script.clock.borrow(), Duration::from_secs(200));
+        assert_eq!(verdict.elapsed, Duration::from_secs(200));
+        assert_eq!(verdict.exit, EXIT_PENDING);
+    }
+
+    #[test]
+    fn jitter_scales_an_interval_by_twenty_percent_either_way() {
+        let ten = Duration::from_secs(10);
+        assert_eq!(jittered(ten, 0.0), Duration::from_secs(8));
+        assert_eq!(jittered(ten, 1.0), Duration::from_secs(12));
+        assert_eq!(jittered(ten, 0.5), ten);
     }
 
     #[test]
@@ -1694,7 +1940,7 @@ mod tests {
         let verdict = run_script(&script, 3600);
         assert_eq!(verdict.exit, 143);
         assert_eq!(*script.merges.borrow(), 0);
-        assert_eq!(verdict.next, vec!["greengate ship".to_string()]);
+        assert!(verdict.next.is_empty());
     }
 
     #[test]
@@ -1738,7 +1984,7 @@ mod tests {
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.exit, EXIT_BLOCKED);
         assert_eq!(verdict.status, "blocked");
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -1861,7 +2107,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_checks_at_the_deadline_say_so_and_exit_11() {
+    fn zero_checks_at_the_deadline_say_so_and_exit_75() {
         let script = Script::new(vec![Ok(vec![])], vec![open(SHA)]);
         let verdict = run_script(&script, 30);
         assert_eq!(verdict.exit, EXIT_PENDING);
@@ -1922,6 +2168,12 @@ mod tests {
         );
         assert_eq!(parse_options(&args(&["--wait=0"])).unwrap().wait, Some(0));
         assert!(parse_options(&args(&["--wait", "-1"])).is_err());
+        assert_eq!(
+            parse_options(&args(&["--wait", "570"])).unwrap().wait,
+            Some(570)
+        );
+        let over = parse_options(&args(&["--wait", "571"])).unwrap_err();
+        assert!(over.contains("above 570"), "{over}");
         assert!(parse_options(&args(&["x"])).is_err());
         assert!(parse_options(&args(&["1", "2"])).is_err());
     }
@@ -1941,11 +2193,104 @@ mod tests {
 
     #[test]
     fn every_json_exit_shares_one_escaped_object() {
-        let object = json_object("environment", 1, 4, "ab\"c\\d", &[], "say \"hi\"\n\u{1}");
+        let contract = Contract {
+            state: "error",
+            elapsed_s: 0,
+            cap_s: 540,
+            polls: 0,
+            why: "w\"y",
+            rerun: "",
+        };
+        let object = json_object(
+            &contract,
+            "environment",
+            1,
+            4,
+            "ab\"c\\d",
+            &[],
+            "say \"hi\"\n\u{1}",
+        );
+        let former = "\"status\":\"environment\",\"pr\":4,\"sha\":\"ab\\\"c\\\\d\",\"checks\":[],\"live\":\"say \\\"hi\\\"\\n\\u0001\"";
         assert_eq!(
             object,
-            "{\"status\":\"environment\",\"exit\":1,\"pr\":4,\"sha\":\"ab\\\"c\\\\d\",\"checks\":[],\"live\":\"say \\\"hi\\\"\\n\\u0001\"}"
+            format!("{{\"verb\":\"greengate ship\",\"target\":\"4\",\"state\":\"error\",\"exit\":1,\"elapsed_s\":0,\"cap_s\":540,\"polls\":0,\"detail\":{{{former},\"why\":\"w\\\"y\"}},{former}}}")
         );
+    }
+
+    #[test]
+    fn the_json_object_carries_the_contract_keys_and_the_rerun() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pending)])],
+            vec![open(SHA)],
+        );
+        let verdict = run_script(&script, 20);
+        assert_eq!(verdict.exit, EXIT_PENDING);
+        let text = json_report(&Report2 {
+            pr: 7,
+            flow: &verdict,
+            live: "",
+            cap_s: 20,
+            rerun: Some("greengate ship 7 --wait 20"),
+        });
+        let object = json_read::parse(&text).expect("valid json");
+        let field = |name: &str| {
+            object
+                .get(name)
+                .unwrap_or_else(|| panic!("no {name}: {text}"))
+        };
+        assert_eq!(field("verb").as_str(), Some("greengate ship"));
+        assert_eq!(field("target").as_str(), Some("7"));
+        assert_eq!(field("state").as_str(), Some("pending"));
+        assert_eq!(json_number(Some(field("exit"))), Some(75));
+        assert_eq!(json_number(Some(field("cap_s"))), Some(20));
+        assert_eq!(json_number(Some(field("elapsed_s"))), Some(20));
+        assert!(json_number(Some(field("polls"))).unwrap() >= 2);
+        assert_eq!(field("rerun").as_str(), Some("greengate ship 7 --wait 20"));
+        // Former keys stay beside them and inside detail for one release.
+        for name in ["status", "pr", "sha", "checks", "live"] {
+            field(name);
+            field("detail")
+                .get(name)
+                .unwrap_or_else(|| panic!("detail lacks {name}"));
+        }
+        assert!(field("detail").get("why").is_some());
+    }
+
+    #[test]
+    fn each_exit_maps_to_the_contracts_state() {
+        for (exit, state) in [
+            (0, "ok"),
+            (10, "bad"),
+            (11, "blocked"),
+            (12, "blocked"),
+            (13, "blocked"),
+            (75, "pending"),
+            (130, "stopped"),
+            (143, "stopped"),
+            (1, "error"),
+            (2, "error"),
+        ] {
+            assert_eq!(state_word(exit), state, "exit {exit}");
+        }
+    }
+
+    #[test]
+    fn the_rerun_line_names_wait_only_when_it_is_not_the_default() {
+        assert_eq!(rerun_line(7, None), "greengate ship 7");
+        assert_eq!(rerun_line(7, Some(540)), "greengate ship 7");
+        assert_eq!(rerun_line(7, Some(120)), "greengate ship 7 --wait 120");
+    }
+
+    #[test]
+    fn a_signal_ends_130_or_143_and_reruns_without_a_next_placeholder() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pending)])],
+            vec![open(SHA)],
+        );
+        *script.signal.borrow_mut() = Some(2);
+        let verdict = run_script(&script, 60);
+        assert_eq!(verdict.exit, 130);
+        assert!(verdict.next.is_empty());
     }
 
     fn env_with(var: Option<&'static str>) -> impl Fn(&str) -> Option<String> {
