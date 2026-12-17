@@ -1614,6 +1614,14 @@ fn wait_zero_reads_the_queue_once() {
         started.elapsed()
     );
     assert!(text(&out).contains("--wait 0s"), "{}", text(&out));
+    let json = amont(
+        &slots,
+        &["slot", "run", "--json", "--wait", "0", "--", "true"],
+    )
+    .output()
+    .expect("zero json");
+    let obj: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    assert_eq!(obj["polls"], 1, "one read of the queue: {obj}");
     let _ = holder.wait(); // best-effort: reap the holder
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }

@@ -407,7 +407,7 @@ pub const BUSY_EXIT: i32 = 75;
 /// way.
 pub const QUEUE_FAILED_EXIT: i32 = 74;
 
-/// The default `--max-wait`: under Claude Code's 120 s Bash timeout, so a
+/// The default `--wait`: under Claude Code's 120 s Bash timeout, so a
 /// wrapped command is never killed while it is still queued.
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
@@ -416,7 +416,7 @@ pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 /// `slot run` inherit it.
 const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
 
-/// The `--max-wait` of a detached worker: it is not under the Bash tool's
+/// The `--wait` of a detached worker: it is not under the Bash tool's
 /// 120 s, so it waits as long as a full line plausibly takes (t08: a long wait
 /// in a full line, p95 under half an hour).
 pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(1800);
