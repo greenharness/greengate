@@ -51,10 +51,18 @@ record names them.
 
 ## Verification
 
-- `cargo test -p greengate-runtime ship_run`: all pass (cap, 75, 11 after a
-  good read, 1 with none, exit 3, interval 4/6/9/13.5/20.25/24 at jitter 0,
-  `--json` keys, `rerun:` line).
-- `cargo test -p greengate --test it -- ship::`: all pass except 5 Forgejo
-  tests that fail identically on unmodified main (environment).
+- `cargo test -p greengate-runtime --lib ship_run`: see the Resolution of the
+  ticket for the final count; covers cap, 75, 11 after a good read, 1 with none,
+  exit 3, the pre-merge re-read retried five times, interval 4/6/9/13.5/20.25/24
+  at jitter 0, `--json` keys, the `rerun:` line.
+- `cargo test -p greengate --test it -- ship::`: all pass except five Forgejo
+  tests that fail identically on unmodified main (environment, a Forgejo fixture
+  read fails with an empty error): a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_judged_sha,
+  a_forgejo_red_pr_with_the_gate_unset_exits_10_not_1,
+  a_forgejo_remote_with_the_gate_unset_reads_the_checks_then_refuses_only_the_merge,
+  a_hostile_netrc_never_puts_the_token_in_argv_stdout_or_stderr,
+  the_netrc_token_never_reaches_argv_stdout_or_stderr.
+- Cap: a round at the cap makes one forge call of at most 25 s; the merge and
+  its verification after green checks are not part of the wait.
 - Skills: `python3 -m unittest tests.test_merge_when_green_ship` passes; its PR
   is separate and merges with this release.

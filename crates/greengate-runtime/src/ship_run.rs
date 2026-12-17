@@ -473,7 +473,9 @@ fn run_flow(
                 if !std::mem::replace(&mut announced, true) {
                     announce(gateway, &head, Some(reports.len()), wait);
                 }
-                if reports.is_empty() {
+                // At the cap this round makes one forge call, not three: 570 s
+                // plus one 25 s call stays inside the Bash tool's 600 s.
+                if reports.is_empty() && gateway.elapsed() < wait {
                     // A failed read says nothing and the poll goes on. An UNKNOWN
                     // merge state is read once more after a pause.
                     let mut view = gateway.view().ok();
@@ -1184,13 +1186,13 @@ struct Report2<'a> {
     rerun: Option<&'a str>,
 }
 
-/// The contract's `state` for an exit.
 /// Whether a failed read says the pull request is not there: GitHub's
 /// "Could not resolve to a PullRequest" or an HTTP 404.
 fn names_no_such_pull_request(error: &str) -> bool {
     error.contains("Could not resolve to a PullRequest") || http_status(error) == Some(404)
 }
 
+/// The contract's `state` for an exit.
 fn state_word(exit: i32) -> &'static str {
     match exit {
         EXIT_MERGED => "ok",
@@ -1903,7 +1905,7 @@ mod tests {
     fn a_failed_reread_before_the_merge_is_retried_five_times_then_ends_11() {
         let script = Script::new(
             vec![Ok(vec![check("build", Outcome::Pass)])],
-            vec![open(SHA), open(SHA), Err("down".into())],
+            vec![open(SHA), Err("down".into())],
         );
         let verdict = run_script(&script, 3600);
         assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
