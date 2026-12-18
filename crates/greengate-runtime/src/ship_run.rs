@@ -1504,21 +1504,28 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                     ));
                 }
             };
-            pulls
-                .iter()
-                .find(|candidate| {
-                    candidate
-                        .get("head")
-                        .and_then(|head| head.get("ref"))
-                        .and_then(Value::as_str)
-                        == Some(branch.as_str())
-                })
-                .and_then(|candidate| json_number(candidate.get("number")))
-                .ok_or_else(|| {
+            let found = pulls.iter().find(|candidate| {
+                candidate
+                    .get("head")
+                    .and_then(|head| head.get("ref"))
+                    .and_then(Value::as_str)
+                    == Some(branch.as_str())
+            });
+            let Some(candidate) = found else {
+                // holds-until: the list is paged; a full page of 100 may hide it.
+                return Err(if pulls.len() >= 100 {
+                    Resolve::Failed(format!(
+                        "no pull request of branch {branch} among the first 100 open ones"
+                    ))
+                } else {
                     Resolve::NoPullRequest(format!(
                         "no open pull request found for branch {branch}"
                     ))
-                })
+                });
+            };
+            json_number(candidate.get("number")).ok_or_else(|| {
+                Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
+            })
         }
     }
 }

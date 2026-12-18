@@ -775,3 +775,39 @@ fn an_unreadable_branch_list_on_forgejo_stays_exit_1() {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
 }
+
+#[test]
+fn a_detached_head_with_no_pr_argument_stays_exit_1() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    let committed = fixture.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "x",
+    ]);
+    assert!(committed.status.success());
+    assert!(fixture
+        .git(&["checkout", "--detach", "-q"])
+        .status
+        .success());
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn a_matching_forgejo_pull_request_without_a_number_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    let branch = fixture.git(&["symbolic-ref", "--short", "HEAD"]);
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    fixture.state("pulls", &format!("[{{\"head\":{{\"ref\":\"{branch}\"}}}}]"));
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
