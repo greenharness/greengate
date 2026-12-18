@@ -241,7 +241,7 @@ changes line 5.
    blinds the review to code that changed next to the reviewed lines,
    and the files that actually conflict are the maps. This plan only
    reports `carry`; the rule itself lives in greenbelay's hook and in
-   ADR-0059, so the change is a follow-up ticket there (amend ADR-0059,
+   ADR-0059, so the change is follow-up ticket f428 (decisions:follow-ups/f428-greenbelay-review-carries-map-and-pack-rebases) there (amend ADR-0059,
    teach the `reviewed-by-patch` key the new path, mirror it in land's
    `carry` computation). Until it ships, land reports `carry: no` with the
    map named, as it does for the changelog.
