@@ -246,20 +246,22 @@ changes line 5.
    `carry` computation). Until it ships, land reports `carry: no` with the
    map named, as it does for the changelog.
 
-   Still open: rule files matter more than context lines. `main` changed
-   a rule file (`.adr`, `.adr.yaml`, `AGENTS.md`, `CLAUDE.md`, `.claude`)
-   in 16 commits in 14 days in greengate, 28 in relais and 9 in
-   greenbelay, pack refreshes included. A rebase over any one of them
-   owes a review. Should a refresh that only vendors the pack be left out
-   of the rules fingerprint?
-2. **The re-land without a force flag.** The plan replaces a remote branch
-   automatically when its tip is in the local reflog and unchanged since
-   land read it. The alternative is to keep requiring `--force`, with the
-   refusal moved before the gates and naming `greengate land --force`.
-   Which one?
-3. **A configurable severity.** Add a `greengate.land.behindBase =
-   refuse|warn` setting (default `refuse`) for a repository that merges
-   without step 1d, or no setting?
+   Pack-only refreshes, decided 2026-12-18 by the agent on the person's
+   instruction: **left out of the rules fingerprint.** A commit on the base
+   that changes only the vendored pack (`.adr/packs/`) does not void a
+   review; the push gate's adr lint still runs on the rebased tree, so a
+   rule the new pack makes mechanical is still enforced. Rule files a person
+   or agent edits (`AGENTS.md`, `CLAUDE.md`, `.adr.yaml`, `.claude/`) still
+   void it. Main changed a rule file in 16 commits in 14 days here, 28 in
+   relais, 9 in greenbelay, mostly pack refreshes, so this is where the
+   saving is. Like option c, the rule change is greenbelay's follow-up.
+2. **The re-land without a force flag.** Decided 2026-12-18 by the agent:
+   **replace automatically** when the remote tip is in the local reflog and
+   unchanged since land read it, as the plan proposes. A tip another writer
+   pushed is still refused. `--force` keeps its meaning.
+3. **A configurable severity.** Decided 2026-12-18 by the agent: **no
+   setting.** Every repository merges through step 1d, so a `warn` mode
+   would only move the refusal later. Add one when a repository needs it.
 
 ## Decision log
 
@@ -280,3 +282,6 @@ changes line 5.
   agent on the person's instruction to decide, over a (no change) and b
   (`-U0` everywhere). The rule change itself is a follow-up in greenbelay
   and the decisions corpus, not a phase of this plan.
+- 2026-12-18 — Q1 rider (pack-only refreshes left out of the rules
+  fingerprint), Q2 (automatic lease re-land) and Q3 (no setting) decided by
+  the agent on the person's instruction to answer the open questions.
