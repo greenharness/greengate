@@ -97,7 +97,10 @@ with a grant in their wait on 12-17 (15 and none on 12-10). The decisions:
    t02's rule fits it: end after 300 s with no admission and no position
    change, the ceiling raised to a safety bound (3600 s).
 
-Follow-ups for the driver to file:
+Follow-ups (filed 2026-12-18 by the driver: the greengate one as follow-ups
+f70, the greenbelay one as greenbelay follow-ups
+t74, the fog in this map's Not
+yet specified; the hook `why` was already there):
 
 - greenbelay: after a `greengate slot run` exit 75, and on a heavy command run
   with `now`, advise `greengate slot run --detach -- <cmd>` (and the skills that

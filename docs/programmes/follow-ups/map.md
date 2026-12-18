@@ -80,6 +80,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-18: filed f69 (a skipped Rust or Go test passes CI unseen: the named-predicate convention, a decisions ADR, and greengate checks for the raw `t.Skip` and print-and-return forms), from a read of Agent Substrate's `ci-fail-closed.md`.
 
+2026-12-18: filed f70 (a detached `slot run` worker ends on t02's stalled-line rule with a 3600 s ceiling, not at a fixed 1800 s), from host-slot-admission t41.
+
 ## Not yet specified
 
 (none)
