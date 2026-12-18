@@ -78,6 +78,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-16: f33 closed (greengate#747, merged 2026-12-16). Filed f65 (the macOS `load` CI job hung and was cancelled on three attempts of #747, passing on the fourth, and had hung once on 2026-12-14) and f66 (the release guard reads the first `^version = ` line of `Cargo.toml`, the new check reads the `[workspace.package]` key).
 
+2026-12-18: filed f69 (a skipped Rust or Go test passes CI unseen: the named-predicate convention, a decisions ADR, and greengate checks for the raw `t.Skip` and print-and-return forms), from a read of Agent Substrate's `ci-fail-closed.md`.
+
 ## Not yet specified
 
 (none)
