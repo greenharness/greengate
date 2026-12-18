@@ -119,6 +119,12 @@ rebase and the same review.
   - The dry run does not fetch: the guard runs it on every land command, so
     it reads the remote-tracking ref already present. The real land then
     refuses anything the dry run missed, before pushing anything.
+  - The guard maps the dry run's `refused` to `Answer::Refused`, but it
+    reads the reason from a line starting `amont: land: `. greengate prints
+    `greengate: land: `, so the guard shows its fallback text, "amont
+    refuses this land", for every greengate refusal today, this one
+    included. Teaching the guard the `greengate:` prefix is a one-line
+    greenbelay follow-up, filed to the inbox and outside this plan.
 - **Behind.** When `git merge-base --is-ancestor <base> HEAD` fails:
   - exit 1, `status: "refused"`, and nothing pushed;
   - stderr, as an example:
