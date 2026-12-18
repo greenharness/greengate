@@ -44,4 +44,10 @@ the Bash tool's 600 s kill. ADR-0114; rules `reliability.every-wait-is-bounded`,
 
 ## Verification
 
-`cargo test -p greengate-runtime ship_run`, clippy, fmt, then the repo's checks.
+Input, expected, actual (fake clock, every forge call charged):
+- green at 560 s, calls 25 s: 75, no merge request, ends < 600 s: seen.
+- re-read at 488 s start with 30 s calls (over its deadline): 75, no merge: seen.
+- retried re-read with no room: 75, no merge: seen.
+- 300 s start, 25 s calls: merges, exit 0, ends < 600 s: seen.
+- the poll loop's empty-checks view and UNKNOWN re-read also need room: guarded.
+`cargo test -p greengate-runtime ship_run`: all pass.

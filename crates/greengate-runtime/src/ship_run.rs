@@ -501,11 +501,12 @@ fn run_flow(
                 }
                 // At the cap this round makes one forge call, not three: 570 s
                 // plus one 25 s call stays inside the Bash tool's 600 s.
-                if reports.is_empty() && gateway.elapsed() < wait {
+                if reports.is_empty() && gateway.elapsed() < wait && room_for(gateway, 3) {
                     // A failed read says nothing and the poll goes on. An UNKNOWN
                     // merge state is read once more after a pause.
                     let mut view = gateway.view().ok();
                     if !reread_spent
+                        && room_for(gateway, 3)
                         && view
                             .as_ref()
                             .is_some_and(|view| view.merge_state == MergeState::Unknown)
@@ -1951,8 +1952,8 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_reread_ends_75_before_the_tool_limit_without_a_merge() {
-        // Every call takes its full 25 s; the checks went green at 535 s.
+    fn green_checks_with_no_room_for_three_calls_end_75_without_a_merge() {
+        // Every call takes its full 25 s; the checks went green at 560 s.
         let mut script = Script::new(
             vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), open(SHA), merged_at(SHA)],
@@ -1963,6 +1964,22 @@ mod tests {
         assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
         assert_eq!(*script.merges.borrow(), 0);
         assert!(script.elapsed() < Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_reread_that_overruns_leaves_no_room_for_the_merge_request() {
+        // Calls take 30 s, over their 25 s deadline: the opening read ends at
+        // 518 s, the re-read passes the three-call guard and ends at 548 s,
+        // and the merge request and verify read (50 s) no longer fit.
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), open(SHA), merged_at(SHA)],
+        );
+        script.call_cost = Duration::from_secs(30);
+        *script.clock.borrow_mut() = Duration::from_secs(488);
+        let verdict = run_script(&script, 570);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(*script.merges.borrow(), 0);
     }
 
     #[test]
