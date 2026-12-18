@@ -2,9 +2,32 @@
 status: active
 branch: prog/follow-ups/land-rebase-recheck
 repos: [greengate]
-adrs: [ADR-0018, ADR-0029]
+adrs: [ADR-0018, ADR-0029 (corpus: agent-lands-the-plan)]
+plan-id: p-01MA5DH7G3X4CBH994CCD45HDE
 ---
 # greengate land refuses a branch behind its base
+
+## Review panel
+
+👉 **Decide:** none — approve if refusing a behind branch before the gates saves more rebase cycles than it costs.
+📍 greengate · 5 phases · 1 release · next: greenbelay's guard plan released, then Phase 1. Panel: backend, lang:rust, tui, unix, architect, po (sonnet), codex.
+**Changed by review:** guard work split into greenbelay's plan; reflog test matches Git's `--force-if-includes` window; Phase 3 its own release, `carry` advisory until f428.
+**Verdicts:** all approve-with-changes, codex one blocking (split out); 6 carried; words 2573 → 3624 (×1.41, person decisions and blocking fixes); remove 0, merge 0 (backend#6 merge rejected).
+
+## Picture
+
+```
+land
+  resolve -> base check (fetch, merge-base, merge-tree)
+     |- behind -> refuse: exit 1, no gate runs, next = rebase + land
+     |- no base / fetch failed -> skip with one line -> remote tip check
+     `- up to date -> remote tip check
+  remote tip check (reflog test)
+     |- foreign tip -> refuse before prestage (foreign-tip)   [Phase 3]
+     |- rebased tip -> lease_reason rebased   [Phase 3]
+     `- ancestor -> plain push
+  then prestage -> gates -> lease -> push
+```
 
 ## Goal
 
@@ -71,11 +94,8 @@ refusal.**
 - It refuses exactly what step 1d of `merge-when-green` would refuse
   later, but at the start of the land, before a suite or a PR round runs on
   a head that cannot merge.
-- A fetch, `merge-base --is-ancestor` and `merge-tree` take under a second
-  and give the same answer every time.
-- The dry run that greenbelay's guard reads gives the same refusal, so the
-  guard and the land agree, and every sha that gets pushed is one the guard
-  judged.
+- A fetch, `merge-base --is-ancestor` and `merge-tree` are expected to take under a second (to be measured in F2) and give the same answer every time; the real land's carry computation has a 10 s timeout and reads `unknown` when it expires. Greenbelay gives the whole dry-run process 3 s, so all dry-run ancestry, conflict, carry and reflog work shares a 2 s deadline, leaving time to emit JSON. Diagnostic subprocesses are cancelled and reaped on expiry; an established behind refusal is preserved, unavailable carry reads `unknown`, and an unfinished base check is marked skipped. A stalled-diagnostics test through greenbelay's probe receives valid JSON before its deadline.
+- A dry-run refusal based on remote state does not guarantee that the real land refuses: a failed fetch skips the base check. So a `behind-base` or `foreign-tip` refusal names the `pushed` sha and `dst`, and greenbelay's plan "The guard judges a land the dry run refuses on remote state" (`greenbelay:docs/plans/2026-12-18-guard-judges-conditional-land-refusals.md`) judges such a refusal like a would-land. That plan is released and installed, not only merged, before Phase 2 ships: until then an installed older guard reads a new refusal as `Refused`.
 
 **(a) Auto-rebase, re-run the gates, force-with-lease. Rejected.**
 - **It breaks the guard.** greenbelay judges a land by running
@@ -112,65 +132,63 @@ rebase and the same review.
   - With none of them, the check is skipped with one stderr line.
   - A protected branch is refused earlier, by `resolve()`, as today.
 - **Fetching the base.**
-  - The real land fetches the base with the network budget of
-    `read_tip`.
+  - The real land fetches the base with the network budget and no-prompt environment of `read_tip` (`GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=true`, stdin from `/dev/null`), using the explicit refspec `+refs/heads/<b>:refs/remotes/<r>/<b>`. It prints `greengate: land: fetching <base>` when it runs past 1s; `--quiet` hides only that progress line; the skip lines stay on stderr, because they report a safety check that did not run.
   - When the fetch fails or times out, the check is skipped with one line
     (`base not refreshed: <why>; base check skipped`), and the land goes on.
   - The dry run does not fetch: the guard runs it on every land command, so
     it reads the remote-tracking ref already present. The real land then
     refuses anything the dry run missed, before pushing anything.
+  - The dry run touches no refs; `merge-tree --write-tree` leaves unreferenced loose objects that `gc` collects.
   - The guard maps the dry run's `refused` to `Answer::Refused`, but it
     reads the reason from a line starting `amont: land: `. greengate prints
     `greengate: land: `, so the guard shows its fallback text, "amont
     refuses this land", for every greengate refusal today, this one
-    included. Teaching the guard the `greengate:` prefix is a one-line
-    greenbelay follow-up, filed to the inbox and outside this plan.
+    included. Teaching the guard the `greengate:` prefix is part of greenbelay's plan
+    named in Options (b); no separate ticket.
 - **Behind.** When `git merge-base --is-ancestor <base> HEAD` fails:
-  - exit 1, `status: "refused"`, and nothing pushed;
+  - exit 1, `status: "refused"`, `reason: "behind-base"` (the stable discriminator; exit 0 landed, exit 1 refused, the usage and gate-failure codes unchanged), and nothing pushed;
   - stderr, as an example:
 
     ```
     greengate: land: the branch is 12 commits behind origin/main; a merge would refuse it
-    greengate: land: conflicts: docs/programmes/follow-ups/map.md
-    greengate: land: after the rebase, the review carries: no (main changed lines next to the branch's in map.md)
+    greengate: land: conflicts (1): docs/programmes/follow-ups/map.md
+    greengate: land: after the rebase, the review carries (advisory, until f428): no (main changed lines next to the branch's in map.md)
         git rebase origin/main
         greengate land
     ```
 
-  - JSON gains `base`, `behind`, and `conflicts` (the paths from
-    `merge-tree --name-only`, or empty) and `carry`. `next` holds the two
-    commands.
+  - JSON gains `pushed` (the sha HEAD would push) and `dst` (the full `refs/heads/<branch>` ref) on every `behind-base` and `foreign-tip` refusal, real and dry run, plus `base`, `behind`, `conflicts` (the paths from
+    `merge-tree --write-tree --name-only -z --no-messages`, parsed NUL-separated and printed shell-quoted, or empty; at most five on stderr with "and N more", the full list in JSON) and `carry`. `next` holds the commands, and every printed remote and branch name is shell-quoted. The second command keeps the flags of the refused land (`--detach`, `--force`), so a copy-paste repeats the same land. Until Phase 3 ships, the second command also carries `--force`, because a plain re-land after a rebase is refused as `non-fast-forward` after the suite; the `next == ["git rebase origin/main", "greengate land"]` row and the re-land rows apply from Phase 3.
 - **The carry fact (option c).** Land checks that the merged tree from
   `merge-tree` has the same branch patch as HEAD, with no rule file moved.
   - **The patch:** `git diff --binary <base> <merged> -- . ':!docs/plans'`
     against `git diff --binary <merge-base> HEAD -- . ':!docs/plans'`, each
     through `git patch-id --verbatim`.
   - **The rule files:** `AGENTS.md`, `CLAUDE.md`, `.adr.yaml`, `.adr/` and
-    `.claude/`, unchanged between the merge-base and the base.
+    `.claude/`, unchanged between the merge-base and the base. Until f428 ships, a pack-only refresh reads `no`: land mirrors the hook as shipped. Comparing land's `carry` with the hook on a shared fixture is a follow-up ticket.
   - **The answer:** `carry: "yes"`, `"no"` (with the files whose patch
     changed, or the rule files that moved) or `"unknown"` (a conflict, or a
     git command that failed).
-  - This is advice, worded as a prediction. greenbelay's hook stays the
+  - Advisory only until f428 ships: the JSON carries `carry`, and the refusal prints it labelled `(advisory)`, never as a fact; the next-step commands never depend on it. greenbelay's hook stays the
     judge. The `CHANGELOG.md` notes-moved key is not reproduced: a branch
     whose only changed context is the changelog reads `no`, with that file
     named.
-- **Up to date.** Land goes on as today; JSON `behind: 0`.
+- **Up to date.** Land goes on as today; JSON `behind: 0`. When the check is skipped, JSON gives `behind: null`, `carry: "unknown"`, `base_check: "skipped"` and `base_check_reason`.
+- **Journal.** Each refusal and each automatic lease writes one journal line (`behind`, `carry`, conflicted paths, `lease_reason`), so the predicted `carry` can be compared with the hook's verdict.
 - **The re-land after the rebase needs no `--force` flag.**
-  - In plain mode, when the remote branch exists and its tip is not an
+  - In plain and detached mode (a detached land keeps its pinned sha), when the remote branch exists and its tip is not an
     ancestor of HEAD, land replaces the remote branch only under two
-    conditions. First, the remote tip is reachable from an entry of the
-    local branch's reflog (`git reflog show --format=%H refs/heads/<branch>`,
-    then `merge-base --is-ancestor`), the test `--force-if-includes` makes.
+    conditions. First, the remote tip is inside the candidate window of Git's `--force-if-includes`, not any reflog entry: reflog timestamps are read, the cutoff is the matching remote-tracking ref's latest reflog timestamp (with Git's boundary-entry handling), and that tracking ref must identify the remote tip read for this attempt. Missing or mismatched tracking evidence never authorizes an automatic lease, and eligibility is recomputed for each attempt. Differential fixtures check this against Git's inclusion check: a recent rebase qualifies, and a remote tip restored after a local reset does not qualify through an older reflog entry.
     Second, the remote tip is still the one land read. Land does the
     reflog test itself: git ignores `--force-if-includes` when the lease
     names an exact sha (`git-push(1)`). It then pushes with
-    `--force-with-lease=<dst>:<tip>`, as `--force` does today.
-  - The dry run reports `lease: true` and `lease_reason: "rebased"`. The
-    guard judges the same sha it does today, so nothing changes in
-    greenbelay.
+    `--force-with-lease=<dst>:<tip>`, as `--force` does today. It prints one stderr line first: `greengate: land: replacing <remote>/<branch> <old7>..<new7> (rebased)`, and the receipt JSON carries `lease_reason`.
+  - A reflog entry that is missing, or whose tip is not in the object database (`merge-base --is-ancestor` exits 128), reads as foreign, not as an error. The lease is set per attempt, so the `PUSH_AGAIN` retry keeps it.
+  - The dry run reports `lease: true` and `lease_reason: "rebased"` when automatic replacement qualifies. It answers for the force mode it is given; greenbelay's plan above passes the command's `--force` to it.
   - A remote tip that is not in the reflog, because another writer pushed
-    it, is refused before `prestage` with `next: ["git fetch <remote>
-    <branch>", "git log HEAD..<remote>/<branch>"]`. It is never replaced.
+    it, is refused before `prestage` (exit 1, `status: "refused"`, `reason: "foreign-tip"`, with `pushed` and `dst` in the JSON) with `next: ["git fetch <remote>
+    <branch>", "git --no-pager log --oneline HEAD..<remote>/<branch>"]`. It is never replaced.
+    The message reads `<remote>/<branch> has commits this branch never had (another writer pushed); land will not replace them`, and a third `next` entry says to rebase onto it, or to use `--force` to replace it on purpose.
   - `--force` keeps its current meaning: a lease on the tip that was read,
     with no reflog condition.
 - **Git older than 2.38.** It has no `merge-tree --write-tree`, so the
@@ -186,10 +204,10 @@ rebase and the same review.
 
 ## Phases
 
-- [ ] Phase 1 — decision record before code (`cli.compat.interface-is-public`): `adr/0029-land-refuses-a-branch-behind-its-base.md` (number 0027 is taken on the t11 branch; 0029 is free on every branch), `adr/HEADS.md`.
-- [ ] Phase 2 — base check and carry fact: `crates/greengate-runtime/src/land.rs` (a pure `base_verdict` over the git answers, its call before `prestage`, `dry_run_branch`), `crates/greengate-runtime/src/land_outcomes.rs` (JSON `base`, `behind`, `conflicts`, `carry`, `lease_reason`), `crates/greengate-runtime/src/land_detach.rs` (a detached land refuses at launch, before the worker starts).
-- [ ] Phase 3 — the re-land of the land's own rebase: `crates/greengate-runtime/src/land.rs` (a pure reflog-includes test, the automatic lease in plain mode, a pre-`prestage` refusal for a foreign remote tip).
-- [ ] Phase 4 — advisory wording: `crates/greengate-runtime/src/hooks/pull_rebase.rs`.
+- [ ] Phase 1 — decision record before code (`cli.compat.interface-is-public`): `adr/0029-land-refuses-a-branch-behind-its-base.md` (greengate ADR-0029, local to this repository,: 0027 is taken on the t11 branch, and the corpus ADR-0029 is a different record), `adr/HEADS.md`.
+- [ ] Phase 2 (after greenbelay's `2026-12-18-guard-judges-conditional-land-refusals` is released and installed) — base check and carry fact: `crates/greengate-runtime/src/land.rs` (a pure `base_verdict` over the git answers, its call before `prestage`, `dry_run_branch`), `crates/greengate-runtime/src/land_outcomes.rs` (JSON `base`, `behind`, `conflicts`, `carry`, `lease_reason`), `crates/greengate-runtime/src/land_detach.rs` (a detached land refuses at launch, before the worker starts).
+- [ ] Phase 3 (its own release, shipped only after a week of Phase 2 journal data) — the re-land of the land's own rebase: `crates/greengate-runtime/src/land.rs` (a pure reflog-includes test, the automatic lease in plain mode, a pre-`prestage` refusal for a foreign remote tip).
+- [ ] Phase 4 — advisory wording: `crates/greengate-runtime/src/hooks/pull_rebase.rs`, with a test in `crates/greengate/tests/it/pull_rebase.rs` that it names `git rebase` and not `git merge`.
 - [ ] Phase 5 — tests and docs: `crates/greengate/tests/it/flows/land.rs`, `crates/greengate/tests/it/land.rs`, `docs/coding-flow.md`, `README.md`, `changes/land-refuses-branch-behind-base.md`.
 - [ ] 🧑 decision: the review-validity rule (open question 1). It is not a phase here: when the person picks a change, it becomes a decisions record and a greenbelay ticket.
 
@@ -199,6 +217,8 @@ Each row is a test in `tests/it/flows/land.rs` against a bare `origin`. The
 fixture is the probe above: `map.md` with seven lines, and the branch
 changes line 5.
 
+- Refusal contract: `behind-base` and `foreign-tip` refusals, real and dry run, carry `pushed` and `dst == refs/heads/<branch>`; the same fixture with and without `--force` answers for the mode given → _observed at F2_.
+- JSON compatibility: greenbelay's `resolve_for` parser reads the dry-run JSON for the refused, skipped (`behind: null`) and lease-rebased cases with no error, and ignores unknown fields → _observed at F2_.
 - Behind and conflicting: `main` changes line 5, and the branch is not on
   the remote. `greengate land --json` → exit 1, `conflicts ==
   ["map.md"]`, `carry == "unknown"`, `next == ["git rebase origin/main",
@@ -210,9 +230,12 @@ changes line 5.
   `carry == "yes"` → _observed at F2_.
 - Behind and a rule file moved: `main` changes `AGENTS.md` → `carry ==
   "no"` naming `AGENTS.md` → _observed at F2_.
+- Behind and a pack-only change: `main` changes only `.adr/packs/x` → `carry == "no"` naming `.adr/packs/x` (until f428) → _observed at F2_.
 - Dry run in the conflicting state: `land --dry-run --json` →
   `status: "refused"`, the same `conflicts`, and no fetch (the
   remote-tracking ref is unchanged) → _observed at F2_.
+- Stale tracking ref: `main` moves on the remote without a fetch in the fixture; `land --dry-run --json` says up to date, and the real land refuses before pushing → _observed at F2_.
+- Detached re-land after a rebase: `land --detach` the branch, move `main`, rebase, `greengate land --detach` (no flag) → exit 0, the remote is the pinned new sha → _observed at F2_.
 - Up to date → exit 0, the remote branch is the pushed sha, `behind == 0`
   → _observed at F2_.
 - Rebased re-land: land `feat`, move `main`, `git rebase origin/main`,
@@ -226,9 +249,16 @@ changes line 5.
 - Unreachable base fetch: the fetch URL points to a missing path, the
   `pushurl` still works → the skip line, and the land goes on →
   _observed at F2_.
+- Pipe: `greengate land --json | head -c1` in the refused state exits without a SIGPIPE panic or an `EPIPE` message, stdout stays one JSON document, and all diagnostics stay on stderr → _observed at F2_.
+- Carry timeout: a stubbed git that sleeps past 10 s → `carry == "unknown"`, and the refusal still exits 1 → _observed at F2_.
 - Unit: `base_verdict` over hand-written git answers (ancestor yes or no;
-  merge-tree exit 0, 1 or 129; patch-ids equal or not; rule paths moved or
-  not) gives each verdict and `carry` value → _observed at F2_.
+  merge-tree exit 0, 1 or 129; a path with a space; patch-ids equal or not; rule paths moved or not; the reflog missing (exit 128, read as foreign) or empty; the PUSH_AGAIN retry keeps the lease) gives each verdict and `carry` value → _observed at F2_.
+
+## Measure after release
+
+- Baseline: 3 rebase cycles on 3 branches in one week (relais f133, relais t08, greenrack f421). Target: at most 1 cycle per behind branch, read from the journal lines.
+- `carry` agreement with the hook verdict, from the journal. Hide `carry` if agreement is below 90% over 20 refusals.
+- Roll back if any `behind-base` refusal fires on a branch that `merge-when-green` step 1d would have merged.
 
 ## Decided questions
 
@@ -266,8 +296,7 @@ changes line 5.
 ## Decision log
 
 - 2026-12-18 — Written as a plan only. Per the brief, no `/plan-review` was
-  run, so there is no `plan-id`, no `## Review panel` and no machine
-  comment yet. `greenbelay plan-panel --code-review` needs that comment, so
+  run when this was written; the panel has since been seated (plan-id and machine comment present). `greenbelay plan-panel --code-review` needs that comment, so
   the `## Code review` line was written by hand from the Phases' files, and
   the panel runs before approval.
 - 2026-12-18 — Option (b) with (c) on its refusal, over (a), over (c) on
@@ -285,3 +314,15 @@ changes line 5.
 - 2026-12-18 — Q1 rider (pack-only refreshes left out of the rules
   fingerprint), Q2 (automatic lease re-land) and Q3 (no setting) decided by
   the agent on the person's instruction to answer the open questions.
+
+## Full reviews (reference)
+
+- Round 1: backend, lang:rust, tui, unix all approve-with-changes (21–32k tokens, 20–55 s). Backend#1 (blocking, `adds=contract`) applied; backend#6 (merge Phase 4 into Phase 2) rejected: it keeps the advisory wording reviewable on its own.
+- Round 2 after `adds=contract`: architect and po round 1, backend, lang:rust, tui, unix deltas, all approve-with-changes. Person decisions: `carry` advisory until f428; Phase 3 its own release.
+- Final backend deltas: two high findings (advisory label, `--force` in `next` until Phase 3) applied.
+- Codex (high effort): approve-with-changes; blocking (a refused dry run lets an unjudged land push) split into greenbelay's plan on the person's choice; two high (2 s dry-run deadline, Git's reflog window) applied.
+- Split delta: backend and architect, approve-with-changes, the refusal contract (`pushed`, `dst`) and the released-and-installed ordering applied.
+- Carried into implementation: verification rows for the Phase 2 `--force` form, a stray comma in Phase 1, unix's non-TTY row, rust's tip-race row, tui's 80-column carry line, the shared-fixture carry comparison.
+
+<!-- panel: repos=greengate adds=contract reviewers=backend,lang:rust,tui,unix,architect,po,codex body-sha=5b00e5e413b3 -->
+
