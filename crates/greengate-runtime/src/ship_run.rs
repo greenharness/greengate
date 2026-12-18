@@ -79,6 +79,9 @@ const MAX_FAILED_ROUNDS: u32 = 5;
 const CALL_DEADLINE_UNITS: u64 = 25;
 const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
 const MAX_STREAM_BYTES: usize = 4 << 20;
+/// The whole verb ends by this point: 5 s under the Bash tool's 600 s kill.
+/// The re-read and the merge request start only while their calls still fit.
+const VERB_DEADLINE: Duration = Duration::from_secs(595);
 const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
 
 /// Whether a pull request is open, merged or closed without a merge.
@@ -149,6 +152,29 @@ pub trait Gateway {
 /// `interval` scaled by +-20 % from `jitter`.
 fn jittered(interval: Duration, jitter: f64) -> Duration {
     interval.mul_f64(0.8 + 0.4 * jitter.clamp(0.0, 1.0))
+}
+
+/// How long one forge call can take at most.
+fn call_deadline() -> Duration {
+    Duration::from_millis(CALL_DEADLINE_UNITS * millis_per_unit()).max(CALL_DEADLINE_FLOOR)
+}
+
+/// Whether `calls` more forge calls still fit before [`VERB_DEADLINE`].
+fn room_for(gateway: &dyn Gateway, calls: u32) -> bool {
+    gateway.elapsed() + call_deadline() * calls <= VERB_DEADLINE
+}
+
+/// The green checks were judged but too little of the tool limit is left to
+/// re-read and merge: nothing was merged, and the rerun merges at once.
+fn no_room_to_merge(head: &str, settled: &[Settled]) -> Flow {
+    ended(
+        EXIT_PENDING,
+        "pending",
+        head,
+        settled,
+        "the checks are green but too little of the 600 s tool limit is left to merge; nothing was merged",
+        vec![],
+    )
 }
 
 fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
@@ -579,6 +605,10 @@ fn run_flow(
     // A failed read retries at the next interval, as the checks' reads do.
     let mut view_failures = 0u32;
     let reread = loop {
+        // Re-read, merge request and verify read must all still fit.
+        if !room_for(gateway, 3) {
+            return no_room_to_merge(&head, &settled);
+        }
         match gateway.view() {
             Err(e) if view_failures + 1 < MAX_FAILED_ROUNDS => {
                 view_failures += 1;
@@ -635,6 +665,9 @@ fn run_flow(
             "merging on Forgejo is off",
             vec![format!("git config {FORGEJO_MERGE_KEY} true")],
         );
+    }
+    if !room_for(gateway, 2) {
+        return no_room_to_merge(&head, &settled);
     }
     gateway.note(&format!(
         "merging {} pinned to the judged head",
@@ -734,8 +767,7 @@ pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option
         command.current_dir(dir);
     }
     let limits = Limits {
-        deadline: Duration::from_millis(CALL_DEADLINE_UNITS * millis_per_unit())
-            .max(CALL_DEADLINE_FLOOR),
+        deadline: call_deadline(),
         max_stream_bytes: MAX_STREAM_BYTES,
     };
     match run(&mut command, stdin, limits) {
@@ -1638,6 +1670,8 @@ mod tests {
         signal: RefCell<Option<i32>>,
         signal_on_merge: Option<i32>,
         merge_allowed: bool,
+        /// What each view and merge call adds to the fake clock.
+        call_cost: Duration,
     }
 
     impl Script {
@@ -1656,12 +1690,14 @@ mod tests {
                 signal: RefCell::new(None),
                 signal_on_merge: None,
                 merge_allowed: true,
+                call_cost: Duration::ZERO,
             }
         }
     }
 
     impl Gateway for Script {
         fn view(&self) -> Result<PrView, String> {
+            *self.clock.borrow_mut() += self.call_cost;
             let mut views = self.views.borrow_mut();
             if views.len() > 1 {
                 views.remove(0)
@@ -1682,6 +1718,7 @@ mod tests {
         }
         fn merge(&self, _: &str) -> MergeReply {
             *self.merges.borrow_mut() += 1;
+            *self.clock.borrow_mut() += self.call_cost;
             if let Some(signal_number) = self.signal_on_merge {
                 *self.signal.borrow_mut() = Some(signal_number);
             }
@@ -1911,6 +1948,50 @@ mod tests {
         assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
         assert_eq!(script.pauses.borrow().len(), 4);
         assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_slow_reread_ends_75_before_the_tool_limit_without_a_merge() {
+        // Every call takes its full 25 s; the checks went green at 535 s.
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), open(SHA), open(SHA), merged_at(SHA)],
+        );
+        script.call_cost = Duration::from_secs(25);
+        *script.clock.borrow_mut() = Duration::from_secs(535);
+        let verdict = run_script(&script, 570);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(*script.merges.borrow(), 0);
+        assert!(script.elapsed() < Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_slow_forge_that_leaves_room_merges_and_stays_under_600_s() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), merged_at(SHA)],
+        );
+        script.call_cost = Duration::from_secs(25);
+        *script.clock.borrow_mut() = Duration::from_secs(300);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.exit, EXIT_MERGED);
+        assert!(script.elapsed() < Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_retried_reread_with_no_room_left_ends_75_without_merging() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Pass)])],
+            vec![open(SHA), Err("slow".into()), open(SHA), merged_at(SHA)],
+        );
+        script.call_cost = Duration::from_secs(25);
+        // The first re-read fits at 520 s (495 s plus the opening read) and fails; its retry, after the
+        // pause, no longer leaves room for the merge and the verify read.
+        *script.clock.borrow_mut() = Duration::from_secs(495);
+        let verdict = run_script(&script, 570);
+        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(*script.merges.borrow(), 0);
+        assert!(script.elapsed() < Duration::from_secs(600));
     }
 
     #[test]
