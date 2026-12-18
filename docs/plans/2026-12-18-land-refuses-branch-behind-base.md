@@ -204,7 +204,7 @@ rebase and the same review.
 
 ## Phases
 
-- [ ] Phase 1 — decision record before code (`cli.compat.interface-is-public`): `adr/0029-land-refuses-a-branch-behind-its-base.md` (greengate ADR-0029, local to this repository,: 0027 is taken on the t11 branch, and the corpus ADR-0029 is a different record), `adr/HEADS.md`.
+- [x] Phase 1 — decision record before code (`cli.compat.interface-is-public`): `adr/0029-land-refuses-a-branch-behind-its-base.md` (greengate ADR-0029, local to this repository,: 0027 is taken on the t11 branch, and the corpus ADR-0029 is a different record), `adr/HEADS.md`.
 - [ ] Phase 2 (after greenbelay's `2026-12-18-guard-judges-conditional-land-refusals` is released and installed) — base check and carry fact: `crates/greengate-runtime/src/land.rs` (a pure `base_verdict` over the git answers, its call before `prestage`, `dry_run_branch`), `crates/greengate-runtime/src/land_outcomes.rs` (JSON `base`, `behind`, `conflicts`, `carry`, `lease_reason`), `crates/greengate-runtime/src/land_detach.rs` (a detached land refuses at launch, before the worker starts).
 - [ ] Phase 3 (its own release, shipped only after a week of Phase 2 journal data) — the re-land of the land's own rebase: `crates/greengate-runtime/src/land.rs` (a pure reflog-includes test, the automatic lease in plain mode, a pre-`prestage` refusal for a foreign remote tip).
 - [ ] Phase 4 — advisory wording: `crates/greengate-runtime/src/hooks/pull_rebase.rs`, with a test in `crates/greengate/tests/it/pull_rebase.rs` that it names `git rebase` and not `git merge`.
