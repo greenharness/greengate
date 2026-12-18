@@ -232,28 +232,26 @@ changes line 5.
 
 ## Open questions for the person
 
-1. **Review validity across a rebase (ADR-0059, decisions corpus).** Today
-   a review carries when the branch patch's `git patch-id --verbatim` (3
-   lines of context) is unchanged and no rule file moved. Choose one:
-   - **a. Keep the rule as it is.** `main` moving lines near a hunk, which
-     is common in `map.md` tables, owes a delta review (`review-brief
-     --interdiff` keeps it small), and land's `carry: no` says so up
-     front.
-   - **b. Compute the key with zero context (`-U0`).** A clean rebase whose
-     own lines are unchanged keeps the review, as the probe showed. The
-     cost: the review no longer notices that the code right next to the
-     reviewed lines changed. A docs-only variant would apply `-U0` to `.md`
-     files only.
-   - **c. Extend the `CHANGELOG.md` exception of ADR-0059 to
-     `docs/programmes/**/map.md`.** This is the narrowest change, aimed at
-     the files that actually conflict.
+1. **Review validity across a rebase (ADR-0059, decisions corpus).**
+   Decided 2026-12-18 by the person's delegation: **option c**, extend the
+   `CHANGELOG.md` exception of ADR-0059 to `docs/programmes/**/map.md`.
+   A review carries across a rebase when the branch patch is unchanged
+   apart from context lines that fall in those files, and no rule file
+   moved. Options a (keep the rule) and b (`-U0` for every file) lost: b
+   blinds the review to code that changed next to the reviewed lines,
+   and the files that actually conflict are the maps. This plan only
+   reports `carry`; the rule itself lives in greenbelay's hook and in
+   ADR-0059, so the change is a follow-up ticket there (amend ADR-0059,
+   teach the `reviewed-by-patch` key the new path, mirror it in land's
+   `carry` computation). Until it ships, land reports `carry: no` with the
+   map named, as it does for the changelog.
 
-   Rule files may matter more than context lines. `main` changed a rule
-   file (`.adr`, `.adr.yaml`, `AGENTS.md`, `CLAUDE.md`, `.claude`) in 16
-   commits in 14 days in greengate, 28 in relais and 9 in greenbelay. The
-   pack refreshes count among these. A rebase over any one of them owes a
-   review under every option above. Should a refresh that only vendors the
-   pack be left out of the rules fingerprint?
+   Still open: rule files matter more than context lines. `main` changed
+   a rule file (`.adr`, `.adr.yaml`, `AGENTS.md`, `CLAUDE.md`, `.claude`)
+   in 16 commits in 14 days in greengate, 28 in relais and 9 in
+   greenbelay, pack refreshes included. A rebase over any one of them
+   owes a review. Should a refresh that only vendors the pack be left out
+   of the rules fingerprint?
 2. **The re-land without a force flag.** The plan replaces a remote branch
    automatically when its tip is in the local reflog and unchanged since
    land read it. The alternative is to keep requiring `--force`, with the
@@ -277,3 +275,8 @@ changes line 5.
 - 2026-12-18 — The first draft refused only on a conflict, on the belief
   that the forge does not require an up-to-date branch. It was rewritten
   once step 1d was read.
+- 2026-12-18 — Review validity across a rebase: option c (extend ADR-0059's
+  `CHANGELOG.md` exception to `docs/programmes/**/map.md`), chosen by the
+  agent on the person's instruction to decide, over a (no change) and b
+  (`-U0` everywhere). The rule change itself is a follow-up in greenbelay
+  and the decisions corpus, not a phase of this plan.
