@@ -811,3 +811,26 @@ fn a_matching_forgejo_pull_request_without_a_number_stays_exit_1() {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
 }
+
+#[test]
+fn a_full_page_without_the_branch_on_forgejo_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    let entry = "{\"number\":1,\"head\":{\"ref\":\"other\"}}";
+    fixture.state("pulls", &format!("[{}]", vec![entry; 50].join(",")));
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_failed_branch_list_call_on_forgejo_stays_exit_1() {
+    // No `pulls` state file: the fake curl's `cat` fails, so the call fails.
+    let (fixture, home) = forgejo();
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}

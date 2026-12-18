@@ -1424,6 +1424,9 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
     exit
 }
 
+/// The smallest page the pull request list may be cut to by the forge.
+const FORGEJO_PAGE_FLOOR: usize = 50;
+
 /// Why the pull request of the current branch could not be named.
 enum Resolve {
     /// The forge answered: this branch has no pull request. An unknown target.
@@ -1512,10 +1515,11 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                     == Some(branch.as_str())
             });
             let Some(candidate) = found else {
-                // holds-until: the list is paged; a full page of 100 may hide it.
-                return Err(if pulls.len() >= 100 {
+                // holds-until: the list is paged and Forgejo may cap a page at 50
+                // (MAX_RESPONSE_ITEMS): a page that long may hide the branch.
+                return Err(if pulls.len() >= FORGEJO_PAGE_FLOOR {
                     Resolve::Failed(format!(
-                        "no pull request of branch {branch} among the first 100 open ones"
+                        "no pull request of branch {branch} among the first {FORGEJO_PAGE_FLOOR} open ones"
                     ))
                 } else {
                     Resolve::NoPullRequest(format!(
