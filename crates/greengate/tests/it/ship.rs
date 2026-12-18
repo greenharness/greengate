@@ -21,6 +21,7 @@ state_dir="$(dirname "$0")/state"
 echo "gh $*" >> "$state_dir/calls.log"
 case "$1 $2" in
 "pr view")
+  if [ -f "$state_dir/view.fail" ]; then cat "$state_dir/view.fail" >&2; exit 1; fi
   view_count=$(cat "$state_dir/views" 2>/dev/null || echo 0); view_count=$((view_count+1)); echo $view_count > "$state_dir/views"
   if [ -e "$state_dir/merged" ]; then view_file="$state_dir/view.merged"
   elif [ -f "$state_dir/view.$view_count" ]; then view_file="$state_dir/view.$view_count"
@@ -53,6 +54,7 @@ case "$*" in
 */merge|*/merge\ *)
   body=$(cat); echo "body $body" >> "$state_dir/calls.log"; touch "$state_dir/merged"; exit 0 ;;
 */status|*/status\ *) cat "$state_dir/checks" ;;
+*/pulls\?*) cat "$state_dir/pulls" ;;
 */pulls/*)
   if [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
 *) exit 9 ;;
@@ -731,4 +733,104 @@ fn a_stale_untracked_agents_md_is_moved_aside_and_the_checkout_fast_forwarded() 
         "AGENTS.md"
     );
     assert!(!fixture.repo.join("AGENTS.md.greengate-bak").exists());
+}
+
+#[test]
+fn a_branch_with_no_pull_request_exits_3_on_github() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.state("view.fail", "no pull requests found for branch \"x\"\n");
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 3, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn a_failed_branch_lookup_on_github_stays_exit_1() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.state("view.fail", "gh: authentication required\n");
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
+}
+
+#[test]
+fn a_branch_with_no_open_pull_request_exits_3_on_forgejo() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", "[]");
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn an_unreadable_branch_list_on_forgejo_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", "not json");
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_detached_head_with_no_pr_argument_stays_exit_1() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    let committed = fixture.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "x",
+    ]);
+    assert!(committed.status.success());
+    assert!(fixture
+        .git(&["checkout", "--detach", "-q"])
+        .status
+        .success());
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn a_matching_forgejo_pull_request_without_a_number_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    let branch = fixture.git(&["symbolic-ref", "--short", "HEAD"]);
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    fixture.state("pulls", &format!("[{{\"head\":{{\"ref\":\"{branch}\"}}}}]"));
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_full_page_without_the_branch_on_forgejo_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    let entry = "{\"number\":1,\"head\":{\"ref\":\"other\"}}";
+    fixture.state("pulls", &format!("[{}]", vec![entry; 50].join(",")));
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_failed_branch_list_call_on_forgejo_stays_exit_1() {
+    // No `pulls` state file: the fake curl's `cat` fails, so the call fails.
+    let (fixture, home) = forgejo();
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
 }

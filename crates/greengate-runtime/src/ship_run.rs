@@ -1395,12 +1395,18 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
     if options.json {
         let status = if exit == EXIT_USAGE {
             "usage"
+        } else if exit == EXIT_NOT_FOUND {
+            "unknown"
         } else {
             "environment"
         };
         print_stdout(&json_object(
             &Contract {
-                state: "error",
+                state: if exit == EXIT_NOT_FOUND {
+                    "unknown"
+                } else {
+                    "error"
+                },
                 elapsed_s: 0,
                 cap_s: options.wait.unwrap_or(DEFAULT_WAIT_SECONDS),
                 polls: 0,
@@ -1418,9 +1424,21 @@ fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
     exit
 }
 
-fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64, String> {
-    let branch = git_output(&["symbolic-ref", "--short", "HEAD"])
-        .ok_or("no pull request given and HEAD is not on a branch")?;
+/// The smallest page the pull request list may be cut to by the forge.
+const FORGEJO_PAGE_FLOOR: usize = 50;
+
+/// Why the pull request of the current branch could not be named.
+enum Resolve {
+    /// The forge answered: this branch has no pull request. An unknown target.
+    NoPullRequest(String),
+    /// The question could not be asked or its answer not read.
+    Failed(String),
+}
+
+fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64, Resolve> {
+    let branch = git_output(&["symbolic-ref", "--short", "HEAD"]).ok_or_else(|| {
+        Resolve::Failed("no pull request given and HEAD is not on a branch".to_string())
+    })?;
     match remote.kind {
         ForgeKind::Github => {
             let argv: Vec<String> = [
@@ -1441,13 +1459,22 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                     stdout,
                     ..
                 } => stdout,
+                Exec::Done { stderr, .. } if stderr.contains("no pull requests found") => {
+                    return Err(Resolve::NoPullRequest(format!(
+                        "no pull request found for branch {branch}"
+                    )));
+                }
                 Exec::Done { .. } | Exec::Lost(_) => {
-                    return Err(format!("no pull request found for branch {branch}"));
+                    return Err(Resolve::Failed(format!(
+                        "cannot look up the pull request of branch {branch}"
+                    )));
                 }
             };
             json_read::parse(&stdout)
                 .and_then(|view| json_number(view.get("number")))
-                .ok_or_else(|| format!("no pull request found for branch {branch}"))
+                .ok_or_else(|| {
+                    Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
+                })
         }
         ForgeKind::Forgejo => {
             let mut argv = forge::forgejo_pr_view_argv(&remote.host, &remote.repo, 0, netrc);
@@ -1464,7 +1491,9 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                     ..
                 } => stdout,
                 Exec::Done { .. } | Exec::Lost(_) => {
-                    return Err("cannot list pull requests on the forge".to_string());
+                    return Err(Resolve::Failed(
+                        "cannot list pull requests on the forge".to_string(),
+                    ));
                 }
             };
             let pulls = match json_read::parse(&stdout) {
@@ -1473,20 +1502,34 @@ fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64,
                     Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_),
                 )
                 | None => {
-                    return Err("pull request list is not a JSON array".to_string());
+                    return Err(Resolve::Failed(
+                        "pull request list is not a JSON array".to_string(),
+                    ));
                 }
             };
-            pulls
-                .iter()
-                .find(|candidate| {
-                    candidate
-                        .get("head")
-                        .and_then(|head| head.get("ref"))
-                        .and_then(Value::as_str)
-                        == Some(branch.as_str())
-                })
-                .and_then(|candidate| json_number(candidate.get("number")))
-                .ok_or_else(|| format!("no open pull request found for branch {branch}"))
+            let found = pulls.iter().find(|candidate| {
+                candidate
+                    .get("head")
+                    .and_then(|head| head.get("ref"))
+                    .and_then(Value::as_str)
+                    == Some(branch.as_str())
+            });
+            let Some(candidate) = found else {
+                // holds-until: the list is paged and Forgejo may cap a page at 50
+                // (MAX_RESPONSE_ITEMS): a page that long may hide the branch.
+                return Err(if pulls.len() >= FORGEJO_PAGE_FLOOR {
+                    Resolve::Failed(format!(
+                        "no pull request of branch {branch} among the first {FORGEJO_PAGE_FLOOR} open ones"
+                    ))
+                } else {
+                    Resolve::NoPullRequest(format!(
+                        "no open pull request found for branch {branch}"
+                    ))
+                });
+            };
+            json_number(candidate.get("number")).ok_or_else(|| {
+                Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
+            })
         }
     }
 }
@@ -1573,7 +1616,10 @@ pub fn command(args: &[OsString]) -> i32 {
     if options.pr.is_none() {
         match resolve_pr(&remote, &netrc, &cert_argv) {
             Ok(pr) => options.pr = Some(pr),
-            Err(why) => {
+            Err(Resolve::NoPullRequest(why)) => {
+                return fail(&options, &why, &format!("{BIN} ship <pr>"), EXIT_NOT_FOUND);
+            }
+            Err(Resolve::Failed(why)) => {
                 let why = with_cert_hint(why, over_curl(remote.kind), !cert_argv.is_empty());
                 return fail(
                     &options,
