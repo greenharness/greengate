@@ -230,7 +230,7 @@ changes line 5.
   merge-tree exit 0, 1 or 129; patch-ids equal or not; rule paths moved or
   not) gives each verdict and `carry` value → _observed at F2_.
 
-## Open questions for the person
+## Decided questions
 
 1. **Review validity across a rebase (ADR-0059, decisions corpus).**
    Decided 2026-12-18 by the person's delegation: **option c**, extend the
