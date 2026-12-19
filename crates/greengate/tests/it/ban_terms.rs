@@ -35,6 +35,21 @@ const REJECTED: &[(&str, &str, u32)] = &[
     ("py", "import pdb; pdb.set_trace()\n", 1),
     ("py", "import ipdb; ipdb.set_trace()\n", 1),
     ("py", "s = f\"{breakpoint()}\"\n", 1), // an f-string interpolation is code
+    // a raw skip passes in CI without running
+    ("x_test.go", "func TestX(t *testing.T) {\n\tt.Skip(\"no envtest\")\n}\n", 2),
+    ("x_test.go", "func TestX(t *testing.T) {\n\tt.Skipf(\"no %s\", x)\n}\n", 2),
+    ("x_test.go", "func TestX(t *testing.T) {\n\tt.SkipNow()\n}\n", 2),
+    ("x_test.go", "func (s *S) TestX() {\n\ts.T().Skip(\"x\")\n}\n", 2),
+    ("x_test.go", "func BenchmarkX(b *testing.B) { b.Skip() }\n", 1),
+    // a Go raw string closes at its backtick, so code after it is scanned
+    ("x_test.go", "var s = `a`; func f(t *testing.T) { t.Skip() }\n", 1),
+    // print-and-return is a pass to libtest
+    (
+        "rs",
+        "#[test]\nfn t() {\n    if !ok() {\n        eprintln!(\"skipped: amont is not installed\");\n        return;\n    }\n}\n",
+        4,
+    ),
+    ("rs", "#[test]\nfn t() { println!(\"Skipping: no docker\"); return; }\n", 2),
 ];
 
 /// None of these may be reported: lookalikes, terms named in comments and
@@ -78,6 +93,35 @@ const ACCEPTED: &[(&str, &str)] = &[
     ("py", "s = f\"breakpoint( {x}\"\n"), // f-string TEXT is still a string
     ("py", "self.breakpoint(1)\n"),       // somebody else's API
     ("py", "set_trace()\n"),              // bare, no module
+    // a platform skip and the dependency helpers go through a named helper
+    (
+        "x_test.go",
+        "func TestX(t *testing.T) {\n\trequireOrSkip(t, haveEnvtest(), \"envtest\")\n}\n",
+    ),
+    (
+        "x_test.go",
+        "func TestX(t *testing.T) {\n\tskipUnlessOS(t, \"darwin\")\n}\n",
+    ),
+    // lookalikes: another receiver, a comment, a string, a rune
+    ("x_test.go", "func f() { it.Skip(3); s.Skipf(1) }\n"),
+    (
+        "x_test.go",
+        "// t.Skip(\"x\")\nvar s = \"t.Skip()\"\nvar r = `t.Skip()`\n",
+    ),
+    (
+        "x_test.go",
+        "var r = '\\'' ; var q = \"\\\"\"; var z = 1 // t.Skip()\n",
+    ),
+    (
+        "rs",
+        "#[test]\nfn t() { eprintln!(\"running\"); return; }\n",
+    ),
+    (
+        "rs",
+        "#[test]\nfn t() { eprintln!(\"skipped\"); do_it(); }\n",
+    ),
+    ("rs", "// eprintln!(\"skipped\"); return;\nfn f() {}\n"),
+    ("rs", "fn f() { eprintln!(\"skip this\"); return; }\n"), // no test in the file
     ("md", "debugger;\ndbg!(x)\nbreakpoint()\n"),
 ];
 
@@ -117,4 +161,24 @@ fn removing_a_violation_is_not_committing_one() {
     r.commit("test: seed a violation");
     r.stage("f.ts", "const ok = 1;\n");
     assert!(r.hook("pre-commit-ban-terms", &[]).passed());
+}
+
+/// The helper's own file names the raw skip, and only that file may.
+#[test]
+fn the_helpers_own_file_may_name_the_raw_skip() {
+    let r = Repo::new();
+    r.stage(
+        "pkg/skipdeps_test.go",
+        "func f(t *testing.T) { t.Skip(\"x\") }\n",
+    );
+    r.stage(
+        "pkg/test_deps.rs",
+        "#[test]\nfn f() { eprintln!(\"skipped\"); return; }\n",
+    );
+    assert!(r.hook("pre-commit-ban-terms", &[]).passed());
+    r.stage(
+        "pkg/other_test.go",
+        "func f(t *testing.T) { t.Skip(\"x\") }\n",
+    );
+    assert!(!r.hook("pre-commit-ban-terms", &[]).passed());
 }

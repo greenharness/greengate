@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate", "decisions"]
 +++
@@ -67,3 +67,12 @@ The named-predicate convention, enforced by greengate. Not a plain ban:
 - Moving relais, homelab bootstrap and the other repos to the helpers is not
   part of this ticket: file one ticket per repository after the release (the
   pattern of the `relais.toml` line under Out of scope).
+
+## Resolution
+
+gist: `ban-terms` refuses a raw test skip, `t.Skip(`/`t.Skipf(`/`t.SkipNow(` in `_test.go` and a Rust `eprintln!("skip…")` followed by `return`; the convention is decided in decisions ADR-0117 (`code.test-skip-in-ci`).
+
+- Check: `crates/greengate-runtime/src/hooks/ban_terms.rs` (`go_skip`, `rust_skip_return`, `blank_go`; `_test.go` joins `EXTS`); the helper files `skipdeps_test.go` and `test_deps.rs` are exempt. Table rows in `tests/it/ban_terms.rs`.
+- Helpers: ten-line copies per language in `docs/test-skips.md` (no dependency on greengate).
+- Not seen: a bare early `return` with no message.
+- Unreleased, ships with the next greengate release. Then file one ticket per repository (relais, homelab bootstrap, the rest) to move to the helpers.
