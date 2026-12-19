@@ -39,6 +39,7 @@ const REJECTED: &[(&str, &str, u32)] = &[
     ("x_test.go", "func TestX(t *testing.T) {\n\tt.Skip(\"no envtest\")\n}\n", 2),
     ("x_test.go", "func TestX(t *testing.T) {\n\tt.Skipf(\"no %s\", x)\n}\n", 2),
     ("x_test.go", "func TestX(t *testing.T) {\n\tt.SkipNow()\n}\n", 2),
+    ("x_test.go", "func (s *S) TestX() {\n\ts.T().Skip(\"x\")\n}\n", 2),
     ("x_test.go", "func BenchmarkX(b *testing.B) { b.Skip() }\n", 1),
     // a Go raw string closes at its backtick, so code after it is scanned
     ("x_test.go", "var s = `a`; func f(t *testing.T) { t.Skip() }\n", 1),
@@ -95,11 +96,11 @@ const ACCEPTED: &[(&str, &str)] = &[
     // a platform skip and the dependency helpers go through a named helper
     (
         "x_test.go",
-        "func TestX(t *testing.T) {\n\ttestdeps.RequireOrSkip(t, \"envtest\")\n}\n",
+        "func TestX(t *testing.T) {\n\trequireOrSkip(t, haveEnvtest(), \"envtest\")\n}\n",
     ),
     (
         "x_test.go",
-        "func TestX(t *testing.T) {\n\ttestdeps.SkipUnlessOS(t, \"darwin\")\n}\n",
+        "func TestX(t *testing.T) {\n\tskipUnlessOS(t, \"darwin\")\n}\n",
     ),
     // lookalikes: another receiver, a comment, a string, a rune
     ("x_test.go", "func f() { it.Skip(3); s.Skipf(1) }\n"),

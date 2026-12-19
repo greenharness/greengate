@@ -28,7 +28,7 @@ import (
 	"testing"
 )
 
-// RequireOrSkip skips on a laptop and fails in CI when dep is missing.
+// requireOrSkip skips on a laptop and fails in CI when dep is missing.
 func requireOrSkip(t *testing.T, ok bool, dep string) {
 	t.Helper()
 	if ok {
@@ -54,8 +54,8 @@ Call sites: `requireOrSkip(t, haveEnvtest(), "envtest assets")`.
 ## Rust — `test_deps.rs` (the one file allowed to print-and-return)
 
 ```rust
-/// Err when a precondition is missing and CI (or REQUIRE_TEST_DEPS) is set,
-/// Ok(false) to skip on a laptop. Use as `if !dep_or_skip(ok, "amont") { return; }`.
+/// True when the precondition holds. Missing: panics when CI (or
+/// REQUIRE_TEST_DEPS) is "true", else prints and returns false to skip. Use as `if !dep_or_skip(ok, "amont") { return; }`.
 pub fn dep_or_skip(ok: bool, dep: &str) -> bool {
     if ok {
         return true;
@@ -75,7 +75,7 @@ runtime check.
 ## What the check refuses
 
 - Go, in `*_test.go` other than `skipdeps_test.go`: `t.Skip(`, `t.Skipf(`,
-  `t.SkipNow(` (receiver `t`, `b`, `f`, `tb`).
+  `t.SkipNow(` (receiver `t`, `b`, `f`, `tb`, or `s.T()`).
 - Rust, in a file that holds tests, other than `test_deps.rs`: `eprintln!` or
   `println!` of a literal starting `skip` (any case) followed by `return`.
   A bare early `return` with no message is not seen: review catches it.

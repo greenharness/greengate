@@ -218,6 +218,10 @@ fn go_skip(src: &str) -> Option<usize> {
             if ["t", "b", "f", "tb"].contains(&recv.as_str()) && before_recv != Some('.') {
                 return Some(dot - recv.len());
             }
+            // a suite's `s.T().Skip(…)`
+            if recv.is_empty() && src[..dot].ends_with(".T()") {
+                return Some(dot - 4);
+            }
         }
     }
     None
@@ -248,7 +252,16 @@ fn rust_skip_return(blanked: &str, orig: &str) -> Option<usize> {
                 continue;
             }
             // the literal is blanked to spaces: read it from the original
-            let lit = orig[after..].trim_start().strip_prefix('(')?;
+            // blanking writes one char per char, so offsets differ in bytes
+            // when a multi-byte char was blanked: map through the char count
+            let chars = blanked[..after].chars().count();
+            let orig_after = orig
+                .char_indices()
+                .nth(chars)
+                .map_or(orig.len(), |(i, _)| i);
+            let Some(lit) = orig[orig_after..].trim_start().strip_prefix('(') else {
+                continue;
+            };
             let lit = lit.trim_start();
             let Some(body) = lit.strip_prefix('"') else {
                 continue;
@@ -1536,6 +1549,7 @@ mod skip_terms {
     fn go_skip_needs_a_testing_receiver_and_a_call() {
         assert!(go_skip("t.Skip(\"x\")").is_some());
         assert!(go_skip("tb.SkipNow()").is_some());
+        assert!(go_skip("s.T().Skip(\"x\")").is_some());
         assert!(go_skip("x.t.Skip()").is_none());
         assert!(go_skip("it.Skip(2)").is_none());
         assert!(go_skip("t.Skipped()").is_none());
@@ -1548,5 +1562,10 @@ mod skip_terms {
         assert!(t("#[test]\nfn a() { eprintln!(\"skipped: x\"); return; }").is_some());
         assert!(t("#[test]\nfn a() { eprintln!(\"ran\"); return; }").is_none());
         assert!(t("fn a() { eprintln!(\"skipped\"); return; }").is_none());
+        // a multi-byte char in a comment above, and a brace-form macro before
+        assert!(
+            t("#[test]\n// café\nfn a() { println!{\"x\"}; eprintln!(\"skipped\"); return; }")
+                .is_some()
+        );
     }
 }
