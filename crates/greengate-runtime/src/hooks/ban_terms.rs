@@ -23,11 +23,14 @@ use crate::ui::{error_sign, highlight};
 /// Everything any term scans. The registry declares the check's scope from
 /// this constant, so a term cannot gain a language without the dashboard
 /// learning about it — pinned by `the_scope_is_the_union_of_the_terms`.
-pub const EXTS: &[&str] = &[".js", ".jsx", ".ts", ".tsx", ".vue", ".rs", ".py"];
+pub const EXTS: &[&str] = &[
+    ".js", ".jsx", ".ts", ".tsx", ".vue", ".rs", ".py", "_test.go",
+];
 
 const JS_LIKE: &[&str] = &[".js", ".jsx", ".ts", ".tsx", ".vue"];
 const RUST: &[&str] = &[".rs"];
 const PYTHON: &[&str] = &[".py"];
+const GO_TEST: &[&str] = &["_test.go"];
 
 /// A banned form: a loose `git diff -G` prefilter, the extensions it applies
 /// to, the blanker for that language, and the precise matcher.
@@ -36,11 +39,16 @@ struct Term {
     prefilter: &'static str,
     exts: &'static [&'static str],
     blank: fn(&str) -> String,
+    /// File names (not paths) the term does not scan: the one file a
+    /// convention keeps its own helper in.
+    exempt: &'static [&'static str],
     /// Where the term occurs, as a byte offset into the BLANKED text — which
     /// has the same length and line count as the original, so the offset is
     /// valid in both. `None` is "not present"; the old `bool` was exactly this
     /// with the position thrown away.
-    locate: fn(&str) -> Option<usize>,
+    /// Takes the blanked text and the original, which has the same offsets;
+    /// a term that reads a string's content reads it from the original.
+    locate: fn(&str, &str) -> Option<usize>,
 }
 
 fn is_ident(c: char) -> bool {
@@ -178,55 +186,259 @@ fn pdb_set_trace(src: &str) -> Option<usize> {
     None
 }
 
-const TERMS: [Term; 7] = [
+/// The one `_test.go` file a repository keeps its skip helper in; the raw
+/// `t.Skip` inside it is the point of the helper.
+const GO_SKIP_HELPER: &str = "skipdeps_test.go";
+
+/// `t.Skip(`, `t.Skipf(`, `t.SkipNow(` on a `*testing.T`, `B`, `F` or `TB`
+/// named `t`, `b`, `f` or `tb`: a skip that passes in CI without running.
+/// Go's `testing` has no CI-aware skip, so the convention is a helper that
+/// calls the raw form once (see docs/test-skips.md).
+fn go_skip(src: &str) -> Option<usize> {
+    for name in ["Skip", "Skipf", "SkipNow"] {
+        let needle = format!(".{name}");
+        let mut from = 0;
+        while let Some(i) = src[from..].find(&needle) {
+            let dot = from + i;
+            let after = dot + needle.len();
+            from = after;
+            if !src[after..].trim_start().starts_with('(') {
+                continue;
+            }
+            let recv: String = {
+                let mut r: Vec<char> = src[..dot]
+                    .chars()
+                    .rev()
+                    .take_while(|c| is_ident(*c))
+                    .collect();
+                r.reverse();
+                r.into_iter().collect()
+            };
+            let before_recv = src[..dot - recv.len()].chars().next_back();
+            if ["t", "b", "f", "tb"].contains(&recv.as_str()) && before_recv != Some('.') {
+                return Some(dot - recv.len());
+            }
+        }
+    }
+    None
+}
+
+/// A Rust test that prints "skip…" and returns: libtest reports a pass.
+/// Looks for `eprintln!`/`println!` whose literal starts with `skip`
+/// (any case), then `;` and `return` — only in a file that holds tests.
+fn rust_skip_return(blanked: &str, orig: &str) -> Option<usize> {
+    if !["#[test]", "::test]", "#[cfg(test)]"]
+        .iter()
+        .any(|m| blanked.contains(m))
+    {
+        return None;
+    }
+    for mac in ["eprintln!", "println!"] {
+        let mut from = 0;
+        while let Some(i) = blanked[from..].find(mac) {
+            let at = from + i;
+            let after = at + mac.len();
+            from = after;
+            if !blanked[..at]
+                .chars()
+                .next_back()
+                .map(|c| !is_ident(c))
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            // the literal is blanked to spaces: read it from the original
+            let lit = orig[after..].trim_start().strip_prefix('(')?;
+            let lit = lit.trim_start();
+            let Some(body) = lit.strip_prefix('"') else {
+                continue;
+            };
+            if !body
+                .get(..4)
+                .is_some_and(|w| w.eq_ignore_ascii_case("skip"))
+            {
+                continue;
+            }
+            // end of the statement, then `return`
+            let Some(semi) = blanked[after..].find(';') else {
+                continue;
+            };
+            let rest = blanked[after + semi + 1..].trim_start();
+            if let Some(r) = rest.strip_prefix("return") {
+                if r.chars().next().map(|c| !is_ident(c)).unwrap_or(true) {
+                    return Some(at);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Blank comments and string, raw-string and rune literals in Go source,
+/// keeping length and line count.
+pub fn blank_go(src: &str) -> String {
+    #[derive(PartialEq)]
+    enum G {
+        Code,
+        Line,
+        Block,
+        Str,
+        Raw,
+        Rune,
+    }
+    let b: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut st = G::Code;
+    let keep = |c: char| if c == '\n' { '\n' } else { ' ' };
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let n = b.get(i + 1).copied();
+        match st {
+            G::Code => match (c, n) {
+                ('/', Some('/')) => {
+                    out.push_str("  ");
+                    i += 2;
+                    st = G::Line;
+                    continue;
+                }
+                ('/', Some('*')) => {
+                    out.push_str("  ");
+                    i += 2;
+                    st = G::Block;
+                    continue;
+                }
+                ('"', _) => {
+                    out.push(' ');
+                    st = G::Str;
+                }
+                ('`', _) => {
+                    out.push(' ');
+                    st = G::Raw;
+                }
+                ('\'', _) => {
+                    out.push(' ');
+                    st = G::Rune;
+                }
+                _ => out.push(c),
+            },
+            G::Line => {
+                if c == '\n' {
+                    out.push('\n');
+                    st = G::Code;
+                } else {
+                    out.push(' ');
+                }
+            }
+            G::Block => {
+                if c == '*' && n == Some('/') {
+                    out.push_str("  ");
+                    i += 2;
+                    st = G::Code;
+                    continue;
+                }
+                out.push(keep(c));
+            }
+            G::Str | G::Rune => {
+                let close = if st == G::Str { '"' } else { '\'' };
+                if c == '\\' {
+                    out.push(' ');
+                    if let Some(x) = n {
+                        out.push(keep(x));
+                        i += 1;
+                    }
+                } else if c == close || c == '\n' {
+                    // a newline ends an unterminated literal
+                    out.push(keep(c));
+                    st = G::Code;
+                } else {
+                    out.push(' ');
+                }
+            }
+            G::Raw => {
+                if c == '`' {
+                    st = G::Code;
+                }
+                out.push(keep(c));
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+const TERMS: [Term; 9] = [
     Term {
         label: "fit",
         prefilter: r"\s*fit\(",
         exts: JS_LIKE,
         blank: blank_non_code,
-        locate: |s| call_of(s, "fit"),
+        exempt: &[],
+        locate: |s, _| call_of(s, "fit"),
     },
     Term {
         label: "fdescribe",
         prefilter: r"\s*fdescribe\(",
         exts: JS_LIKE,
         blank: blank_non_code,
-        locate: |s| call_of(s, "fdescribe"),
+        exempt: &[],
+        locate: |s, _| call_of(s, "fdescribe"),
     },
     Term {
         label: "debugger",
         prefilter: "debugger;?",
         exts: JS_LIKE,
         blank: blank_non_code,
-        locate: bare_debugger,
+        exempt: &[],
+        locate: |s, _| bare_debugger(s),
     },
     Term {
         label: "skipOnly",
         prefilter: r"(describe|context|it)\.(skip|only)",
         exts: JS_LIKE,
         blank: blank_non_code,
-        locate: focused_suite,
+        exempt: &[],
+        locate: |s, _| focused_suite(s),
     },
     Term {
         label: "dbg!",
         prefilter: "dbg!",
         exts: RUST,
         blank: blank_rust,
-        locate: rust_dbg,
+        exempt: &[],
+        locate: |s, _| rust_dbg(s),
     },
     Term {
         label: "breakpoint",
         prefilter: "breakpoint",
         exts: PYTHON,
         blank: blank_python,
-        locate: |s| call_of(s, "breakpoint"),
+        exempt: &[],
+        locate: |s, _| call_of(s, "breakpoint"),
     },
     Term {
         label: "set_trace",
         prefilter: "set_trace",
         exts: PYTHON,
         blank: blank_python,
-        locate: pdb_set_trace,
+        exempt: &[],
+        locate: |s, _| pdb_set_trace(s),
+    },
+    Term {
+        label: "t.Skip",
+        prefilter: r"\.Skip(f|Now)?\(",
+        exts: GO_TEST,
+        blank: blank_go,
+        exempt: &[GO_SKIP_HELPER],
+        locate: |s, _| go_skip(s),
+    },
+    Term {
+        label: "skip-and-return",
+        prefilter: "[Ss][Kk][Ii][Pp]",
+        exts: RUST,
+        blank: blank_rust,
+        exempt: &["test_deps.rs"],
+        locate: rust_skip_return,
     },
 ];
 
@@ -825,13 +1037,13 @@ pub fn scan(file: &str, content: &str, hook_name: &str) -> Vec<Finding> {
     }
     let mut findings = Vec::new();
     for term in &TERMS {
-        if !is_searchable(file, term.exts) {
+        if !is_searchable(file, term.exts) || term.exempt.contains(&base) {
             continue;
         }
         // The offset is into the BLANKED text, whose length and line count
         // match the original — that equivalence is maintained by `blank_*`
         // precisely so a position found here is valid there.
-        if let Some(at) = (term.locate)(&(term.blank)(content)) {
+        if let Some(at) = (term.locate)(&(term.blank)(content), content) {
             findings.push(
                 Finding::new(
                     NAME,
@@ -1030,6 +1242,11 @@ debugger;";
         assert!(is_searchable("src/lib.rs", RUST));
         assert!(!is_searchable("a.ts", RUST));
         assert!(is_searchable("app/main.py", PYTHON));
+        assert!(is_searchable("pkg/run_test.go", GO_TEST));
+        assert!(
+            !is_searchable("pkg/run.go", GO_TEST),
+            "only test files skip"
+        );
         assert!(!is_searchable("a.pyi", PYTHON), "stubs never execute");
     }
 
@@ -1297,5 +1514,39 @@ mod template_substitutions {
     fn a_stray_brace_in_code_is_harmless() {
         let b = blank_non_code("function f() { return 1; }\nfit(() => {});");
         assert!(call_of(&b, "fit").is_some(), "blanked to {b:?}");
+    }
+}
+
+#[cfg(test)]
+mod skip_terms {
+    use super::*;
+
+    #[test]
+    fn go_blanker_keeps_layout_and_closes_raw_strings() {
+        let src = "a := `x\ny` // c\nt.Skip()\n";
+        let out = blank_go(src);
+        assert_eq!(out.len(), src.len());
+        assert_eq!(out.matches('\n').count(), src.matches('\n').count());
+        assert!(go_skip(&out).is_some());
+        assert!(go_skip(&blank_go("s := \"t.Skip()\" // t.Skip()")).is_none());
+        assert!(go_skip(&blank_go("x := '\\''; t.Skip()")).is_some());
+    }
+
+    #[test]
+    fn go_skip_needs_a_testing_receiver_and_a_call() {
+        assert!(go_skip("t.Skip(\"x\")").is_some());
+        assert!(go_skip("tb.SkipNow()").is_some());
+        assert!(go_skip("x.t.Skip()").is_none());
+        assert!(go_skip("it.Skip(2)").is_none());
+        assert!(go_skip("t.Skipped()").is_none());
+        assert!(go_skip("t.Skip").is_none());
+    }
+
+    #[test]
+    fn rust_skip_return_reads_the_literal_from_the_original() {
+        let t = |s: &str| rust_skip_return(&blank_rust(s), s);
+        assert!(t("#[test]\nfn a() { eprintln!(\"skipped: x\"); return; }").is_some());
+        assert!(t("#[test]\nfn a() { eprintln!(\"ran\"); return; }").is_none());
+        assert!(t("fn a() { eprintln!(\"skipped\"); return; }").is_none());
     }
 }

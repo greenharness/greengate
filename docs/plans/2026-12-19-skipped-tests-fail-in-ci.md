@@ -21,7 +21,7 @@ greengate refuses the raw forms so authors reach for the named helpers.
    `tb` or `.T()`) in `_test.go` files, with a Go blanker (line and block
    comments, interpreted and raw strings, runes); Rust `eprintln!`/`println!`
    of a string starting `skip` followed by `return` in the same block.
-   `_test.go` joins `EXTS`. The helpers' own files (`testdeps_test.go`,
+   `_test.go` joins `EXTS`. The helpers' own files (`skipdeps_test.go`,
    `test_deps.rs`) are exempt.
 2. Table rows in `tests/it/ban_terms.rs`: refused raw forms, the helper calls
    and a platform skip helper, lookalikes in strings and comments.
