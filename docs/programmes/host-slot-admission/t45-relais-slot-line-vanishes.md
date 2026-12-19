@@ -65,3 +65,13 @@ gist: the remover is unidentified; relais now joins the line again when its dire
 - The greenharness-slots crate is unchanged: the other callers (greengate hooks,
   `slot run`) still end a wait on a vanished line after 3 failed polls; filed
   as a follow-up below.
+
+## Resolution
+
+gist: a vanished slot directory no longer ends a wait; the crate's waiter makes it again and rejoins at the back. The remover is not named.
+
+Evidence. All four runs ended at 00:13:45-00:14:42Z with ENOENT after joining the line. `waits.jsonl` holds 13 waiters (greengate hooks and relais, 8 sessions) ending `deferred` at the same second, 00:13:35Z, and the directory was recreated at 00:13:54Z (birth time of `/tmp/greenharness-slots-501`, `queue`, `holders`; the first admission at 00:13:55Z). No reboot (boot 2026-12-07), and macOS has no `/etc/periodic` tmp sweep here, so something removed the whole directory in one instant. No process log survives from that second, so the remover is not identified; no code in greengate, relais or greenbelay removes the default directory outside tests that use their own scratch dirs or `GREENHARNESS_SLOT_DIR`. The 04:02 mtime in the ticket is `detached/`, not the line.
+
+Decision: fix the waiter, not a remover we cannot name. `Waiter::poll_with` recreates the directory (`safe_dir`) and takes a new ticket at the back when `queue/` is gone, so every caller (greengate hooks, `slot run`, relais) keeps waiting. Test: `a_waiter_rejoins_a_line_whose_directory_vanished`. Holders of slots in the removed directory keep their flocks on unlinked files, so the cap can be exceeded briefly until they finish; accepted over ending four runs.
+
+decided-by: agent (ADR-0080); reopen: set status = "open" in docs/programmes/host-slot-admission/t45-relais-slot-line-vanishes.md

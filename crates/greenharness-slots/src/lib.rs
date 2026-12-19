@@ -805,6 +805,32 @@ impl Probe {
     }
 }
 
+/// Make a ticket for `holder` in the queue of `dir`: created under a hidden
+/// name, locked, and only then renamed into the queue (a rename keeps the
+/// lock, so no visible ticket is ever unlocked). Returns the locked file and
+/// its (dev, inode) key.
+fn join_queue(dir: &Path, id: &str, holder: &Holder) -> io::Result<(File, (u64, u64))> {
+    let queue = dir.join("queue");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let hidden = queue.join(format!(".new-{id}"));
+    let mut file = platform::try_lock(&hidden)?
+        .ok_or_else(|| io::Error::other("a fresh ticket was already locked"))?;
+    // Who waits, written before the ticket is visible: the queue view
+    // and a promotion read it. A failed write leaves an empty ticket,
+    // which waits as an older client's does and is never moved.
+    let _ = file.write_all(ticket_json(holder, now_ms()).as_bytes()); // best-effort: see above
+    let key = platform::file_key(&file.metadata()?);
+    let visible = queue.join(format!("{nanos:024}-{id}"));
+    if let Err(error) = fs::rename(&hidden, &visible) {
+        let _ = fs::remove_file(&hidden); // best-effort: a hidden ticket is never read
+        return Err(error);
+    }
+    Ok((file, key))
+}
+
 /// A place in the queue, held across polls. Dropping it leaves the queue.
 #[derive(Debug)]
 pub struct Waiter {
@@ -854,11 +880,6 @@ impl Waiter {
         machine: Machine,
     ) -> io::Result<Waiter> {
         safe_dir(dir).map_err(io::Error::other)?;
-        let queue = dir.join("queue");
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
@@ -872,19 +893,7 @@ impl Waiter {
                 sizing.cap_for(machine.cores),
             ));
         }
-        let hidden = queue.join(format!(".new-{id}"));
-        let mut file = platform::try_lock(&hidden)?
-            .ok_or_else(|| io::Error::other("a fresh ticket was already locked"))?;
-        // Who waits, written before the ticket is visible: the queue view
-        // and a promotion read it. A failed write leaves an empty ticket,
-        // which waits as an older client's does and is never moved.
-        let _ = file.write_all(ticket_json(&holder, now_ms()).as_bytes()); // best-effort: see above
-        let key = platform::file_key(&file.metadata()?);
-        let visible = queue.join(format!("{nanos:024}-{id}"));
-        if let Err(error) = fs::rename(&hidden, &visible) {
-            let _ = fs::remove_file(&hidden); // best-effort: a hidden ticket is never read
-            return Err(error);
-        }
+        let (file, key) = join_queue(dir, &id, &holder)?;
         Ok(Waiter {
             dir: dir.to_path_buf(),
             sizing,
@@ -922,6 +931,7 @@ impl Waiter {
 
     /// [`Waiter::poll`] against a given load and clock.
     pub fn poll_with(&mut self, probe: Probe) -> io::Result<Poll> {
+        self.rejoin_if_line_vanished()?;
         // The admission lock, without blocking: a stopped or stuck holder of
         // it must never hold a hook past its own deadline.
         let Some(_admission) = platform::try_lock(&self.dir.join("admission"))? else {
@@ -1037,6 +1047,21 @@ impl Waiter {
             record_error,
             waited_by: self.waited_by,
         }))
+    }
+
+    /// The slot directory was removed from under this waiter (a tmp cleaner;
+    /// t45: four relais runs ended on `No such file or directory` at once):
+    /// make it again and take a ticket at the back, since the old line went
+    /// with it. A directory that cannot be made again is the poll's error.
+    fn rejoin_if_line_vanished(&mut self) -> io::Result<()> {
+        if self.ticket.is_none() || self.dir.join("queue").symlink_metadata().is_ok() {
+            return Ok(());
+        }
+        safe_dir(&self.dir).map_err(io::Error::other)?;
+        let (file, key) = join_queue(&self.dir, &self.id, &self.holder)?;
+        self.ticket = Some(file);
+        self.key = key;
+        Ok(())
     }
 
     /// Charge the time since the last non-admitting poll to that poll's
@@ -2617,6 +2642,22 @@ mod tests {
             }
         );
         assert_eq!(waiter.waited_by.dominant(), "full");
+    }
+
+    /// t45: a tmp cleaner removed the slot directory under a waiting run; the
+    /// waiter makes it again and takes a ticket instead of ending the wait.
+    #[test]
+    fn a_waiter_rejoins_a_line_whose_directory_vanished() {
+        let dir = scratch("vanished");
+        let mut waiter = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let answer = waiter.poll_with(idle(now_ms())).unwrap();
+        assert!(matches!(answer, Poll::Granted(_)), "alone in a fresh line");
+        let mut again = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "b")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        // The dir is gone while `again` waits: its next poll recreates it.
+        assert!(again.poll_with(idle(now_ms())).is_ok());
+        assert!(dir.join("queue").is_dir());
     }
 
     /// A lease that waited on a full host carries the time it waited, and a
