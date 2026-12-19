@@ -225,6 +225,17 @@ pub(crate) enum Progress {
     Hidden,
 }
 
+impl Progress {
+    /// The progress `land --quiet` asks for.
+    pub(crate) fn for_quiet(quiet: bool) -> Self {
+        if quiet {
+            Progress::Hidden
+        } else {
+            Progress::Shown
+        }
+    }
+}
+
 /// Which land asks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum How {
@@ -339,10 +350,8 @@ fn run_git_with(
             Err(_) => return Ran::Failed,
         }
         if Instant::now() >= deadline {
-            let killed = child.kill();
-            drop(killed);
-            let reaped = child.wait();
-            drop(reaped);
+            let _ = child.kill(); // reason: it may have exited since try_wait
+            let _ = child.wait(); // reason: reaping only; the answer is the timeout
             return Ran::TimedOut;
         }
         std::thread::sleep(Duration::from_millis(5));

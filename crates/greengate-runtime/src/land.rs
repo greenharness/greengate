@@ -540,12 +540,11 @@ pub fn command(args: &[OsString]) -> i32 {
         return i32::from(verdict != "would-land");
     }
     let started = now_nanos();
-    let progress = if options.quiet {
-        crate::land_base::Progress::Hidden
-    } else {
-        crate::land_base::Progress::Shown
-    };
-    let report = land_with(mode, None, progress);
+    let report = land_with(
+        mode,
+        None,
+        crate::land_base::Progress::for_quiet(options.quiet),
+    );
     write_receipt(&report, started, now_nanos());
     finish(&report, json_out)
 }
@@ -1119,7 +1118,7 @@ fn refuse_behind(mut report: Report, facts: crate::land_base::BaseFacts, launch:
 /// `<git-common-dir>/greengate/land-journal.jsonl`, one line per real refusal.
 /// A write that fails is said on stderr and never fails the land.
 fn journal(report: &Report) {
-    let Some(facts) = &report.base else {
+    let (Some(facts), Some(reason)) = (&report.base, report.reason) else {
         return;
     };
     let line = json::object(&[
@@ -1132,7 +1131,7 @@ fn journal(report: &Report) {
         ),
         json::string_field("carry", facts.carry.word()),
         json::string_array_field("conflicts", &facts.conflicts),
-        json::string_field("reason", report.reason.unwrap_or_default()),
+        json::string_field("reason", reason),
     ]);
     if let Err(why) = append_journal(&line) {
         eprintln!("{BIN}: land: journal not written: {why}");
