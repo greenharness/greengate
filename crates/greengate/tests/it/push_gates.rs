@@ -312,6 +312,25 @@ fn the_same_commit_on_a_branch_or_elsewhere_is_still_gated() {
     }
 }
 
+#[test]
+fn a_branch_pushed_beside_a_reservation_is_still_gated() {
+    if missing("node") {
+        return;
+    }
+    let (r, base, log) = gated("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&r);
+    let dst = "refs/programmes/ids/follow-ups/amber-otter";
+    let line = format!(
+        "{root} {root} {dst} {zeros}\n{}",
+        push_line(&base, &head(&r))
+    );
+    let (code, out, err) = hook(&r, &line, &[]);
+    assert_ne!(code, 0, "the branch's gate is owed: {out}{err}");
+    assert!(err.contains("push gate has not run on"), "{err}");
+    assert_eq!(runs(&log), 0);
+}
+
 /// `gated` with the gate scoped to every path, so any tree it is owed on.
 fn gated_any(sev: &str, exit: i32) -> (Repo, String, std::path::PathBuf) {
     let r = Repo::new();

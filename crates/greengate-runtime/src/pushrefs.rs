@@ -36,6 +36,10 @@ pub struct PushRefs(OnceLock<Vec<PushRef>>);
 impl PushRefs {
     /// Read on first use. A check that never asks never blocks on stdin —
     /// which matters, because pre-commit's stdin is not a ref list.
+    ///
+    /// Ticket-id reservations ([`is_reservation`]) are dropped here, so no
+    /// check judges them; deciding that runs `git` for each ref under
+    /// `refs/programmes/ids/`. `preloaded` refs are never filtered.
     pub fn get(&self) -> &[PushRef] {
         self.0.get_or_init(|| {
             let mut refs = parse(std::io::stdin().lock());
