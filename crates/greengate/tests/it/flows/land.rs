@@ -607,18 +607,22 @@ fn a_conflicting_base_refuses_before_the_gates_and_the_dry_run_agrees() {
         .expect("the journal");
     assert_eq!(journal_after, journal, "a dry run wrote the journal");
 
-    // A detached land refuses at launch: no worker, no receipt.
-    let before = receipts(&fx);
-    let detached = land(&fx, &["--detach", "--json"]);
-    assert_behind_refusal(&detached, &fx);
-    assert!(
-        detached
-            .stdout
-            .contains("\"greengate land --detach --force\""),
-        "{}",
-        detached.stdout
-    );
-    assert_eq!(receipts(&fx), before, "a worker was started");
+    // A detached land refuses at launch: no worker, no receipt (`--detach`
+    // needs a unix host).
+    #[cfg(unix)]
+    {
+        let before = receipts(&fx);
+        let detached = land(&fx, &["--detach", "--json"]);
+        assert_behind_refusal(&detached, &fx);
+        assert!(
+            detached
+                .stdout
+                .contains("\"greengate land --detach --force\""),
+            "{}",
+            detached.stdout
+        );
+        assert_eq!(receipts(&fx), before, "a worker was started");
+    }
 }
 
 #[test]
