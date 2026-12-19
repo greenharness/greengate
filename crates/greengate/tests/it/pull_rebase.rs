@@ -174,6 +174,18 @@ fn the_advisory_uses_the_branch_s_own_remote() {
         "the advisory looked for a remote this repo does not have:\n{}",
         run.output()
     );
+    // The advisory names a rebase, never a merge (ADR-0029: land refuses a
+    // branch behind its base, and a merge commit is not how a branch syncs).
+    assert!(
+        run.says("git rebase upstream/main") && run.says("greengate land --force"),
+        "the advisory must name a rebase onto the default branch:\n{}",
+        run.output()
+    );
+    assert!(
+        !run.says("git merge upstream/main"),
+        "the advisory must not suggest a merge:\n{}",
+        run.output()
+    );
 }
 
 /// Offline is not "your branch was deleted". `ls-remote --exit-code` exits 2
