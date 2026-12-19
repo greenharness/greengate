@@ -8,10 +8,11 @@
 //! alone holds the slot: its descriptors are close-on-exec, so a daemon the
 //! command leaves behind never keeps it. A wait ends, with exit 75 and nothing
 //! run, when `--wait` (alias `--max-wait`) runs out (default 90 s, under the 570 s cap
-//! Bash timeout); a wait has no stall window (ADR-0022). `--now`
+//! Bash timeout); a foreground wait has no stall window (ADR-0022). `--now`
 //! skips the queue up front: the command runs at once, unqueued, journalled
 //! `now`. `--detach` queues the same run as a worker (its own process group,
-//! SIGHUP ignored, `--wait` 1800) and returns 0 with its log path (t39).
+//! SIGHUP ignored) and returns 0 with its log path (t39); the worker ends after
+//! 300 s with no admission and no move in the line, or at `--wait` 3600 (f70).
 //!
 //! The run ends with its parent. It reads its parent's pid at the top of
 //! [`slot_command`] and, while it waits and while the command runs, notices
@@ -266,7 +267,7 @@ fn shell_word(arg: &std::ffi::OsStr, out: &mut Vec<u8>) {
 
 /// The command that runs this wait again, as a foreground command: `--weight`
 /// when not 1, `--wait` when not the default and inside the cap (a detached
-/// worker's 1800 s is not), never `--detach`.
+/// worker's 3600 s is not), never `--detach`.
 fn rerun_command(
     weight: u32,
     max_wait: Duration,
@@ -412,10 +413,38 @@ pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 /// `slot run` inherit it.
 const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
 
-/// The `--wait` of a detached worker: it is not under the Bash tool's
-/// 120 s, so it waits as long as a full line plausibly takes (t08: a long wait
-/// in a full line, p95 under half an hour).
-pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(1800);
+/// The `--wait` of a detached worker: a safety bound, not the usual end. A
+/// worker has no caller at a terminal, so it ends on a stalled line (the
+/// crate's 300 s rule) and waits on while the line moves; admitted waits
+/// reached 2043 s on 2026-12-17 (host-slot-admission t41, f70).
+pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(3600);
+
+/// The test seam for the stall window, read here at the binary's edge.
+const STALL_ENV: &str = greenharness_slots::STALL_ENV;
+
+/// How a `slot run` wait is bounded (ADR-0022, ADR-0028): a foreground run
+/// has no stall window and waits to its `--wait`; a detached worker takes the
+/// crate's stall rule (`stall` is [`STALL_ENV`]'s value, 300 s when unset)
+/// under its ceiling. The warning, for a bad `stall`, is the caller's to print.
+fn wait_bounds(
+    worker: bool,
+    max_wait: Duration,
+    stall: Option<&str>,
+) -> (greenharness_slots::WaitBounds, Option<String>) {
+    if !worker {
+        let bounds = greenharness_slots::WaitBounds {
+            window: None,
+            ceiling: max_wait,
+        };
+        return (bounds, None);
+    }
+    let (window, warning) = greenharness_slots::Stall::window_from(stall);
+    let bounds = greenharness_slots::WaitBounds {
+        window: Some(window),
+        ceiling: max_wait,
+    };
+    (bounds, warning)
+}
 
 /// The detached worker's shell: runs the whole `slot run` (its argv as
 /// `"$@"`, never spliced into the script), forwards TERM to it, and writes the
@@ -939,7 +968,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         );
     }
     // A detached worker is not under the Bash tool's kill: its wait keeps the
-    // 1800 s it was started with (ADR-0028).
+    // ceiling it was started with, 3600 s by default (ADR-0028).
     let worker = std::env::var_os(DETACHED_ENV).is_some();
     if let Some(wait) = max_wait.filter(|w| !worker && w.as_secs() > MAX_FOREGROUND_WAIT) {
         return usage_error_hint(
@@ -1028,12 +1057,13 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             return spawn_and_say(program, rest, Launch::Unqueued, Some(jobs), &label, watch);
         }
     };
-    // `--wait` is the only bound (ADR-0022, amended 2026-11-28): a long
-    // wait in a full line keeps its place instead of ending on a stall.
-    let bounds = greenharness_slots::WaitBounds {
-        window: None,
-        ceiling: max_wait,
-    };
+    // A foreground wait's only bound is `--wait` (ADR-0022, amended
+    // 2026-11-28); a detached worker also ends on a stalled line (f70).
+    let (bounds, stall_warning) =
+        wait_bounds(worker, max_wait, std::env::var(STALL_ENV).ok().as_deref());
+    if let Some(warning) = stall_warning {
+        say_err(&format!("{BIN}: {warning}"));
+    }
     let mut last_said: Option<Instant> = None;
     let mut polls: u64 = 0;
     // What the last poll said held this wait, for the row of a wait that ends.
@@ -1111,7 +1141,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                 None,
                 last_why.as_deref(),
             );
-            let message = end_message(&end, max_wait);
+            let message = end_message(&end, max_wait, worker);
             say_err(&format!("{BIN}: {message}"));
             let detail = format!("{{\"message\":\"{}\"}}", crate::json::escape(&message));
             return match end {
@@ -1129,7 +1159,8 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                     }
                     .finish()
                 }
-                // `Stalled` cannot happen with no window; it still exits 75.
+                // A detached worker's stalled line, or the ceiling: the host
+                // is busy, so both exit 75 and print the foreground rerun.
                 greenharness_slots::LineEnd::Stalled { .. }
                 | greenharness_slots::LineEnd::Ceiling { .. } => {
                     say_err(&format!(
@@ -1190,10 +1221,11 @@ fn spawn_and_say(
     code
 }
 
-/// Why a `slot run` wait ended, in one line under 80 columns.
-fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration) -> String {
+/// Why a `slot run` wait ended, in one line under 80 columns. A worker's
+/// ceiling at [`DETACHED_MAX_WAIT`] says it was the default.
+fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration, worker: bool) -> String {
     match end {
-        // Cannot happen with no window (ADR-0022); kept so the match stays exhaustive.
+        // Only a detached worker has a window (f70).
         greenharness_slots::LineEnd::Stalled { window, .. } => {
             format!(
                 "no progress in the host slot line for {}s",
@@ -1201,7 +1233,15 @@ fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration) -> String 
             )
         }
         greenharness_slots::LineEnd::Ceiling { .. } => {
-            format!("no host slot within --wait {}s", max_wait.as_secs())
+            let default = if worker && max_wait == DETACHED_MAX_WAIT {
+                " (detached default)"
+            } else {
+                ""
+            };
+            format!(
+                "no host slot within --wait {}s{default}",
+                max_wait.as_secs()
+            )
         }
         greenharness_slots::LineEnd::PollFailed { error } => {
             format!("the host slot queue failed while queued: {error}")
@@ -1913,6 +1953,197 @@ fn queue_json(job: &greenharness_slots::QueuedJob, now_ms: u128) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    /// A clock the test moves by hand: monotonic time and wall milliseconds.
+    struct HandClock {
+        monotonic: std::cell::Cell<Duration>,
+        wall_ms: std::cell::Cell<u128>,
+    }
+
+    #[cfg(unix)]
+    impl greenharness_slots::LineClock for HandClock {
+        fn monotonic(&self) -> Duration {
+            self.monotonic.get()
+        }
+
+        fn wall_ms(&self) -> u128 {
+            self.wall_ms.get()
+        }
+    }
+
+    #[cfg(unix)]
+    /// A wall time the slot directory's `admitted-at` stamp starts at.
+    const WALL0: u128 = 1_700_000_000_000;
+
+    #[cfg(unix)]
+    /// A slot directory with its one slot held and a waiter behind it, the
+    /// last admission stamped at [`WALL0`]. The lease keeps the slot held.
+    fn a_full_line(
+        tag: &str,
+    ) -> (
+        std::path::PathBuf,
+        greenharness_slots::Lease,
+        greenharness_slots::Waiter,
+    ) {
+        use greenharness_slots::{Holder, Sizing, WaitBounds, Waiter};
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("greengate-slotcmd-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover from an earlier run
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let holder =
+            Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "holder")).unwrap();
+        let bounds = WaitBounds {
+            window: None,
+            ceiling: Duration::from_secs(5),
+        };
+        let held = greenharness_slots::wait_in_line_paced(
+            holder,
+            bounds,
+            |_| {},
+            |_| ControlFlow::<()>::Continue(()),
+        )
+        .expect("an empty line admits the first waiter");
+        std::fs::write(dir.join("admitted-at"), WALL0.to_string()).unwrap();
+        let waiter =
+            Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "waiter")).unwrap();
+        (dir, held, waiter)
+    }
+
+    #[cfg(unix)]
+    /// Waits `waiter` on a hand clock moved 10 s a pause. When `admit_every`
+    /// is set, the pause stamps an admission elsewhere that often. Returns how
+    /// the wait ended and the longest time it was still waiting.
+    fn wait_by_hand(
+        dir: &std::path::Path,
+        waiter: greenharness_slots::Waiter,
+        bounds: greenharness_slots::WaitBounds,
+        admit_every: Option<u64>,
+    ) -> (greenharness_slots::LineEnd, Duration) {
+        let clock = HandClock {
+            monotonic: std::cell::Cell::new(Duration::ZERO),
+            wall_ms: std::cell::Cell::new(WALL0),
+        };
+        let mut waited = Duration::ZERO;
+        let ended = greenharness_slots::wait_in_line_clocked(
+            waiter,
+            bounds,
+            &clock,
+            |_| {},
+            |_| {
+                waited = clock.monotonic.get();
+                let now = clock.monotonic.get() + Duration::from_secs(10);
+                clock.monotonic.set(now);
+                clock.wall_ms.set(WALL0 + now.as_millis());
+                if admit_every.is_some_and(|every| now.as_secs() % every == 0) {
+                    std::fs::write(dir.join("admitted-at"), clock.wall_ms.get().to_string())
+                        .unwrap();
+                }
+                ControlFlow::<()>::Continue(())
+            },
+        );
+        match ended {
+            Err(greenharness_slots::Ended::Line(end)) => (end, waited),
+            Err(greenharness_slots::Ended::Caller(())) => panic!("the pause never breaks"),
+            Ok(_) => panic!("the slot is held: nothing may be admitted"),
+        }
+    }
+
+    /// f70: a detached worker's line that does not move (the slot held, no
+    /// admission anywhere, no change of place) ends on the stall at 300 s.
+    #[test]
+    #[cfg(unix)]
+    fn a_detached_worker_ends_on_a_stalled_line() {
+        let (dir, _held, waiter) = a_full_line("stalled");
+        let (bounds, warning) = wait_bounds(true, DETACHED_MAX_WAIT, None);
+        assert_eq!(warning, None);
+        match wait_by_hand(&dir, waiter, bounds, None) {
+            (greenharness_slots::LineEnd::Stalled { window, .. }, waited) => {
+                assert_eq!(window, Duration::from_secs(300));
+                assert!(waited < Duration::from_secs(300), "{waited:?}");
+            }
+            (other, _) => panic!("expected a stall, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    /// f70: a moving line (an admission elsewhere every minute) keeps a
+    /// detached worker waiting past the old 1800 s, to its 3600 s bound.
+    #[test]
+    #[cfg(unix)]
+    fn a_detached_worker_waits_past_1800_s_while_the_line_moves() {
+        let (dir, _held, waiter) = a_full_line("moving");
+        let (bounds, _) = wait_bounds(true, DETACHED_MAX_WAIT, None);
+        match wait_by_hand(&dir, waiter, bounds, Some(60)) {
+            (greenharness_slots::LineEnd::Ceiling { waited }, last) => {
+                assert!(waited >= DETACHED_MAX_WAIT, "{waited:?}");
+                assert!(last > Duration::from_secs(1800), "{last:?}");
+            }
+            (other, _) => panic!("expected the 3600 s bound, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    /// f70: a worker's own `--wait` shorter than the window ends at that
+    /// ceiling, never on a stall; a bad seam value is 300 s and a warning.
+    #[test]
+    #[cfg(unix)]
+    fn a_short_detached_wait_ends_at_its_ceiling_and_a_bad_seam_warns() {
+        let (dir, _held, waiter) = a_full_line("short");
+        let (bounds, _) = wait_bounds(true, Duration::from_secs(200), None);
+        match wait_by_hand(&dir, waiter, bounds, None) {
+            (greenharness_slots::LineEnd::Ceiling { waited }, _) => {
+                assert!(waited >= Duration::from_secs(200), "{waited:?}");
+            }
+            (other, _) => panic!("expected the ceiling, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
+        let (bounds, warning) = wait_bounds(true, DETACHED_MAX_WAIT, Some("abc"));
+        assert_eq!(bounds.window, Some(Duration::from_secs(300)));
+        assert!(warning.is_some_and(|w| w.contains(STALL_ENV)));
+        let (bounds, _) = wait_bounds(true, DETACHED_MAX_WAIT, Some("2"));
+        assert_eq!(bounds.window, Some(Duration::from_secs(2)));
+    }
+
+    /// A foreground wait has no stall window and ignores the seam (t21).
+    #[test]
+    fn a_foreground_wait_has_no_stall_window() {
+        let (bounds, warning) = wait_bounds(false, Duration::from_secs(90), Some("abc"));
+        assert_eq!(bounds.window, None);
+        assert_eq!(bounds.ceiling, Duration::from_secs(90));
+        assert_eq!(warning, None);
+    }
+
+    /// The two ends a worker can reach read differently; only a ceiling at
+    /// the detached default says so, and each fits in 80 columns.
+    #[test]
+    fn a_workers_end_lines_say_which_end() {
+        use greenharness_slots::LineEnd;
+        let stalled = LineEnd::Stalled {
+            window: Duration::from_secs(300),
+            position: 1,
+        };
+        let ceiling = LineEnd::Ceiling {
+            waited: DETACHED_MAX_WAIT,
+        };
+        let stall = end_message(&stalled, DETACHED_MAX_WAIT, true);
+        let bound = end_message(&ceiling, DETACHED_MAX_WAIT, true);
+        assert_eq!(stall, "no progress in the host slot line for 300s");
+        assert_eq!(bound, "no host slot within --wait 3600s (detached default)");
+        assert_eq!(
+            end_message(&ceiling, Duration::from_secs(1), true),
+            "no host slot within --wait 1s"
+        );
+        assert_eq!(
+            end_message(&ceiling, DETACHED_MAX_WAIT, false),
+            "no host slot within --wait 3600s"
+        );
+        for line in [stall, bound] {
+            assert!(format!("{BIN}: {line}").len() < 80, "{line}");
+        }
+    }
+
     fn rerun(weight: u32, secs: u64, words: &[&str]) -> String {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let (program, rest) = args.split_first().unwrap();
@@ -1926,7 +2157,7 @@ mod tests {
     }
 
     /// The rerun line carries `--weight` and `--wait` only when they differ,
-    /// drops a worker's 1800 s, and quotes what a shell would split.
+    /// drops a worker's 3600 s, and quotes what a shell would split.
     #[test]
     fn the_rerun_line_is_the_command_as_run() {
         assert_eq!(
@@ -1941,7 +2172,10 @@ mod tests {
             rerun(1, 570, &["true"]),
             "greengate slot run --wait 570 -- true"
         );
-        assert_eq!(rerun(1, 1800, &["true"]), "greengate slot run -- true");
+        assert_eq!(
+            rerun(1, DETACHED_MAX_WAIT.as_secs(), &["true"]),
+            "greengate slot run -- true"
+        );
         assert_eq!(
             rerun(1, 90, &["sh", "-c", "a b; $x", "it's", "", "new\nline"]),
             "greengate slot run -- sh -c 'a b; $x' 'it'\\''s' '' 'new\nline'"
