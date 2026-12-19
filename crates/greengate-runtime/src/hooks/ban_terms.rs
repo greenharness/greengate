@@ -1056,7 +1056,20 @@ pub fn scan(file: &str, content: &str, hook_name: &str) -> Vec<Finding> {
         // The offset is into the BLANKED text, whose length and line count
         // match the original — that equivalence is maintained by `blank_*`
         // precisely so a position found here is valid there.
-        if let Some(at) = (term.locate)(&(term.blank)(content), content) {
+        let blanked = (term.blank)(content);
+        if let Some(at) = (term.locate)(&blanked, content) {
+            // A blanker writes one char per char, so a multi-byte char it
+            // blanked makes the blanked text shorter in bytes: map the offset
+            // through the char count to stay valid (and on a boundary) in
+            // `content`.
+            let at = if blanked.len() == content.len() {
+                at
+            } else {
+                content
+                    .char_indices()
+                    .nth(blanked[..at].chars().count())
+                    .map_or(content.len(), |(i, _)| i)
+            };
             findings.push(
                 Finding::new(
                     NAME,
@@ -1546,6 +1559,16 @@ mod skip_terms {
     }
 
     #[test]
+    fn a_finding_after_a_multi_byte_comment_is_on_its_own_line() {
+        let src = "/*ééé*/ fn f(t: &T) {}\n#[test]\nfn a() { eprintln!(\"skip\"); return; }\n";
+        let f = scan("a.rs", src, "other");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].line, Some(3));
+        let go = scan("a_test.go", "/*ééé*/\nt.Skip()\n", "other");
+        assert_eq!(go[0].line, Some(2));
+    }
+
+    #[test]
     fn go_skip_needs_a_testing_receiver_and_a_call() {
         assert!(go_skip("t.Skip(\"x\")").is_some());
         assert!(go_skip("tb.SkipNow()").is_some());
@@ -1563,9 +1586,9 @@ mod skip_terms {
         assert!(t("#[test]\nfn a() { eprintln!(\"ran\"); return; }").is_none());
         assert!(t("fn a() { eprintln!(\"skipped\"); return; }").is_none());
         // a multi-byte char in a comment above, and a brace-form macro before
-        assert!(
-            t("#[test]\n// café\nfn a() { println!{\"x\"}; eprintln!(\"skipped\"); return; }")
-                .is_some()
-        );
+        assert!(t(
+            "#[test]\n// café\nfn a() { eprintln!{\"x\"}; eprintln!(\"skipped\"); return; }"
+        )
+        .is_some());
     }
 }
