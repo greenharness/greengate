@@ -1,0 +1,16 @@
+greengate-provenance-v1
+commit d17c7e4cab96d5eeda9114faeb3a5cfcf63deb32
+tree 4291729d597d1abdddadee29bcb80327c54baec4
+canon f64091ba68bb77d62534f8ae2520682e8243d49d
+patch 7ba8fdb6f60d9dc983b2bf540dceba6c31a9e2da
+plan docs/plans/2026-12-19-skipped-tests-fail-in-ci.md fc958887f11b38a17c3a292eb1ba88d399ba9e3311de43350d5698b0351ffd46
+review reviewed 46ab68faff880f91d76a6537a94a60d6a8eae015dbc47876c3f7ba85c27a2f80
+preview not-required
+producer greenbelay 6.33.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAgPnIdERMFjis+BxN3uXxIY82djpxWgh7fSefuV4CJW
+0hBNHbqTt6jZzM/XIwd1sMqcKBNg2jhPG5gteHtP2PDw==
+-----END SSH SIGNATURE-----
