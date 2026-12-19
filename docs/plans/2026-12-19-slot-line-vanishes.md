@@ -22,4 +22,6 @@ with its next dependency bump.
 
 ## Verification
 
-`cargo test -p greenharness-slots`.
+`cargo test -p greenharness-slots` (all pass, 2026-12-19): `a_waiter_rejoins_a_line_whose_directory_vanished` (one waiter, directory removed, next poll is granted in a fresh line) and `two_waiters_both_rejoin_a_line_made_again` (two waiters, directory removed; the first poll makes it again and is granted, the second sees a different `queue/` inode, rejoins and waits instead of erroring).
+
+A waiter records the inode of `queue/` at join; a missing or different one means its ticket is gone. Slots held in the removed directory keep flocks on unlinked files, so the cap may be exceeded until they finish; accepted.

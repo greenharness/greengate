@@ -849,6 +849,10 @@ pub struct Waiter {
     key: (u64, u64),
     /// The ticket's open, flocked file, while this waiter is in the queue.
     ticket: Option<File>,
+    /// The (dev, inode) of `queue/` when the ticket was made: a directory made
+    /// again by another process has a different one, and this waiter's ticket
+    /// is not in it.
+    queue_key: Option<(u64, u64)>,
     /// The reason of the last poll that did not admit this waiter, and when
     /// it said so: the time since then is waited under that reason.
     last_reason: Option<(Instant, WaitReason)>,
@@ -894,6 +898,7 @@ impl Waiter {
             ));
         }
         let (file, key) = join_queue(dir, &id, &holder)?;
+        let queue_dir = dir.join("queue");
         Ok(Waiter {
             dir: dir.to_path_buf(),
             sizing,
@@ -903,6 +908,7 @@ impl Waiter {
             id,
             key,
             ticket: Some(file),
+            queue_key: platform::path_key(&queue_dir),
             last_reason: None,
             waited_by: WaitedBy::default(),
         })
@@ -1054,13 +1060,21 @@ impl Waiter {
     /// make it again and take a ticket at the back, since the old line went
     /// with it. A directory that cannot be made again is the poll's error.
     fn rejoin_if_line_vanished(&mut self) -> io::Result<()> {
-        if self.ticket.is_none() || self.dir.join("queue").symlink_metadata().is_ok() {
+        let queue = self.dir.join("queue");
+        // Gone, or made again by another process (a different inode): either
+        // way this waiter's ticket went with the old directory.
+        let vanished = match queue.symlink_metadata() {
+            Err(_) => true,
+            Ok(_) => self.queue_key.is_some() && platform::path_key(&queue) != self.queue_key,
+        };
+        if self.ticket.is_none() || !vanished {
             return Ok(());
         }
         safe_dir(&self.dir).map_err(io::Error::other)?;
         let (file, key) = join_queue(&self.dir, &self.id, &self.holder)?;
         self.ticket = Some(file);
         self.key = key;
+        self.queue_key = platform::path_key(&queue);
         Ok(())
     }
 
@@ -2653,11 +2667,21 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         let answer = waiter.poll_with(idle(now_ms())).unwrap();
         assert!(matches!(answer, Poll::Granted(_)), "alone in a fresh line");
-        let mut again = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "b")).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        // The dir is gone while `again` waits: its next poll recreates it.
-        assert!(again.poll_with(idle(now_ms())).is_ok());
         assert!(dir.join("queue").is_dir());
+    }
+
+    /// Two waiters, the directory removed under both: the first poll makes it
+    /// again, and the second waiter still finds the line is not its own.
+    #[test]
+    fn two_waiters_both_rejoin_a_line_made_again() {
+        let dir = scratch("vanished2");
+        let mut a = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "a")).unwrap();
+        let mut b = Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "b")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let first = a.poll_with(idle(now_ms())).unwrap();
+        assert!(matches!(first, Poll::Granted(_)), "first in the new line");
+        let second = b.poll_with(idle(now_ms())).unwrap();
+        assert!(matches!(second, Poll::Waiting(_)), "{second:?}");
     }
 
     /// A lease that waited on a full host carries the time it waited, and a
