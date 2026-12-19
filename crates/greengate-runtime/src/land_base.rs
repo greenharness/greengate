@@ -291,7 +291,7 @@ fn run_git_with(
     stdin: Option<&[u8]>,
     deadline: Instant,
 ) -> Ran {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::process::Stdio;
     if deadline <= Instant::now() {
         return Ran::TimedOut;
@@ -317,13 +317,12 @@ fn run_git_with(
         });
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    if let Some(mut out) = child.stdout.take() {
+    if let Some(out) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            let read = out.read_to_end(&mut bytes);
-            drop(read);
-            let sent = tx.send(bytes);
-            drop(sent);
+            let cap = u64::try_from(MAX_ANSWER_BYTES).unwrap_or(u64::MAX);
+            let _ = out.take(cap).read_to_end(&mut bytes); // reason: a short read is a short answer
+            let _ = tx.send(bytes); // reason: the receiver gave up at the deadline
         });
     }
     loop {
