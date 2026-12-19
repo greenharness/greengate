@@ -1,1 +1,0 @@
-`greengate ship` with no argument on a branch that has no pull request now exits 3 (unknown target, ADR-0114) instead of 1, with `--json` status `unknown`. A lookup that fails for any other reason (credentials, network, an unreadable list, a detached HEAD) still exits 1. Callers that treat 1 as "no pull request" must handle 3.

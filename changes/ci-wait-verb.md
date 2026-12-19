@@ -1,1 +1,0 @@
-`greengate ci wait (--pr N | --sha S | --run ID) [--wait SECONDS] [--json]` waits for a CI run, or a commit's checks, on GitHub and Forgejo under the shared wait contract (cap 540 s, refused above 570); exits 0 passed, 10 red (names the failing job), 11 blocked, 75 pending at the cap (last stderr line `rerun: <command>`), 3 not found, 1 environment, 2 usage.

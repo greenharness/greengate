@@ -1,1 +1,0 @@
-`greengate ship --wait` keeps the whole verb under the Bash tool's 600 s: the pre-merge re-read and the merge request start only while their forge calls (25 s each, with the verify read) still fit before 595 s. When no room is left the verb ends 75, nothing merged, with `rerun: greengate ship <pr>`; the rerun finds the checks green and merges. Every other exit is unchanged.
