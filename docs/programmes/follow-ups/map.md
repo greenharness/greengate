@@ -29,6 +29,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f69 skipped tests fail in CI](f69-skipped-tests-fail-in-ci-rust-go.md): `ban_terms` refuses a raw Go test skip (`t.Skip(`, `t.Skipf(`, `t.SkipNow(`) and a Rust print-and-return skip in test code; the convention is ADR-0117 (`code.test-skip-in-ci`), helpers in `docs/test-skips.md`. greengate#764, unreleased.
 - [f33 release version drift](f33-release-guard-version-drift.md): `scripts/check-release-versions.py` exits 1 when `Cargo.toml` and `greenharness.toml` versions differ; `make lint` and CI's `rust` job run it and its drifted-fixture test. The `## v<version>` CHANGELOG heading stays with the release guard (it does not exist before the release is cut). greengate#747, merged 2026-12-16.
 - [f71 bare early return](f71-bare-early-return-skip-unseen.md): a bare early `return` in a Rust or Go test stays with review; `ban_terms` does not refuse it, since it reads blanked text and cannot tell a guard clause from a silent skip. No code change; `docs/test-skips.md` gives the reason beside its "not seen" note. greengate#766, merged 2026-12-19.
+- [f72 holds-until clause](f72-spawn-budget-holds-until.md): the `27 -> 29` comment in `crates/greengate/tests/it/spawn_budget.rs` carries a `holds-until:` clause (terms sharing a language share one `git diff -G` prefilter; the budget then returns to 27), in ADR-0020's form; the value stays 29. greengate#772, merged 2026-12-19.
 
 ## Handoff
 
