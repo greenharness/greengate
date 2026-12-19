@@ -94,14 +94,25 @@ installed.
 
 2026-12-18: t41 closed (not met; follow-ups f70 here and greenbelay t74).
 
-Held, with reasons: one week-after count, due 2026-12-18 because it needs
-seven days of relais run events after its install.
+2026-12-19, drained: nothing runs and nothing is ready. Every ticket is closed
+except t43, which is open, not ready, and past its due date (2026-12-18).
+
+Held, with reasons: one week-after count. It needs seven days of relais run
+events after its install (relais v0.108.0, installed 2026-12-11), and the
+drain did not dispatch it. Its answer is still owed: the count, the one line
+per remaining exhausted run with its `waiting_for_slot` class, and a verdict
+on relais against the Destination.
 
 - t43-count-relais-exhausted-after-0-108: counts relais
   `admission_wait_exhausted` blocks a week after relais v0.108.0 (installed
   2026-12-11).
 
-The map stays `approved`; it closes when t43 is filed. Two follow-ups
+The map stays `approved`; it closes when t43 is filed. No follow-ups were filed
+on this drain.
+
+Steps left to the person: decide whether t43 is run now (a session can take
+it on request; the data is already past seven days) or re-scheduled. Nothing
+else. Two follow-ups
 outside the Destination went to the decisions follow-ups programme (npm's
 publish step reads a Sigstore 500 as a lost version; a worktree sweep removed
 a live ticket's worktree). `waits.jsonl` lives under
