@@ -896,8 +896,10 @@ impl Waiter {
                 sizing.cap_for(machine.cores),
             ));
         }
-        let (file, key) = join_queue(dir, &id, &holder)?;
+        // The handle first: a directory made again between the two is then
+        // seen as stale, never taken for the one the ticket is in.
         let queue_handle = File::open(dir.join("queue")).ok(); // best-effort: no handle, no rejoin
+        let (file, key) = join_queue(dir, &id, &holder)?;
         Ok(Waiter {
             dir: dir.to_path_buf(),
             sizing,
@@ -1072,10 +1074,11 @@ impl Waiter {
             return Ok(());
         }
         safe_dir(&self.dir).map_err(io::Error::other)?;
+        let handle = File::open(self.dir.join("queue")).ok(); // best-effort: see `new_in_on`
         let (file, key) = join_queue(&self.dir, &self.id, &self.holder)?;
         self.ticket = Some(file);
         self.key = key;
-        self.queue_handle = File::open(self.dir.join("queue")).ok(); // best-effort: see `new_in_on`
+        self.queue_handle = handle;
         Ok(())
     }
 
