@@ -115,7 +115,18 @@ on this drain.
 slot line vanishing under four waiting runs at 00:13Z; the map stays
 `approved` until t45 closes.
 
-- t45-relais-slot-line-vanishes: ready, afk, repo relais.
+- t45-relais-slot-line-vanishes: open, afk, repo relais.
+
+2026-12-19, drained again: nothing runs and nothing is ready. Every ticket is
+closed except t45, which is open and not ready, and the drain did not dispatch
+it. Done since the last drain: t43 closed (#774; the fix holds for relais) and
+t45 filed.
+
+Held, with reasons: t45 owes the cause of the host slot line directory
+vanishing at 2026-12-19 00:13Z under four waiting relais runs (what removed
+`/tmp/greenharness-slots-501`), and a relais fix (retry or recreate the line)
+or a fix of the remover. No machine step is left unfiled and no hitl ticket
+is needed. The map stays `approved` until t45 closes.
 
 Two follow-ups
 outside the Destination went to the decisions follow-ups programme (npm's
