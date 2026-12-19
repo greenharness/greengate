@@ -205,7 +205,7 @@ rebase and the same review.
 ## Phases
 
 - [x] Phase 1 — decision record before code (`cli.compat.interface-is-public`): `adr/0029-land-refuses-a-branch-behind-its-base.md` (greengate ADR-0029, local to this repository,: 0027 is taken on the t11 branch, and the corpus ADR-0029 is a different record), `adr/HEADS.md`.
-- [ ] Phase 2 (after greenbelay's `2026-12-18-guard-judges-conditional-land-refusals` is released and installed) — base check and carry fact: `crates/greengate-runtime/src/land.rs` (a pure `base_verdict` over the git answers, its call before `prestage`, `dry_run_branch`), `crates/greengate-runtime/src/land_outcomes.rs` (JSON `base`, `behind`, `conflicts`, `carry`, `lease_reason`), `crates/greengate-runtime/src/land_detach.rs` (a detached land refuses at launch, before the worker starts).
+- [x] Phase 2 (after greenbelay's `2026-12-18-guard-judges-conditional-land-refusals` is released and installed) — base check and carry fact: `crates/greengate-runtime/src/land.rs` (a pure `base_verdict` over the git answers, its call before `prestage`, `dry_run_branch`), `crates/greengate-runtime/src/land_outcomes.rs` (JSON `base`, `behind`, `conflicts`, `carry`, `lease_reason`), `crates/greengate-runtime/src/land_detach.rs` (a detached land refuses at launch, before the worker starts).
 - [ ] Phase 3 (its own release, shipped only after a week of Phase 2 journal data) — the re-land of the land's own rebase: `crates/greengate-runtime/src/land.rs` (a pure reflog-includes test, the automatic lease in plain mode, a pre-`prestage` refusal for a foreign remote tip).
 - [ ] Phase 4 — advisory wording: `crates/greengate-runtime/src/hooks/pull_rebase.rs`, with a test in `crates/greengate/tests/it/pull_rebase.rs` that it names `git rebase` and not `git merge`.
 - [ ] Phase 5 — tests and docs: `crates/greengate/tests/it/flows/land.rs`, `crates/greengate/tests/it/land.rs`, `docs/coding-flow.md`, `README.md`, `changes/land-refuses-branch-behind-base.md`.
@@ -217,42 +217,42 @@ Each row is a test in `tests/it/flows/land.rs` against a bare `origin`. The
 fixture is the probe above: `map.md` with seven lines, and the branch
 changes line 5.
 
-- Refusal contract: `behind-base` and `foreign-tip` refusals, real and dry run, carry `pushed` and `dst == refs/heads/<branch>`; the same fixture with and without `--force` answers for the mode given → _observed at F2_.
-- JSON compatibility: greenbelay's `resolve_for` parser reads the dry-run JSON for the refused, skipped (`behind: null`) and lease-rebased cases with no error, and ignores unknown fields → _observed at F2_.
+- Refusal contract: `behind-base` and `foreign-tip` refusals, real and dry run, carry `pushed` and `dst == refs/heads/<branch>`; the same fixture with and without `--force` answers for the mode given → `behind-base`: `assert_behind_refusal` on the real land, its dry run, `--force` and `--dry-run --force` (`lease: true`), all exit 1 with `pushed`, `dst == refs/heads/feat`, `base == origin/main` (observed 2026-12-19). `foreign-tip`: Phase 3, not run.
+- JSON compatibility: greenbelay's `resolve_for` parser reads the dry-run JSON for the refused, skipped (`behind: null`) and lease-rebased cases with no error, and ignores unknown fields → greenbelay 6.35.0's `land::tests` parse greengate's refused, skipped (`behind: null`) and rebased shapes with unknown fields (`greengates_skipped_and_rebased_shapes_and_unknown_fields_parse`, released 2026-12-19); not run against this binary.
 - Behind and conflicting: `main` changes line 5, and the branch is not on
   the remote. `greengate land --json` → exit 1, `conflicts ==
   ["map.md"]`, `carry == "unknown"`, `next == ["git rebase origin/main",
   "greengate land"]`, the bare repository has no `feat`, and no rehearsal
-  record was written → _observed at F2_.
+  record was written → `a_conflicting_base_refuses_before_the_gates_and_the_dry_run_agrees`: exit 1, `conflicts == ["map.md"]`, `carry == "unknown"`, no `feat` on origin, no rehearsal record, one journal line; `next` ends `greengate land --force` until Phase 3 (observed 2026-12-19).
 - Behind and clean, context moved: `main` changes line 3 → exit 1,
-  `conflicts == []`, `carry == "no"` naming `map.md` → _observed at F2_.
+  `conflicts == []`, `carry == "no"` naming `map.md` → `context_moved_next_to_the_branch_reads_carry_no` passed (observed 2026-12-19).
 - Behind and clean, far away: `main` adds an unrelated file → exit 1,
-  `carry == "yes"` → _observed at F2_.
+  `carry == "yes"` → `an_unrelated_change_on_the_base_reads_carry_yes` passed (observed 2026-12-19).
 - Behind and a rule file moved: `main` changes `AGENTS.md` → `carry ==
-  "no"` naming `AGENTS.md` → _observed at F2_.
-- Behind and a pack-only change: `main` changes only `.adr/packs/x` → `carry == "no"` naming `.adr/packs/x` (until f428) → _observed at F2_.
+  "no"` naming `AGENTS.md` → `a_moved_rule_file_reads_carry_no_and_names_it` passed (observed 2026-12-19).
+- Behind and a pack-only change: `main` changes only `.adr/packs/x` → `carry == "no"` naming `.adr/packs/x` (until f428) → the same test's second case passed (observed 2026-12-19).
 - Dry run in the conflicting state: `land --dry-run --json` →
   `status: "refused"`, the same `conflicts`, and no fetch (the
-  remote-tracking ref is unchanged) → _observed at F2_.
-- Stale tracking ref: `main` moves on the remote without a fetch in the fixture; `land --dry-run --json` says up to date, and the real land refuses before pushing → _observed at F2_.
-- Detached re-land after a rebase: `land --detach` the branch, move `main`, rebase, `greengate land --detach` (no flag) → exit 0, the remote is the pinned new sha → _observed at F2_.
+  remote-tracking ref is unchanged) → in the conflicting test: refused, same conflicts, tracking ref unchanged, no journal line (observed 2026-12-19).
+- Stale tracking ref: `main` moves on the remote without a fetch in the fixture; `land --dry-run --json` says up to date, and the real land refuses before pushing → in the conflicting test: the dry run on the stale ref says would-land, the real land fetches and refuses (observed 2026-12-19).
+- Detached re-land after a rebase: `land --detach` the branch, move `main`, rebase, `greengate land --detach` (no flag) → Phase 3, not run.
 - Up to date → exit 0, the remote branch is the pushed sha, `behind == 0`
-  → _observed at F2_.
+  → `a_branch_that_is_up_to_date_lands_and_says_behind_zero` passed (observed 2026-12-19).
 - Rebased re-land: land `feat`, move `main`, `git rebase origin/main`,
   `greengate land` (no flag) → exit 0, the remote is the new sha, `lease_reason ==
-  "rebased"` → _observed at F2_.
+  "rebased"` → Phase 3, not run.
 - Foreign tip: push another commit to `origin/feat` from a second clone,
   then `greengate land` → exit 1 before the gates, the remote is unchanged,
-  `next[0] == "git fetch origin feat"` → _observed at F2_.
+  `next[0] == "git fetch origin feat"` → Phase 3, not run.
 - Detached: the conflicting state with `greengate land --detach --json` →
-  exit 1 at launch, no worker started → _observed at F2_.
+  exit 1 at launch, no worker started → in the conflicting test: exit 1, `next` keeps `--detach`, no receipt (observed 2026-12-19).
 - Unreachable base fetch: the fetch URL points to a missing path, the
   `pushurl` still works → the skip line, and the land goes on →
-  _observed at F2_.
-- Pipe: `greengate land --json | head -c1` in the refused state exits without a SIGPIPE panic or an `EPIPE` message, stdout stays one JSON document, and all diagnostics stay on stderr → _observed at F2_.
-- Carry timeout: a stubbed git that sleeps past 10 s → `carry == "unknown"`, and the refusal still exits 1 → _observed at F2_.
+  `a_fetch_that_fails_skips_the_check_and_the_land_goes_on` passed (observed 2026-12-19).
+- Pipe: `greengate land --json | head -c1` in the refused state exits without a SIGPIPE panic or an `EPIPE` message, stdout stays one JSON document, and all diagnostics stay on stderr → `a_refusal_read_through_a_closed_pipe_is_quiet`: read end closed before the write, no panic or EPIPE text, SIGPIPE or exit 1; open pipe gives one JSON line (observed 2026-12-19).
+- Carry timeout: a stubbed git that sleeps past 10 s → `carry == "unknown"`, and the refusal still exits 1 → `a_carry_that_outlasts_its_timeout_reads_unknown_and_still_refuses` passed (observed 2026-12-19).
 - Unit: `base_verdict` over hand-written git answers (ancestor yes or no;
-  merge-tree exit 0, 1 or 129; a path with a space; patch-ids equal or not; rule paths moved or not; the reflog missing (exit 128, read as foreign) or empty; the PUSH_AGAIN retry keeps the lease) gives each verdict and `carry` value → _observed at F2_.
+  merge-tree exit 0, 1 or 129; a path with a space; patch-ids equal or not; rule paths moved or not; the reflog missing (exit 128, read as foreign) or empty; the PUSH_AGAIN retry keeps the lease) gives each verdict and `carry` value → `land_base::tests` (ancestor, merge-tree 0/1/129, a space, patch-ids, rule paths) passed, 50 land unit tests in all (observed 2026-12-19); the reflog and lease cases are Phase 3, not run.
 
 ## Measure after release
 
@@ -293,6 +293,13 @@ changes line 5.
    setting.** Every repository merges through step 1d, so a `warn` mode
    would only move the refusal later. Add one when a repository needs it.
 
+## Implementation review
+
+- implementation-review: approve-with-changes, Delta approve-with-changes; flag args, output param, banner, `let _` reasons, pipe and `--force` tests fixed; plan rows recorded here (114k+56k, 100+52 s).
+- backend: approve-with-changes, Delta approve; pipe test, journal failure line fixed; deliberate: no fetch-timeout flow test, two bounded 10 s windows (62k+28k, 68+13 s).
+- lang:rust: approve-with-changes, Delta approve-with-changes; `reason` Option, flag enums, journal inside the refusal; deliberate until Phase 3: typed fetch error, `BaseCheck` enum (46k+28k, 32+10 s).
+- unix, tui, architect: approve-with-changes, Delta approve / approve-with-changes / approve; cycle removed, Phase 3 comment on `--force`; deliberate: the plan's wording (until f428, line widths), git-runner split filed as a follow-up (47k+39k+50k, ~25 s each).
+
 ## Decision log
 
 - 2026-12-18 — Written as a plan only. Per the brief, no `/plan-review` was
@@ -314,6 +321,7 @@ changes line 5.
 - 2026-12-18 — Q1 rider (pack-only refreshes left out of the rules
   fingerprint), Q2 (automatic lease re-land) and Q3 (no setting) decided by
   the agent on the person's instruction to answer the open questions.
+- 2026-12-19 — Phase 2 built in a new module, `crates/greengate-runtime/src/land_base.rs` (the pure `base_verdict` and the bounded git answers), with the refusal text and the journal in `land.rs` and the JSON fields on `Report` there, not in `land_outcomes.rs`: the architect review removed a `land` ⇄ `land_base` import cycle. `--quiet` was added to `land` because the fetch rule names it. The changes fragment rides Phase 2 since the change is user-visible. The relais run ran out of wall time behind the host-slot queue; its candidate was applied by hand and tested through `greengate slot run`.
 
 ## Full reviews (reference)
 
