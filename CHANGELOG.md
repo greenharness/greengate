@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.23.0
+
+`greengate land` (plain, `--force` and `--detach`; not `--tag`) now refuses a branch whose base (`<remote>/HEAD`, `<remote>/main` or `<remote>/master`) is not an ancestor of HEAD, before any gate runs: exit 1, JSON `status: "refused"` and `reason: "behind-base"`, with `pushed`, `dst`, `base`, `behind`, `conflicts` (the paths `git merge-tree` reports), an advisory `carry` (`yes`, `no` or `unknown`: whether the implementation review will carry over the rebase) and `next` (`git rebase <base>`, then `greengate land --force`). The real land fetches the base first and skips the check, with one stderr line (`behind: null`, `base_check: "skipped"`), when it cannot; `--dry-run` never fetches. Each refusal appends a line to `<git-common-dir>/greengate/land-journal.jsonl`. `land` also accepts `--quiet`, which hides the `fetching <base>` progress line (minor).
+
 ## v6.22.0
 
 `greengate ci wait (--pr N | --sha S | --run ID) [--wait SECONDS] [--json]` waits for a CI run, or a commit's checks, on GitHub and Forgejo under the shared wait contract (cap 540 s, refused above 570); exits 0 passed, 10 red (names the failing job), 11 blocked, 75 pending at the cap (last stderr line `rerun: <command>`), 3 not found, 1 environment, 2 usage.
