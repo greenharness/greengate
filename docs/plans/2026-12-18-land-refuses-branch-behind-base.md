@@ -218,7 +218,7 @@ fixture is the probe above: `map.md` with seven lines, and the branch
 changes line 5.
 
 - Refusal contract: `behind-base` and `foreign-tip` refusals, real and dry run, carry `pushed` and `dst == refs/heads/<branch>`; the same fixture with and without `--force` answers for the mode given → `behind-base`: `assert_behind_refusal` on the real land, its dry run, `--force` and `--dry-run --force` (`lease: true`), all exit 1 with `pushed`, `dst == refs/heads/feat`, `base == origin/main` (observed 2026-12-19). `foreign-tip`: Phase 3, not run.
-- JSON compatibility: greenbelay's `resolve_for` parser reads the dry-run JSON for the refused, skipped (`behind: null`) and lease-rebased cases with no error, and ignores unknown fields → greenbelay 6.35.0's `land::tests` parse greengate's refused, skipped (`behind: null`) and rebased shapes with unknown fields (`greengates_skipped_and_rebased_shapes_and_unknown_fields_parse`, released 2026-12-19); not run against this binary.
+- JSON compatibility: greenbelay's `resolve_for` parser reads the dry-run JSON for the refused, skipped (`behind: null`) and lease-rebased cases with no error, and ignores unknown fields → greenbelay 6.35.0's `land::tests` parse greengate's refused, skipped (`behind: null`) and rebased shapes with unknown fields (`greengates_skipped_and_rebased_shapes_and_unknown_fields_parse`, released and installed by Homebrew 2026-12-19); not run against this binary.
 - Behind and conflicting: `main` changes line 5, and the branch is not on
   the remote. `greengate land --json` → exit 1, `conflicts ==
   ["map.md"]`, `carry == "unknown"`, `next == ["git rebase origin/main",
@@ -295,9 +295,9 @@ changes line 5.
 
 ## Implementation review
 
-- implementation-review: approve-with-changes, Delta approve-with-changes; flag args, output param, banner, `let _` reasons, pipe and `--force` tests fixed; plan rows recorded here (114k+56k, 100+52 s).
+- implementation-review: approve-with-changes, Delta approve-with-changes, confirming Delta approve; flag args, output param, banner, `let _` reasons, pipe and `--force` tests fixed; plan rows recorded here (114k+56k+39k, 100+52+41 s).
 - backend: approve-with-changes, Delta approve; pipe test, journal failure line fixed; deliberate: no fetch-timeout flow test, two bounded 10 s windows (62k+28k, 68+13 s).
-- lang:rust: approve-with-changes, Delta approve-with-changes; `reason` Option, flag enums, journal inside the refusal; deliberate until Phase 3: typed fetch error, `BaseCheck` enum (46k+28k, 32+10 s).
+- lang:rust: approve-with-changes, Delta approve-with-changes, confirming Delta approve; `reason` Option, flag enums, journal inside the refusal; deliberate until Phase 3: typed fetch error, `BaseCheck` enum (46k+28k, 32+10 s).
 - unix, tui, architect: approve-with-changes, Delta approve / approve-with-changes / approve; cycle removed, Phase 3 comment on `--force`; deliberate: the plan's wording (until f428, line widths), git-runner split filed as a follow-up (47k+39k+50k, ~25 s each).
 
 ## Decision log
