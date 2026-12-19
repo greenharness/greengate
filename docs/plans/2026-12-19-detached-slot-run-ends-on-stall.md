@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f70-detached-slot-run-ends-on-stall
 repos: [greengate]
 adrs: [ADR-0022, ADR-0028]
@@ -55,19 +55,19 @@ Foreground `slot run` keeps no stall window and waits to its
 
 ## Phases
 
-- [ ] Phase 1 — the worker's bounds and their tests: `crates/greengate-runtime/src/slot_cmd.rs`, `crates/greengate/tests/it/slot_run.rs`, `crates/greengate/src/main.rs`
+- [x] Phase 1 — the worker's bounds and their tests: `crates/greengate-runtime/src/slot_cmd.rs`, `crates/greengate/tests/it/slot_run.rs`, `crates/greengate/src/main.rs`
   - `DETACHED_MAX_WAIT` becomes 3600 s.
-  - A new `fn wait_bounds(worker: bool, max_wait: Duration, stall: Option<&str>) -> (WaitBounds, Option<String>)`:
-    a worker (`GREENGATE_SLOT_DETACHED` set) gets `window: Some(..)` from
+  - A new `fn wait_bounds(caller: Caller, max_wait: Duration, stall: Option<&str>) -> (WaitBounds, Option<String>)`:
+    a worker (`Caller::DetachedWorker`, from `GREENGATE_SLOT_DETACHED`) gets `window: Some(..)` from
     `greenharness_slots::Stall::window_from(stall)` (300 s, or
     `GREENHARNESS_SLOT_STALL_S` as the test seam, its warning printed once);
     a foreground run keeps `window: None`. `run` calls it with
-    `std::env::var("GREENHARNESS_SLOT_STALL_S").ok()`, and prints the returned warning with `say_err`; a foreground run returns `None`. `run` computes `worker` once and shares it with the `--wait` cap check. A unit case covers a bad setting: 300 s plus a warning naming the variable.
+    the variable read with `var_os` and `to_string_lossy` (a non-UTF-8 value warns), and prints the returned warning with `say_err`; a foreground run returns `None`. `run` computes `Caller::here()` once and shares it with the `--wait` cap check. A unit case covers a bad setting: 300 s plus a warning naming the variable.
   - The `Stalled` arm stays exit 75 with the `rerun:` line; its comment and
     `end_message`'s ("cannot happen") are corrected. The journal row already
     records `"end":"stalled"` through `end.end()`.
-  - A worker's `Ceiling` message names the safety bound, not `--wait` (for
-    example "no host slot within 3600s (detached limit)"); both worker end
+  - A worker's `Ceiling` message keeps `no host slot within --wait {n}s` and
+    appends ` (detached default)` only at `DETACHED_MAX_WAIT`; both worker end
     lines stay under 80 columns and the integration test asserts them.
   - The module doc (line 14), the comments at lines 269, 417 and 942, and
     the `--detach` help text in `main.rs` ("max wait 1800") say: a detached
@@ -90,8 +90,8 @@ Foreground `slot run` keeps no stall window and waits to its
     admission, no move) ends `LineEnd::Stalled` at 300 s; a moving line (the
     `admitted-at` stamp rewritten every 60 s of the clock) is still waiting
     past 1800 s and ends `LineEnd::Ceiling` at 3600 s; a foreground run
-    (`worker = false`) has `window: None`.
-  - Integration test in `slot_run.rs`: a detached worker behind a 20 s
+    (`Caller::Foreground`) has `window: None`.
+  - Integration test in `slot_run.rs`: a detached worker behind a 30 s
     holder with `GREENHARNESS_SLOT_STALL_S=2` logs `no progress in the host
     slot line for 2s`, ends `exited 75` while the holder still holds its slot
     (checked by state, not a wall-clock bound), journals
@@ -99,7 +99,7 @@ Foreground `slot run` keeps no stall window and waits to its
     foreground test `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall`
     stays as is. The integration test is the only guard on `run`'s wiring:
     reverting `run` to `window: None` must fail it (checked once).
-- [ ] Phase 2 — the records and docs: `adr/0022-waits-end-on-a-stalled-line.md`, `adr/0028-slot-run-keeps-the-wait-contract.md`, `adr/HEADS.md`, `docs/host-slots.md`, `changes/detached-slot-run-stalls.md`
+- [x] Phase 2 — the records and docs: `adr/0022-waits-end-on-a-stalled-line.md`, `adr/0028-slot-run-keeps-the-wait-contract.md`, `adr/HEADS.md`, `docs/host-slots.md`, `changes/detached-slot-run-stalls.md`
   - Amended in place as t21 did (ADR-0022's 2026-11-28 amendment): ADR-0022's
     `hooks.host-concurrency` choice says a detached worker takes the stall
     rule, with a dated amendment section citing t41's evidence; ADR-0028's
@@ -116,14 +116,27 @@ Foreground `slot run` keeps no stall window and waits to its
 
 ## Verification
 
-| Check | Input | Expected |
-|---|---|---|
-| unit | `cargo test -p greengate-runtime slot_cmd` | stalled ends at 300 s; moving line passes 1800 s and ends at 3600 s; a worker with `--wait 200` ends `Ceiling` at 200 s; a bad seam value gives 300 s and a warning; foreground has no window; the stalled and ceiling messages differ |
-| integration | `cargo test -p greengate --test it slot_run::a_detached` | stalled worker logs the stall line, `exited 75`, `"end":"stalled"`; reverting `run` to `window: None` makes it fail; `cargo test -p greengate --test it slot_run` shows `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` passing |
-| piloted | real `greengate slot run --detach` behind a held slot with `GREENHARNESS_SLOT_STALL_S=3` | log ends `slot run exited 75` after about 3 s with the stall line |
+| Check | Input | Expected | Actual |
+|---|---|---|---|
+| unit | `cargo test -p greengate-runtime slot_cmd` | stalled ends at 300 s; moving line passes 1800 s and ends at 3600 s; a worker with `--wait 200` ends `Ceiling` at 200 s; a bad seam value gives 300 s and a warning; foreground has no window; the stalled and ceiling messages differ | 26 passed, 0 failed, on the final tree (the five new tests among them) |
+| integration | `cargo test -p greengate --test it slot_run::a_detached` | stalled worker logs the stall line, `exited 75`, `"end":"stalled"`; reverting `run` to `window: None` makes it fail; `cargo test -p greengate --test it slot_run` shows `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall` passing | `slot_run`: 36 passed, 0 failed. With `run` reverted to a foreground window, `a_detached_worker_ends_on_a_stalled_line` failed: no exit line in its log within the 30 s deadline, the worker still queued |
+| piloted | real `greengate slot run --detach` behind a held slot with `GREENHARNESS_SLOT_STALL_S=3` | log ends `slot run exited 75` after about 3 s with the stall line | 3 s; the log reads `no progress in the host slot line for 3s`, `rerun: greengate slot run -- echo ran`, `slot run exited 75`; `greengate slots` still showed the holder at 1 of 1 held; the journal row is `"outcome":"timeout","end":"stalled"` |
+| lint | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean | clean (the commit gate deferred clippy on a busy host, so it ran by hand) |
 
 ## Code review
 
 - greengate: backend, lang:rust, unix, tui
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes, delta approve-with-changes. Fixed: the `Caller` enum replaces the bool flags, and the plan records results. 98k tokens, 89 s.
+- lang:rust (sonnet): approve-with-changes, then approve. Fixed: `Caller`, lossy seam read. Deliberate: explicit `--wait 3600` also reads "detached default" (the worker cannot tell); temp-dir cleanup on entry; `cfg(unix)` style. 45k, 21 s.
+- backend, unix, tui (sonnet): approve. Deliberate: "line" in the stall message (ADR-0022's and the journal's word); the seam is already documented as a test seam. 137k, 61 s.
+
+## Decision log
+
+- 2026-12-19: ADR-0022 and ADR-0028 amended in place, as t21 did, not replaced by a new record.
+- 2026-12-19: a non-UTF-8 `GREENHARNESS_SLOT_STALL_S` now warns and falls back to 300 s in a worker; before, it read as unset.
+- 2026-12-19: the `--detach` rerun line stays the foreground form (ADR-0028), so tui's round-1 finding was rejected.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix,codex body-sha=85bc26290e8c -->
