@@ -148,8 +148,8 @@ pub struct Report {
     /// pre-stage was interrupted, asked back, or refused before any gate ran.
     pub(crate) gates_unpassed: Vec<crate::land_outcomes::Unpassed>,
     /// Why a refusal is the one it is, when it has a stable name
-    /// (`behind-base`); empty otherwise.
-    pub(crate) reason: &'static str,
+    /// (`behind-base`).
+    pub(crate) reason: Option<&'static str>,
     /// What the base check learned (ADR-0029); `None` before it ran.
     pub(crate) base: Option<crate::land_base::BaseFacts>,
 }
@@ -214,7 +214,7 @@ impl Report {
             gates_owed: Vec::new(),
             prestage: PrestageState::NotRun,
             gates_unpassed: Vec::new(),
-            reason: "",
+            reason: None,
             base: None,
         }
     }
@@ -240,7 +240,7 @@ impl Report {
             ),
         ];
         fields.extend(self.base_fields());
-        if !self.reason.is_empty() {
+        if self.reason.is_some() {
             fields.push(json::string_field("dst", &self.dst));
             fields.push(json::string_array_field("next", &self.next));
         }
@@ -250,8 +250,8 @@ impl Report {
     /// `reason` and the base check's facts, for the documents that carry them.
     pub(crate) fn base_fields(&self) -> Vec<String> {
         let mut fields = Vec::new();
-        if !self.reason.is_empty() {
-            fields.push(json::string_field("reason", self.reason));
+        if let Some(reason) = self.reason {
+            fields.push(json::string_field("reason", reason));
         }
         if let Some(base) = &self.base {
             fields.extend(base.json_fields());
@@ -540,7 +540,12 @@ pub fn command(args: &[OsString]) -> i32 {
         return i32::from(verdict != "would-land");
     }
     let started = now_nanos();
-    let report = land_quietly(mode, None, options.quiet);
+    let progress = if options.quiet {
+        crate::land_base::Progress::Hidden
+    } else {
+        crate::land_base::Progress::Shown
+    };
+    let report = land_with(mode, None, progress);
     write_receipt(&report, started, now_nanos());
     finish(&report, json_out)
 }
@@ -838,11 +843,12 @@ pub(crate) fn resolve() -> Result<(Resolved, Report), Box<Report>> {
 /// `pin` is the sha a detached land judged at launch: it pushes that sha and
 /// nothing else, and never takes the retry after a hook that moved HEAD.
 pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
-    land_quietly(mode, pin, false)
+    land_with(mode, pin, crate::land_base::Progress::Shown)
 }
 
-/// [`land`], with `quiet` hiding the progress line of the base fetch.
-fn land_quietly(mode: Mode, pin: Option<&str>, quiet: bool) -> Report {
+/// [`land`], with `progress` saying whether the base fetch's progress line
+/// may be printed.
+fn land_with(mode: Mode, pin: Option<&str>, progress: crate::land_base::Progress) -> Report {
     let settings = crate::config::Settings::default();
     let budget = crate::hooks::common::network_probe_budget(&settings);
     let (
@@ -860,7 +866,7 @@ fn land_quietly(mode: Mode, pin: Option<&str>, quiet: bool) -> Report {
 
     // ADR-0029: a branch behind its base is refused before any gate runs.
     let head = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
-    let how = crate::land_base::How::Real { budget, quiet };
+    let how = crate::land_base::How::Real { budget, progress };
     report = match crate::land_base::check(&remote, &head, how) {
         crate::land_base::Outcome::Go(facts) => {
             report.base = Some(facts);
@@ -868,9 +874,12 @@ fn land_quietly(mode: Mode, pin: Option<&str>, quiet: bool) -> Report {
         }
         crate::land_base::Outcome::Behind(facts) => {
             report.pushed = head;
-            let refused = crate::land_base::refuse_behind(report, facts, pin.is_some());
-            crate::land_base::journal(&refused);
-            return refused;
+            let launch = if pin.is_some() {
+                Launch::Detached
+            } else {
+                Launch::Foreground
+            };
+            return refuse_behind(report, facts, launch);
         }
     };
 
@@ -1025,21 +1034,123 @@ fn land_quietly(mode: Mode, pin: Option<&str>, quiet: bool) -> Report {
 /// is behind its base, so no worker is started. `None` when the land may go
 /// on, or when the worker's own `resolve()` is the one to refuse.
 #[cfg(unix)]
-pub(crate) fn behind_at_launch(quiet: bool) -> Option<Report> {
+pub(crate) fn behind_at_launch(progress: crate::land_base::Progress) -> Option<Report> {
     let settings = crate::config::Settings::default();
     let budget = crate::hooks::common::network_probe_budget(&settings);
     let (Resolved { remote, .. }, mut report) = resolve().ok()?;
     let head = git::stdout(&["rev-parse", "HEAD"])?;
-    let how = crate::land_base::How::Real { budget, quiet };
+    let how = crate::land_base::How::Real { budget, progress };
     match crate::land_base::check(&remote, &head, how) {
         crate::land_base::Outcome::Go(_) => None,
         crate::land_base::Outcome::Behind(facts) => {
             report.pushed = head;
-            let refused = crate::land_base::refuse_behind(report, facts, true);
-            crate::land_base::journal(&refused);
-            Some(refused)
+            Some(refuse_behind(report, facts, Launch::Detached))
         }
     }
+}
+
+/// Which land a behind-base refusal answers: the second `next` command repeats
+/// its flags, and only a real land writes the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    DryRun,
+    Foreground,
+    Detached,
+}
+
+/// The most conflicted paths stderr names before `and N more`.
+const CONFLICTS_SHOWN: usize = 5;
+
+/// The refusal of a branch behind its base (ADR-0029): the lines on stderr,
+/// `next`, and, for a real land, the journal line.
+fn refuse_behind(mut report: Report, facts: crate::land_base::BaseFacts, launch: Launch) -> Report {
+    let behind = facts.behind.map_or_else(
+        || "behind".to_string(),
+        |n| format!("{n} commit{} behind", if n == 1 { "" } else { "s" }),
+    );
+    eprintln!(
+        "{BIN}: land: the branch is {behind} {}; a merge would refuse it",
+        facts.base
+    );
+    if !facts.conflicts.is_empty() {
+        let shown: Vec<String> = facts
+            .conflicts
+            .iter()
+            .take(CONFLICTS_SHOWN)
+            .map(|path| shell_word(path))
+            .collect();
+        let more = match facts.conflicts.len().saturating_sub(CONFLICTS_SHOWN) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        eprintln!(
+            "{BIN}: land: conflicts ({}): {}{more}",
+            facts.conflicts.len(),
+            shown.join(", ")
+        );
+    }
+    let named: Vec<String> = facts.carry.files().iter().map(|f| shell_word(f)).collect();
+    let why = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", named.join(", "))
+    };
+    eprintln!(
+        "{BIN}: land: after the rebase, the review carries (advisory, until f428): {}{why}",
+        facts.carry.word()
+    );
+    let mut land = format!("{BIN} land");
+    if launch == Launch::Detached {
+        land.push_str(" --detach");
+    }
+    // Phase 3 of the plan drops this `--force`: until land leases a rebased
+    // branch itself, a plain re-land after the rebase is a non-fast-forward.
+    land.push_str(" --force");
+    report.status = Status::Refused;
+    report.reason = Some("behind-base");
+    report.next = vec![format!("git rebase {}", shell_word(&facts.base)), land];
+    report.base = Some(facts);
+    if launch != Launch::DryRun {
+        journal(&report);
+    }
+    report
+}
+
+/// `<git-common-dir>/greengate/land-journal.jsonl`, one line per real refusal.
+/// A write that fails is said on stderr and never fails the land.
+fn journal(report: &Report) {
+    let Some(facts) = &report.base else {
+        return;
+    };
+    let line = json::object(&[
+        json::int_field("ts", now_nanos() / 1_000_000_000),
+        json::string_field("branch", &report.branch),
+        json::string_field("base", &facts.base),
+        json::opt_int_field(
+            "behind",
+            facts.behind.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+        ),
+        json::string_field("carry", facts.carry.word()),
+        json::string_array_field("conflicts", &facts.conflicts),
+        json::string_field("reason", report.reason.unwrap_or_default()),
+    ]);
+    if let Err(why) = append_journal(&line) {
+        eprintln!("{BIN}: land: journal not written: {why}");
+    }
+}
+
+fn append_journal(line: &str) -> Result<(), String> {
+    let dir = git::stdout(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok_or("git cannot name the common git dir")?;
+    let dir = std::path::PathBuf::from(dir).join(crate::names::STATE_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("land-journal.jsonl");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(file, "{line}").map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The refusal of a detached land whose HEAD is no longer the sha it judged.
@@ -1550,10 +1661,9 @@ fn dry_run_branch() -> (Report, &'static str) {
                     report.base = Some(facts);
                     (report, "would-land")
                 }
-                crate::land_base::Outcome::Behind(facts) => (
-                    crate::land_base::refuse_behind(report, facts, false),
-                    "refused",
-                ),
+                crate::land_base::Outcome::Behind(facts) => {
+                    (refuse_behind(report, facts, Launch::DryRun), "refused")
+                }
             }
         }
         Err(refused) => (*refused, "refused"),

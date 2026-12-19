@@ -470,7 +470,7 @@ fn the_land_journey() {
     step!("long name", last.starts_with("landed"), "{last}");
 }
 
-// ---- a branch behind its base (ADR-0029) ---------------------------------
+// A branch behind its base (ADR-0029).
 
 const MAP: &str = "1\n2\n3\n4\n5\n6\n7\n";
 
@@ -644,6 +644,17 @@ fn an_unrelated_change_on_the_base_reads_carry_yes() {
     assert_behind_refusal(&ran, &fx);
     assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
     assert_eq!(field(&ran, "carry"), "yes");
+
+    // `--force` is refused the same way, and its dry run answers for it.
+    let forced = land(&fx, &["--force", "--json"]);
+    assert_behind_refusal(&forced, &fx);
+    let rehearsed = land(&fx, &["--dry-run", "--force", "--json"]);
+    assert_behind_refusal(&rehearsed, &fx);
+    assert!(
+        rehearsed.stdout.contains("\"lease\":true"),
+        "{}",
+        rehearsed.stdout
+    );
 }
 
 #[test]
@@ -705,14 +716,34 @@ fn a_refusal_read_through_a_closed_pipe_is_quiet() {
         .stderr(std::process::Stdio::piped());
     common::Repo::strip_git_env_impl(&mut cmd);
     let mut child = cmd.spawn().expect("spawn");
-    let mut first = [0u8; 1];
-    std::io::Read::read_exact(child.stdout.as_mut().expect("stdout"), &mut first)
-        .expect("one byte");
+    // The read end is closed before land writes its JSON, so the write meets
+    // a closed pipe for certain.
     drop(child.stdout.take());
     let out = child.wait_with_output().expect("wait");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(!stderr.contains("Broken pipe"), "{stderr}");
+    assert!(
+        stderr.contains("commit behind origin/main"),
+        "the refusal is on stderr: {stderr}"
+    );
+    // SIGPIPE's default ends it, as `head` expects; otherwise the refusal's 1.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(
+            out.status.signal() == Some(13) || out.status.code() == Some(1),
+            "{:?}: {stderr}",
+            out.status
+        );
+    }
+
+    // With the pipe open, stdout is exactly one JSON document.
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    let doc = ran.stdout.trim();
+    assert!(doc.starts_with('{') && doc.ends_with('}'), "{doc}");
+    assert_eq!(doc.lines().count(), 1, "{doc}");
 }
 
 #[test]

@@ -10,9 +10,7 @@
 //! up to date, skipped or behind, with the conflicted paths and the advisory
 //! `carry` fact. Everything that runs git, under a deadline, is around it.
 
-use crate::land::{shell_word, Report, Status};
-use crate::names::{BIN, STATE_DIR};
-use std::io::Write;
+use crate::names::BIN;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -22,9 +20,6 @@ const RULE_PATHS: &[&str] = &["AGENTS.md", "CLAUDE.md", ".adr.yaml", ".adr", ".c
 
 /// Plans are left out of the branch patch, as the hook leaves them out.
 const PLAN_PATHSPEC: &str = ":!docs/plans";
-
-/// The most conflicted paths stderr names before `and N more`.
-const CONFLICTS_SHOWN: usize = 5;
 
 /// The real land gives the facts after the ancestry check this long, and the
 /// ancestry check itself the same.
@@ -222,11 +217,19 @@ fn carry_of(answers: &Answers) -> Carry {
     }
 }
 
+/// Whether the `fetching <base>` progress line may be printed (`--quiet`
+/// hides it; the skip lines are never hidden).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Shown,
+    Hidden,
+}
+
 /// Which land asks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum How {
     /// The real land: fetches, with `budget` seconds (0 = none) for the fetch.
-    Real { budget: u64, quiet: bool },
+    Real { budget: u64, progress: Progress },
     /// The dry run: reads what is there, within one short deadline.
     DryRun,
 }
@@ -422,7 +425,7 @@ fn find_base(remote: &str, deadline: Instant) -> Option<Base> {
 }
 
 /// Fetches the base into its remote-tracking ref. `Err` is why it did not.
-fn fetch_base(remote: &str, base: &Base, budget: u64, quiet: bool) -> Result<(), String> {
+fn fetch_base(remote: &str, base: &Base, budget: u64, progress: Progress) -> Result<(), String> {
     let (pre, env) = crate::git::remote_env(crate::git::configured_ssh());
     let refspec = format!(
         "+refs/heads/{}:refs/remotes/{remote}/{}",
@@ -439,7 +442,7 @@ fn fetch_base(remote: &str, base: &Base, budget: u64, quiet: bool) -> Result<(),
     ]);
     let seconds = if budget == 0 { 3600 } else { budget };
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let notice = (!quiet).then(|| {
+    let notice = (progress == Progress::Shown).then(|| {
         let (done, waiting) = std::sync::mpsc::channel::<()>();
         let line = format!("{BIN}: land: fetching {}", base.display);
         let thread = std::thread::spawn(move || {
@@ -453,10 +456,8 @@ fn fetch_base(remote: &str, base: &Base, budget: u64, quiet: bool) -> Result<(),
     });
     let ran = run_git_with(&args, &env, None, deadline);
     if let Some((done, thread)) = notice {
-        // The notice thread already ended if it printed: nobody left to tell.
-        let _ = done.send(());
-        let joined = thread.join();
-        drop(joined);
+        let _ = done.send(()); // reason: the thread already ended if it printed
+        let _ = thread.join(); // reason: it only prints; a panic there loses one line
     }
     match ran {
         Ran::Exited(0, _) => Ok(()),
@@ -471,7 +472,7 @@ fn skip_line(why: &str) {
 }
 
 /// The base check of a land of `head` to `remote`. Prints the skip lines; the
-/// refusal's own lines are [`refuse_behind`]'s.
+/// refusal's own lines are `land::refuse_behind`'s.
 pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
     let window = |from: Instant| match how {
         How::Real { .. } => Instant::now() + crate::clock::scaled(CARRY_WINDOW),
@@ -490,8 +491,8 @@ pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
             format!("no base among {remote}/HEAD, {remote}/main, {remote}/master"),
         ));
     };
-    if let How::Real { budget, quiet } = how {
-        if let Err(why) = fetch_base(remote, &base, budget, quiet) {
+    if let How::Real { budget, progress } = how {
+        if let Err(why) = fetch_base(remote, &base, budget, progress) {
             skip_line(&format!("base not refreshed: {why}"));
             return Outcome::Go(BaseFacts::skipped(
                 &base.display,
@@ -500,18 +501,20 @@ pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
         }
     }
 
-    let mut answers = Answers {
-        ancestor: exit_of(run_git(
-            &["merge-base", "--is-ancestor", &base.refname, head],
-            None,
-            first,
-        ))
-        .map(|(code, _)| code),
-        ..Answers::default()
+    let ancestor = exit_of(run_git(
+        &["merge-base", "--is-ancestor", &base.refname, head],
+        None,
+        first,
+    ))
+    .map(|(code, _)| code);
+    let answers = if ancestor == Some(1) {
+        gather_behind(&base.refname, head, window(shared))
+    } else {
+        Answers {
+            ancestor,
+            ..Answers::default()
+        }
     };
-    if answers.ancestor == Some(1) {
-        gather_behind(&mut answers, &base.refname, head, window(shared));
-    }
     match base_verdict(&answers) {
         Verdict::UpToDate => Outcome::Go(BaseFacts::up_to_date(&base.display)),
         Verdict::Skipped(why) => {
@@ -540,8 +543,12 @@ pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
     }
 }
 
-/// The answers a behind branch's refusal is made of.
-fn gather_behind(answers: &mut Answers, base: &str, head: &str, deadline: Instant) {
+/// The answers a behind branch's refusal is made of (HEAD lacks `base`).
+fn gather_behind(base: &str, head: &str, deadline: Instant) -> Answers {
+    let mut answers = Answers {
+        ancestor: Some(1),
+        ..Answers::default()
+    };
     answers.behind = text(
         &["rev-list", "--count", &format!("{head}..{base}")],
         deadline,
@@ -561,13 +568,13 @@ fn gather_behind(answers: &mut Answers, base: &str, head: &str, deadline: Instan
         deadline,
     ));
     let Some((0, out)) = &answers.merge_tree else {
-        return;
+        return answers;
     };
     let (Some(merged), Some(merge_base)) = (
         parse_merge_tree(out).0,
         text(&["merge-base", base, head], deadline),
     ) else {
-        return;
+        return answers;
     };
     answers.patch_ids =
         patch_id(base, &merged, deadline).zip(patch_id(&merge_base, head, deadline));
@@ -581,6 +588,7 @@ fn gather_behind(answers: &mut Answers, base: &str, head: &str, deadline: Instan
     {
         answers.shared_paths = shared_paths(&merge_base, base, head, deadline);
     }
+    answers
 }
 
 /// The paths changed on both sides since the merge-base, plans left out.
@@ -598,101 +606,6 @@ fn shared_paths(
             .filter(|path| ours.contains(path) && !path.starts_with("docs/plans/"))
             .collect(),
     )
-}
-
-/// The refusal of a branch behind its base: the lines on stderr, `next`, the
-/// journal line, and the report that says so.
-pub(crate) fn refuse_behind(mut report: Report, facts: BaseFacts, detach: bool) -> Report {
-    let behind = facts.behind.map_or_else(
-        || "behind".to_string(),
-        |n| format!("{n} commit{} behind", if n == 1 { "" } else { "s" }),
-    );
-    eprintln!(
-        "{BIN}: land: the branch is {behind} {}; a merge would refuse it",
-        facts.base
-    );
-    if !facts.conflicts.is_empty() {
-        let shown: Vec<String> = facts
-            .conflicts
-            .iter()
-            .take(CONFLICTS_SHOWN)
-            .map(|path| shell_word(path))
-            .collect();
-        let more = match facts.conflicts.len().saturating_sub(CONFLICTS_SHOWN) {
-            0 => String::new(),
-            n => format!(" and {n} more"),
-        };
-        eprintln!(
-            "{BIN}: land: conflicts ({}): {}{more}",
-            facts.conflicts.len(),
-            shown.join(", ")
-        );
-    }
-    let named: Vec<String> = facts.carry.files().iter().map(|f| shell_word(f)).collect();
-    let why = if named.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", named.join(", "))
-    };
-    eprintln!(
-        "{BIN}: land: after the rebase, the review carries (advisory, until f428): {}{why}",
-        facts.carry.word()
-    );
-    let mut land = format!("{BIN} land");
-    if detach {
-        land.push_str(" --detach");
-    }
-    land.push_str(" --force");
-    report.status = Status::Refused;
-    report.reason = "behind-base";
-    report.next = vec![format!("git rebase {}", shell_word(&facts.base)), land];
-    report.base = Some(facts);
-    report
-}
-
-/// `<git-common-dir>/greengate/land-journal.jsonl`, one line per real refusal. A
-/// write that fails is ignored: the journal never fails the land.
-pub(crate) fn journal(report: &Report) {
-    let Some(facts) = &report.base else {
-        return;
-    };
-    let line = crate::json::object(&[
-        crate::json::int_field("ts", now_seconds()),
-        crate::json::string_field("branch", &report.branch),
-        crate::json::string_field("base", &facts.base),
-        crate::json::opt_int_field(
-            "behind",
-            facts.behind.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
-        ),
-        crate::json::string_field("carry", facts.carry.word()),
-        crate::json::string_array_field("conflicts", &facts.conflicts),
-        crate::json::string_field("reason", report.reason),
-    ]);
-    let Some(dir) =
-        crate::git::stdout(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
-    else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(dir).join(STATE_DIR);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let opened = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("land-journal.jsonl"));
-    if let Ok(mut file) = opened {
-        let written = writeln!(file, "{line}");
-        drop(written);
-    }
-}
-
-fn now_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
