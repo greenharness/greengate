@@ -79,3 +79,6 @@ runtime check.
 - Rust, in a file that holds tests, other than `test_deps.rs`: `eprintln!` or
   `println!` of a literal starting `skip` (any case) followed by `return`.
   A bare early `return` with no message is not seen: review catches it.
+  It is kept out on purpose (f71): a bare `return` is common in real tests
+  (guards, early exit after the assertions), and the check reads blanked text,
+  not the function, so it cannot tell a skip from those.
