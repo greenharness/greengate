@@ -8,6 +8,22 @@ missing here.
 
 ## Unreleased
 
+## v6.22.0
+
+`greengate ci wait (--pr N | --sha S | --run ID) [--wait SECONDS] [--json]` waits for a CI run, or a commit's checks, on GitHub and Forgejo under the shared wait contract (cap 540 s, refused above 570); exits 0 passed, 10 red (names the failing job), 11 blocked, 75 pending at the cap (last stderr line `rerun: <command>`), 3 not found, 1 environment, 2 usage.
+
+`greengate ship --wait` keeps the shared wait contract (ADR-0114): the cap defaults to 540 s and is refused above 570, pending at the cap exits 75 (it was 11, which is now blocked or unreadable only) with `rerun: greengate ship <pr>` as the last stderr line (also at 130 and 143), polling is 5 s growing by 1.5 to 30 s with 20 % jitter, and `--json` gains verb, target, state, exit, elapsed_s, cap_s, polls, detail and rerun beside the former keys. Callers that re-run on 11 must re-run on 75.
+
+`greengate slot run` keeps the shared wait contract (ADR-0114, ADR-0028): the cap flag is `--wait SECONDS` (`--max-wait` stays as an alias), a foreground cap above 570 is exit 2 (it was unbounded: pass `--detach` for a longer wait), a wait that ends at 75 prints `rerun: greengate slot run … -- <cmd>` as the last stderr line (the old `rerun with: … --detach -- <cmd>` is now `or detached: …` above it, and the worker prints the rerun line too), SIGINT while queued exits 130 like SIGTERM exits 143 with the same line, and `--json` prints one object on stdout when no command ran. A command's own 75, 10 and 11 and the verb's 74, 129 and 128+signal are unchanged.
+
+`greengate ship --wait` keeps the whole verb under the Bash tool's 600 s: the pre-merge re-read and the merge request start only while their forge calls (25 s each, with the verify read) still fit before 595 s. When no room is left the verb ends 75, nothing merged, with `rerun: greengate ship <pr>`; the rerun finds the checks green and merges. Every other exit is unchanged.
+
+`greengate ship` with no argument on a branch that has no pull request now exits 3 (unknown target, ADR-0114) instead of 1, with `--json` status `unknown`. A lookup that fails for any other reason (credentials, network, an unreadable list, a detached HEAD) still exits 1. Callers that treat 1 as "no pull request" must handle 3.
+
+A detached `greengate slot run --detach` worker now ends on a stalled line: no admission anywhere and no move in its place for 300 s (the crate's stall rule; `GREENHARNESS_SLOT_STALL_S` is its test seam). Its ceiling is raised from 1800 s to a 3600 s safety bound, so a worker in a moving line waits past half an hour instead of ending `exited 75` at 1800 s (host-slot-admission t41 saw one end that way while 6 hook waits were admitted). Both ends exit 75 in the log; the log line says which, and a ceiling at the default reads `(detached default)`. A foreground `slot run` is unchanged: no stall window, it waits to its `--wait` (ADR-0022 and ADR-0028, amended 2026-12-19).
+
+A push of a ticket-id reservation (a parentless empty-tree commit to `refs/programmes/ids/<slug>/<pair>`, as `relais programme new-ticket` makes) owes no push gate: pre-push drops such refs before judging, so a reservation-only push is neither refused nor gated. Any other ref, and any commit with a parent or a non-empty tree under that namespace, is judged as before.
+
 ## v6.21.0
 
 `greengate commit <path>… -m <subject>` stages the named paths, commits exactly them, checks the subject (prefix, no emoji, at most 50 characters) and that HEAD advanced, and prints the sha and `--stat`; exits 0 committed, 10 refused, 11 a hook rejected it, 12 HEAD did not advance, 1 environment, 2 usage; `--json` for the machine reading; `--trailer` is added only for an origin owner in `greengate.commit.ownOwners`.
