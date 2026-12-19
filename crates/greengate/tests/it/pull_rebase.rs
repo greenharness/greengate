@@ -175,11 +175,16 @@ fn the_advisory_uses_the_branch_s_own_remote() {
         run.output()
     );
     // The advisory names a rebase, never a merge (ADR-0029: land refuses a
-    // branch behind its base, and a merge commit is not how a branch syncs).
+    // branch behind its base), one command per line, the rebase first.
+    // holds-until: land leases its own rebase (the plan's Phase 3); then the
+    // second line is a plain `greengate land`.
+    let out = run.output();
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let rebase = lines.iter().position(|l| *l == "git rebase upstream/main");
+    let land = lines.iter().position(|l| *l == "greengate land --force");
     assert!(
-        run.says("git rebase upstream/main") && run.says("greengate land --force"),
-        "the advisory must name a rebase onto the default branch:\n{}",
-        run.output()
+        matches!((rebase, land), (Some(r), Some(l)) if l == r + 1),
+        "the advisory must name the rebase, then the land, one per line:\n{out}"
     );
     assert!(
         !run.says("git merge upstream/main"),

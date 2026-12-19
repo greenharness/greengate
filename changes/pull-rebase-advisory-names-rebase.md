@@ -1,1 +1,1 @@
-`pre-push-pull-rebase`'s advisory for a default branch that moved ahead now names `git rebase <remote>/<default>`, then `greengate land --force`, instead of `git merge <remote>/<default>`, matching `land`'s own `behind-base` refusal (patch).
+`pre-push-pull-rebase`'s advisory for a default branch that moved ahead now names `git rebase <remote>/<default>`, then `greengate land --force`, one per line, instead of `git merge <remote>/<default>`, matching `land`'s own `behind-base` refusal (patch).
