@@ -81,6 +81,7 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [relais's worker launch before a coordinator's first answer](t44-relais-launch-pre-queued-bound.md): evidence only (#732), no new bound. The time before the first `Queued` is one `gate.admit` call, capped by the coordinator client's 5 s `REQUEST_TIMEOUT`; a silent coordinator blocks the run `admission_unavailable` with nothing launched. Two low residuals common to every coordinator call (no connect timeout on a Linux Unix socket; the timeout is per `read`, not per line) are recorded in the ticket.
 
 - [Count `slot run` ceilings and detached runs after the detach release](t41-count-slot-run-after-detach.md): not met. On 2026-12-17, 9 foreground `slot run` ceilings had a grant in their wait (15 on 12-10) and 1 detached worker hit its 1800 s ceiling at `1 ahead` in a moving line. Callers answer a 90 s ceiling with `now` (87 `slot run now` rows in a day, 15 detached runs in 7 days), so they must be pointed at `--detach` (greenbelay follow-ups t74); a detached worker should end on t02's stalled-line rule with a 3600 s ceiling (follow-ups f70). The line is load-bound: 137 of 149 wait ends were the load test.
+- [Count relais's exhausted admission waits a week after v0.108.0](t43-count-relais-exhausted-after-0-108.md): holds (#774). 1 `admission_wait_exhausted` run in the 7 days after the install (baseline 2), class `host_slot`, with 8 overruns charged to the total only; it ended on a 1800 s stall at position 0 after the line moved for about 1.7 h, which is t33's stall rule, not a moving line spending the budget. Four runs on 2026-12-19 ended because the host slot line could not be read (ENOENT): [t45](t45-relais-slot-line-vanishes.md).
 
 ## Handoff
 
@@ -110,9 +111,13 @@ on relais against the Destination.
 The map stays `approved`; it closes when t43 is filed. No follow-ups were filed
 on this drain.
 
-Steps left to the person: decide whether t43 is run now (a session can take
-it on request; the data is already past seven days) or re-scheduled. Nothing
-else. Two follow-ups
+2026-12-19: t43 closed (#774): the fix holds for relais. Filed t45, the host
+slot line vanishing under four waiting runs at 00:13Z; the map stays
+`approved` until t45 closes.
+
+- t45-relais-slot-line-vanishes: ready, afk, repo relais.
+
+Two follow-ups
 outside the Destination went to the decisions follow-ups programme (npm's
 publish step reads a Sigstore 500 as a lost version; a worktree sweep removed
 a live ticket's worktree). `waits.jsonl` lives under
