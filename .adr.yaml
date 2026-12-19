@@ -110,6 +110,8 @@ keys:
     description: How a check is named where a human or a config refers to it
   cli.land-verb:
     description: How a branch is pushed and the remote ref proven to have moved
+  cli.land-refuses-behind-base:
+    description: Whether land refuses a branch whose base moved past it, before the gates, and what the refusal names for a guard
   cli.ship-verb:
     description: How a pull request is waited on, merged pinned to the judged head, and the live checkout fast-forwarded
   cli.ship-wait-contract:

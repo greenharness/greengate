@@ -26,12 +26,15 @@
 //! The faults this journey does not meet (another writer, a remote that lies
 //! after the push, the retry) stay in `land.rs`, each on its own fixture.
 
+use crate::common;
 #[cfg(unix)]
 use crate::land::hook;
 use crate::land::{
-    field, fixture, head, land, plain_git, receipt_field, receipts, status_of, tip, Fx,
+    field, fixture, head, land, land_with, plain_git, receipt_field, receipts, status_of, tip, Fx,
+    Ran,
 };
 use std::path::PathBuf;
+use std::process::Command;
 
 fn remote_ref_exists(fx: &Fx, name: &str) -> bool {
     !plain_git(&fx.r.dir, &["for-each-ref", name]).is_empty()
@@ -465,4 +468,313 @@ fn the_land_journey() {
     let last = ran.stderr.lines().last().expect("a verdict line");
     step!("long name", last.chars().count() <= 80, "{last}");
     step!("long name", last.starts_with("landed"), "{last}");
+}
+
+// A branch behind its base (ADR-0029).
+
+const MAP: &str = "1\n2\n3\n4\n5\n6\n7\n";
+
+/// `feat` changes line 5 of a seven-line `map.md` that `main` has pushed.
+fn map_fixture() -> Fx {
+    let fx = fixture("feat");
+    fx.r.git(&["switch", "-q", "main"]);
+    fx.r.stage("map.md", MAP);
+    fx.r.commit("map");
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    fx.r.git(&["switch", "-q", "feat"]);
+    plain_git(&fx.r.dir, &["rebase", "-q", "main"]);
+    fx.r.stage("map.md", "1\n2\n3\n4\nB\n6\n7\n");
+    fx.r.commit("edit line 5");
+    fx
+}
+
+/// A commit on the remote's `main` from another clone: the local
+/// remote-tracking ref stays where it was until something fetches.
+fn advance_main(fx: &Fx, files: &[(&str, &str)]) {
+    let other = fx.r.path(".git/other-writer");
+    plain_git(
+        &fx.r.dir,
+        &["clone", "-q", bare_url(fx), other.to_str().expect("utf8")],
+    );
+    plain_git(&other, &["config", "user.email", "o@example.com"]);
+    plain_git(&other, &["config", "user.name", "o"]);
+    for (path, body) in files {
+        let at = other.join(path);
+        std::fs::create_dir_all(at.parent().expect("parent")).expect("mkdir");
+        std::fs::write(at, body).expect("write");
+        plain_git(&other, &["add", path]);
+    }
+    plain_git(&other, &["commit", "-q", "-m", "main moves"]);
+    plain_git(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn tracking_main(fx: &Fx) -> String {
+    plain_git(&fx.r.dir, &["rev-parse", "refs/remotes/origin/main"])
+}
+
+fn assert_behind_refusal(ran: &Ran, fx: &Fx) {
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert_eq!(status_of(ran), "refused");
+    assert_eq!(field(ran, "reason"), "behind-base");
+    assert_eq!(field(ran, "base"), "origin/main");
+    assert_eq!(field(ran, "branch"), "feat");
+    assert_eq!(field(ran, "remote"), "origin");
+    assert_eq!(field(ran, "pushed"), head(fx));
+    assert_eq!(field(ran, "dst"), "refs/heads/feat");
+    assert!(
+        ran.stderr
+            .lines()
+            .any(|l| l.starts_with("greengate: land: ")),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn a_conflicting_base_refuses_before_the_gates_and_the_dry_run_agrees() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("map.md", "1\n2\n3\n4\nM\n6\n7\n")]);
+
+    // The tracking ref is stale: the dry run does not fetch, and says so.
+    let stale = tracking_main(&fx);
+    let dry = land(&fx, &["--dry-run", "--json"]);
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(status_of(&dry), "would-land");
+    assert_eq!(tracking_main(&fx), stale, "a dry run fetched");
+
+    // The real land fetches, and refuses before pushing anything.
+    let before = receipts(&fx);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stdout.contains("\"conflicts\":[\"map.md\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(field(&ran, "carry"), "unknown");
+    assert!(ran.stdout.contains("\"behind\":1"), "{}", ran.stdout);
+    assert!(
+        ran.stdout
+            .contains("\"next\":[\"git rebase origin/main\",\"greengate land --force\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr.contains("conflicts (1): map.md"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("(advisory, until f428)"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!on_bare(&fx, "feat"), "a refused land pushed");
+    assert_eq!(field(&ran, "prestage"), "", "a gate ran");
+    assert_ne!(tracking_main(&fx), stale, "the real land did not fetch");
+    assert_eq!(receipts(&fx).len(), before.len() + 1);
+    let journal = std::fs::read_to_string(fx.r.path(".git/greengate/land-journal.jsonl"))
+        .expect("the journal");
+    assert_eq!(journal.lines().count(), 1, "{journal}");
+    for key in [
+        "ts",
+        "branch",
+        "base",
+        "behind",
+        "carry",
+        "conflicts",
+        "reason",
+    ] {
+        assert!(journal.contains(&format!("\"{key}\":")), "{key}: {journal}");
+    }
+
+    // Now the ref is fresh: the dry run refuses, with the same conflicts, and
+    // moves nothing.
+    let fresh = tracking_main(&fx);
+    let dry = land(&fx, &["--dry-run", "--json"]);
+    assert_behind_refusal(&dry, &fx);
+    assert!(
+        dry.stdout.contains("\"conflicts\":[\"map.md\"]"),
+        "{}",
+        dry.stdout
+    );
+    assert_eq!(tracking_main(&fx), fresh);
+    assert_eq!(
+        plain_git(&fx.r.dir, &["for-each-ref", "refs/remotes/origin/feat"]),
+        ""
+    );
+    let journal_after = std::fs::read_to_string(fx.r.path(".git/greengate/land-journal.jsonl"))
+        .expect("the journal");
+    assert_eq!(journal_after, journal, "a dry run wrote the journal");
+
+    // A detached land refuses at launch: no worker, no receipt.
+    let before = receipts(&fx);
+    let detached = land(&fx, &["--detach", "--json"]);
+    assert_behind_refusal(&detached, &fx);
+    assert!(
+        detached
+            .stdout
+            .contains("\"greengate land --detach --force\""),
+        "{}",
+        detached.stdout
+    );
+    assert_eq!(receipts(&fx), before, "a worker was started");
+}
+
+#[test]
+fn context_moved_next_to_the_branch_reads_carry_no() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("map.md", "1\n2\nC\n4\n5\n6\n7\n")]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "no");
+    assert!(
+        ran.stdout.contains("\"carry_files\":[\"map.md\"]"),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn an_unrelated_change_on_the_base_reads_carry_yes() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "yes");
+
+    // `--force` is refused the same way, and its dry run answers for it.
+    let forced = land(&fx, &["--force", "--json"]);
+    assert_behind_refusal(&forced, &fx);
+    let rehearsed = land(&fx, &["--dry-run", "--force", "--json"]);
+    assert_behind_refusal(&rehearsed, &fx);
+    assert!(
+        rehearsed.stdout.contains("\"lease\":true"),
+        "{}",
+        rehearsed.stdout
+    );
+}
+
+#[test]
+fn a_moved_rule_file_reads_carry_no_and_names_it() {
+    for (path, named) in [("AGENTS.md", "AGENTS.md"), (".adr/packs/x", ".adr/packs/x")] {
+        let fx = map_fixture();
+        advance_main(&fx, &[(path, "rules\n")]);
+        let ran = land(&fx, &["--json"]);
+        assert_behind_refusal(&ran, &fx);
+        assert_eq!(field(&ran, "carry"), "no", "{path}");
+        assert!(
+            ran.stdout
+                .contains(&format!("\"carry_files\":[\"{named}\"]")),
+            "{path}: {}",
+            ran.stdout
+        );
+    }
+}
+
+#[test]
+fn a_branch_that_is_up_to_date_lands_and_says_behind_zero() {
+    let fx = map_fixture();
+    let ran = land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.contains("\"behind\":0"), "{}", ran.stdout);
+    assert_eq!(tip(&fx, "feat"), head(&fx));
+}
+
+#[test]
+fn a_fetch_that_fails_skips_the_check_and_the_land_goes_on() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("map.md", "1\n2\n3\n4\nM\n6\n7\n")]);
+    fx.r.git(&["remote", "set-url", "origin", "/nowhere/missing.git"]);
+    fx.r.git(&["config", "remote.origin.pushurl", bare_url(&fx)]);
+    let ran = land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("base not refreshed:") && ran.stderr.contains("base check skipped"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stdout.contains("\"behind\":null"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "unknown");
+    assert_eq!(field(&ran, "base_check"), "skipped");
+    assert!(!field(&ran, "base_check_reason").is_empty());
+    assert_eq!(tip(&fx, "feat"), head(&fx));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_refusal_read_through_a_closed_pipe_is_quiet() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    let mut cmd = crate::common::amont_cmd();
+    cmd.args(["land", "--json"])
+        .current_dir(&fx.r.dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    common::Repo::strip_git_env_impl(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn");
+    // The read end is closed before land writes its JSON, so the write meets
+    // a closed pipe for certain.
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("wait");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!stderr.contains("Broken pipe"), "{stderr}");
+    assert!(
+        stderr.contains("commit behind origin/main"),
+        "the refusal is on stderr: {stderr}"
+    );
+    // SIGPIPE's default ends it, as `head` expects; otherwise the refusal's 1.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(
+            out.status.signal() == Some(13) || out.status.code() == Some(1),
+            "{:?}: {stderr}",
+            out.status
+        );
+    }
+
+    // With the pipe open, stdout is exactly one JSON document.
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    let doc = ran.stdout.trim();
+    assert!(doc.starts_with('{') && doc.ends_with('}'), "{doc}");
+    assert_eq!(doc.lines().count(), 1, "{doc}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_carry_that_outlasts_its_timeout_reads_unknown_and_still_refuses() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("sh")
+            .stdout,
+    )
+    .expect("utf8");
+    let shim = fx.r.path(".git/slow-patch-id");
+    std::fs::create_dir_all(&shim).expect("mkdir");
+    crate::common::fixture_exec(
+        &shim.join("git"),
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = patch-id ]; then sleep 60; fi\ndone\nexec {} \"$@\"\n",
+            real.trim()
+        ),
+    );
+    let started = std::time::Instant::now();
+    let ran = land_with(&fx, &["--json"], Some(&shim));
+    assert_behind_refusal(&ran, &fx);
+    assert_eq!(field(&ran, "carry"), "unknown");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
 }
