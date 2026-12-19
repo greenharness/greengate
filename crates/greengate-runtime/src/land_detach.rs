@@ -197,8 +197,7 @@ pub(crate) fn launch(options: &Options) -> i32 {
         );
     };
     if options.tag.is_none() {
-        let progress = crate::land_base::Progress::for_quiet(options.quiet);
-        if let Some(refused) = crate::land::behind_at_launch(progress) {
+        if let Some(refused) = crate::land::behind_at_launch(options.progress()) {
             return finish(&refused, options.json);
         }
     }

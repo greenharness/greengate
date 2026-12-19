@@ -225,17 +225,6 @@ pub(crate) enum Progress {
     Hidden,
 }
 
-impl Progress {
-    /// The progress `land --quiet` asks for.
-    pub(crate) fn for_quiet(quiet: bool) -> Self {
-        if quiet {
-            Progress::Hidden
-        } else {
-            Progress::Shown
-        }
-    }
-}
-
 /// Which land asks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum How {

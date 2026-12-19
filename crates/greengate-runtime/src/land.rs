@@ -350,6 +350,15 @@ pub(crate) struct Options {
 }
 
 impl Options {
+    /// Whether the base fetch may print its progress line (`--quiet` hides it).
+    pub(crate) fn progress(&self) -> crate::land_base::Progress {
+        if self.quiet {
+            crate::land_base::Progress::Hidden
+        } else {
+            crate::land_base::Progress::Shown
+        }
+    }
+
     pub(crate) fn mode(&self) -> Mode {
         if self.force {
             Mode::Force
@@ -540,11 +549,7 @@ pub fn command(args: &[OsString]) -> i32 {
         return i32::from(verdict != "would-land");
     }
     let started = now_nanos();
-    let report = land_with(
-        mode,
-        None,
-        crate::land_base::Progress::for_quiet(options.quiet),
-    );
+    let report = land_with(mode, None, options.progress());
     write_receipt(&report, started, now_nanos());
     finish(&report, json_out)
 }
