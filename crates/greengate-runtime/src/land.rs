@@ -549,7 +549,7 @@ pub fn command(args: &[OsString]) -> i32 {
         return i32::from(verdict != "would-land");
     }
     let started = now_nanos();
-    let report = land_with(mode, None, options.progress());
+    let report = land(mode, None, options.progress());
     write_receipt(&report, started, now_nanos());
     finish(&report, json_out)
 }
@@ -846,13 +846,8 @@ pub(crate) fn resolve() -> Result<(Resolved, Report), Box<Report>> {
 
 /// `pin` is the sha a detached land judged at launch: it pushes that sha and
 /// nothing else, and never takes the retry after a hook that moved HEAD.
-pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
-    land_with(mode, pin, crate::land_base::Progress::Shown)
-}
-
-/// [`land`], with `progress` saying whether the base fetch's progress line
-/// may be printed.
-fn land_with(mode: Mode, pin: Option<&str>, progress: crate::land_base::Progress) -> Report {
+/// `progress` says whether the base fetch's progress line may be printed.
+pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Progress) -> Report {
     let settings = crate::config::Settings::default();
     let budget = crate::hooks::common::network_probe_budget(&settings);
     let (

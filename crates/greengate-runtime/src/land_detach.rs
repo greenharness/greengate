@@ -460,7 +460,7 @@ pub(crate) fn worker(options: &Options) -> i32 {
 
     let report = match &options.tag {
         Some(name) => crate::land::land_tag(name, Some(&view.judged)),
-        None => crate::land::land(options.mode(), Some(&view.judged)),
+        None => crate::land::land(options.mode(), Some(&view.judged), options.progress()),
     };
     let _ = fin.write(&report); // the signal watcher may have finalized it first; either way it is final
     finish(&report, options.json)
