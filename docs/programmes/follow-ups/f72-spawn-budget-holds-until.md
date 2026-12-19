@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -27,3 +27,9 @@ Should the comment carry one, and what condition should it name?
 The comment carries a `holds-until:` clause naming a concrete condition (for
 example, terms sharing a language share one prefilter), or the Resolution says
 why the clause is not needed. The budget value does not change.
+
+## Resolution
+
+gist: the 27 -> 29 comment carries `holds-until: terms sharing a language share one git diff -G prefilter; the budget then returns to 27`; the value stays 29.
+
+The wording follows ADR-0020's `holds-until:` form (`greenharness-quiet/src/lib.rs`). Comment-only change in `crates/greengate/tests/it/spawn_budget.rs`.
