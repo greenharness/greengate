@@ -43,8 +43,9 @@ struct Term {
     /// convention keeps its own helper in.
     exempt: &'static [&'static str],
     /// Where the term occurs, as a byte offset into the BLANKED text — which
-    /// has the same length and line count as the original, so the offset is
-    /// valid in both. `None` is "not present"; the old `bool` was exactly this
+    /// has the same char count and line count as the original (not always the
+    /// same byte length: `scan` maps the offset back, and a matcher reading
+    /// the original maps through the char count). `None` is "not present"; the old `bool` was exactly this
     /// with the position thrown away.
     /// Takes the blanked text and the original, which has the same offsets;
     /// a term that reads a string's content reads it from the original.
@@ -1053,9 +1054,9 @@ pub fn scan(file: &str, content: &str, hook_name: &str) -> Vec<Finding> {
         if !is_searchable(file, term.exts) || term.exempt.contains(&base) {
             continue;
         }
-        // The offset is into the BLANKED text, whose length and line count
-        // match the original — that equivalence is maintained by `blank_*`
-        // precisely so a position found here is valid there.
+        // The offset is into the BLANKED text, whose char count and line count
+        // match the original — maintained by `blank_*` so a position found
+        // here maps to one there (below).
         let blanked = (term.blank)(content);
         if let Some(at) = (term.locate)(&blanked, content) {
             // A blanker writes one char per char, so a multi-byte char it
