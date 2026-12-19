@@ -1384,17 +1384,25 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
     let slots = slot_dir("detach-timeout");
     let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "20"]);
     until_held(&slots);
+    // A bad stall seam is said once in the log, and a 1 s `--wait` (shorter
+    // than any window) still ends at its ceiling (f70).
     let out = amont(
         &slots,
         &["slot", "run", "--detach", "--max-wait", "1", "--", "true"],
     )
+    .env("GREENHARNESS_SLOT_STALL_S", "abc")
     .output()
     .expect("detach");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let log = detached_log(&path);
     assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
-    assert!(log.contains("no host slot within --wait 1s"), "{log}");
+    assert!(log.contains("no host slot within --wait 1s\n"), "{log}");
+    assert_eq!(
+        log.matches("GREENHARNESS_SLOT_STALL_S=\"abc\"").count(),
+        1,
+        "the bad seam is said once: {log}"
+    );
     assert!(
         !log.contains("or detached"),
         "a worker's log does not advise detaching: {log}"
@@ -1425,6 +1433,48 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
     .output()
     .expect("flag");
     assert_eq!(flag.status.code(), Some(2), "{}", text(&flag));
+    let _ = holder.kill(); // best-effort: the holder is not under test
+    let _ = holder.wait(); // best-effort: reap the killed holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// f70: a detached worker whose line does not move ends on the stall, not at
+/// its ceiling: with the seam at 2 s it logs the stall, ends `exited 75`
+/// while the holder still holds the slot, journals `"end":"stalled"`, and
+/// prints the foreground rerun line with no `--wait 3600`. Reverting `run` to
+/// `window: None` fails this test: it is the guard on the wiring.
+#[test]
+fn a_detached_worker_ends_on_a_stalled_line() {
+    let slots = slot_dir("detach-stall");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "30"]);
+    until_held(&slots);
+    let out = amont(&slots, &["slot", "run", "--detach", "--", "true"])
+        .env("GREENHARNESS_SLOT_STALL_S", "2")
+        .output()
+        .expect("detach");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let log = detached_log(&path);
+    assert!(
+        holder.try_wait().expect("holder").is_none(),
+        "the worker must end while the slot is still held: {log}"
+    );
+    assert!(slots_json(&slots).contains("\"held\":1"), "{log}");
+    assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
+    assert!(
+        log.contains("no progress in the host slot line for 2s\n"),
+        "{log}"
+    );
+    assert!(!log.contains("no host slot within"), "{log}");
+    assert!(
+        log.contains("\nrerun: greengate slot run -- true\n"),
+        "a foreground rerun, no --wait 3600: {log}"
+    );
+    let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
+    assert!(
+        waits.contains("\"outcome\":\"timeout\",\"end\":\"stalled\""),
+        "{waits}"
+    );
     let _ = holder.kill(); // best-effort: the holder is not under test
     let _ = holder.wait(); // best-effort: reap the killed holder
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch

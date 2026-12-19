@@ -330,9 +330,11 @@ host slot)`, and a wait of a second or more prints
 ## When a wait ends
 
 A hook check's wait ends, from 5.1.1, at its ceiling and nowhere before: it has no
-stall window (ADR-0022, amended). `greengate slot run` has none either, from the
-release after 6.0.0 (amended 2026-11-28): it waits to `--max-wait`. Only relais
-keeps the stall rule, and from relais's release after 0.96.1 its window is the
+stall window (ADR-0022, amended). A foreground `greengate slot run` has none either, from the
+release after 6.0.0 (amended 2026-11-28): it waits to `--max-wait`. A detached
+`slot run` worker takes the crate's 300 s stall window under a 3600 s ceiling,
+from the release after 6.19.0 (amended 2026-12-19). relais
+keeps the stall rule too, and from relais's release after 0.96.1 its window is the
 run's `admission_wait_seconds` (1800 s by default, at least 300 s; a wait with no run around it keeps 300 s), not 300 s
 (relais ADR-0015, amended 2026-11-28). A line has **stalled** when no
 admission anywhere (the `admitted-at` stamp) and no change of the waiter's
@@ -340,7 +342,8 @@ place for the window. The waiter's own marks run on a monotonic clock, so a
 laptop's sleep cannot stall a moving line; a stamp ahead of now counts as just
 now. `GREENHARNESS_SLOT_STALL_S` overrides the window as given (whole seconds
 from 1, no floor). It is a test seam beside
-`GREENHARNESS_SLOT_DIR`, read at its edge by relais only; `slot run` ignores it. A wait also ends at
+`GREENHARNESS_SLOT_DIR`, read at its edge by relais and a detached `slot run` worker; a foreground
+`slot run` ignores it. A wait also ends at
 its caller's hard **ceiling**, or when three polls in a row fail after the
 queue was joined. One loop in the crate, `wait_in_line`, applies the rule for
 every caller; `wait_in_line_paced` is the same loop with the pause between
@@ -354,6 +357,7 @@ it:
 | heavy `warn` check of land's pre-stage | none | `greengate.warnSlotWait` (600 s, never above the timeout) | defers |
 | hook check, `onBusy defer` | none | `slotWait` (60 s) | defers |
 | `greengate slot run` | none | `--wait` (90 s) | exits 75 (74 when the queue failed) |
+| `greengate slot run --detach` worker | 300 s | `--wait` (3600 s) | exits 75 in its log, both ends; the log line says which |
 | relais verification command | `admission_wait_seconds`, at least 300 s (300 s up to relais 0.96.1) | the run's total budget | blocks `admission_wait_exhausted` |
 
 A gate that defers inside a rehearsal or land's pre-stage (only there) writes a
@@ -421,8 +425,10 @@ in `greengate slots`, beside the processes that have the slot file open.
   while queued exit 130 and 143 with the same line. `--json` prints one object on
   stdout (verb, target, state, exit, elapsed_s, cap_s, polls, detail, rerun) when the
   verb ends without running the command; when the command runs, stdout is its own.
-  A long wait in a full line keeps its place: use `--detach` (its worker waits up to
-  1800 s) and follow the log. The queue is polled every 200 ms, jittered by 20 %, a
+  A long wait in a full line keeps its place: use `--detach` and follow the log. Its
+  worker ends after 300 s with no admission anywhere and no move in the line, or at
+  3600 s (`no host slot within --wait 3600s (detached default)`); both exit 75, and
+  the rerun line is the foreground form (rerun with `--detach` to queue again). The queue is polled every 200 ms, jittered by 20 %, a
   stated exception to ADR-0114's 5 s to 30 s (ADR-0028). `--now` runs it at once, unqueued and width-bound. From
   5.0 `--on-timeout run` exits 2, and `--on-timeout exit` warns that it is
   deprecated.
