@@ -28,6 +28,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f63 placement signal](f63-placement-signal-supersedes-adr-0016.md): ADR-0024 (`hooks.cluster-placement`) supersedes ADR-0016's "cluster first" for `platform=any` gates only: in a repository with `executor cluster`, such a gate goes to the cluster at `load5 / ncpu` ≥ 0.75 and returns to the laptop below 0.5, holding its last place in between; each hook process decides once and a placed run never moves. `--cluster` and `greengate.rehearse.cluster` still override the load; `platform=x86_64-linux` gates keep their lane and ADR-0013's deferral. `GREENGATE_PLACEMENT_RATIO` (thousandths) stands in for the load in tests. Chosen on purpose: a broken cluster setup (missing kubeconfig path, unpinned image) warns only once the load sends a gate to the cluster; an idle laptop runs it here silently. greengate#734, merged 2026-12-14, unreleased.
 - [f69 skipped tests fail in CI](f69-skipped-tests-fail-in-ci-rust-go.md): `ban_terms` refuses a raw Go test skip (`t.Skip(`, `t.Skipf(`, `t.SkipNow(`) and a Rust print-and-return skip in test code; the convention is ADR-0117 (`code.test-skip-in-ci`), helpers in `docs/test-skips.md`. greengate#764, unreleased.
 - [f33 release version drift](f33-release-guard-version-drift.md): `scripts/check-release-versions.py` exits 1 when `Cargo.toml` and `greenharness.toml` versions differ; `make lint` and CI's `rust` job run it and its drifted-fixture test. The `## v<version>` CHANGELOG heading stays with the release guard (it does not exist before the release is cut). greengate#747, merged 2026-12-16.
+- [f71 bare early return](f71-bare-early-return-skip-unseen.md): a bare early `return` in a Rust or Go test stays with review; `ban_terms` does not refuse it, since it reads blanked text and cannot tell a guard clause from a silent skip. No code change; `docs/test-skips.md` gives the reason beside its "not seen" note. greengate#766, merged 2026-12-19.
 
 ## Handoff
 
@@ -82,6 +83,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 2026-12-18: filed f69 (a skipped Rust or Go test passes CI unseen: the named-predicate convention, a decisions ADR, and greengate checks for the raw `t.Skip` and print-and-return forms), from a read of Agent Substrate's `ci-fail-closed.md`.
 
 2026-12-18: filed f70 (a detached `slot run` worker ends on t02's stalled-line rule with a 3600 s ceiling, not at a fixed 1800 s), from host-slot-admission t41.
+
+2026-12-19: f71 closed (greengate#766, merged 2026-12-19; no code change: a bare early `return` stays with review). Nothing filed from its answer, and nothing left open on f71. The order of the open tickets is unchanged.
 
 ## Not yet specified
 
