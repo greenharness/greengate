@@ -86,6 +86,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-19: f71 closed (greengate#766, merged 2026-12-19; no code change: a bare early `return` stays with review). Nothing filed from its answer, and nothing left open on f71. The order of the open tickets is unchanged.
 
+2026-12-19: f70 closed (greengate#768, merged 2026-12-19; released in 6.22.0): a detached `slot run` worker ends on a stalled line or at 3600 s. Filed f73 from its Resolution (count the detached rows by `end` a week after the release, due 2026-12-26).
+
 ## Not yet specified
 
 (none)
