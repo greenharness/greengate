@@ -196,6 +196,11 @@ pub(crate) fn launch(options: &Options) -> i32 {
             &format!("no commit to judge: git cannot resolve {what}"),
         );
     };
+    if options.tag.is_none() {
+        if let Some(refused) = crate::land::behind_at_launch(options.quiet) {
+            return finish(&refused, options.json);
+        }
+    }
     let started = now_nanos();
     let receipt = dir.join(format!("{started}-{}.json", std::process::id()));
     let log = receipt.with_extension("log");

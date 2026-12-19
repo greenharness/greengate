@@ -147,6 +147,11 @@ pub struct Report {
     /// read back from the records the pre-stage left. Empty when the
     /// pre-stage was interrupted, asked back, or refused before any gate ran.
     pub(crate) gates_unpassed: Vec<crate::land_outcomes::Unpassed>,
+    /// Why a refusal is the one it is, when it has a stable name
+    /// (`behind-base`); empty otherwise.
+    pub(crate) reason: &'static str,
+    /// What the base check learned (ADR-0029); `None` before it ran.
+    pub(crate) base: Option<crate::land_base::BaseFacts>,
 }
 
 /// `"unpassed":[{"gate":…,"outcome":…}]`, always emitted.
@@ -209,11 +214,13 @@ impl Report {
             gates_owed: Vec::new(),
             prestage: PrestageState::NotRun,
             gates_unpassed: Vec::new(),
+            reason: "",
+            base: None,
         }
     }
 
     pub(crate) fn json(&self) -> String {
-        json::object(&[
+        let mut fields = vec![
             json::string_field("branch", &self.branch),
             json::string_field("remote", &self.remote),
             json::string_field("push_url", &self.push_url),
@@ -231,7 +238,25 @@ impl Report {
                     unpassed_field(&self.gates_unpassed),
                 ])
             ),
-        ])
+        ];
+        fields.extend(self.base_fields());
+        if !self.reason.is_empty() {
+            fields.push(json::string_field("dst", &self.dst));
+            fields.push(json::string_array_field("next", &self.next));
+        }
+        json::object(&fields)
+    }
+
+    /// `reason` and the base check's facts, for the documents that carry them.
+    pub(crate) fn base_fields(&self) -> Vec<String> {
+        let mut fields = Vec::new();
+        if !self.reason.is_empty() {
+            fields.push(json::string_field("reason", self.reason));
+        }
+        if let Some(base) = &self.base {
+            fields.extend(base.json_fields());
+        }
+        fields
     }
 }
 
@@ -321,6 +346,7 @@ pub(crate) struct Options {
     pub(crate) receipt: Option<String>,
     pub(crate) lock_fd: Option<i32>,
     pub(crate) wait: Option<String>,
+    pub(crate) quiet: bool,
 }
 
 impl Options {
@@ -343,6 +369,9 @@ impl Options {
         if self.json {
             flags.push("--json".to_string());
         }
+        if self.quiet {
+            flags.push("--quiet".to_string());
+        }
         if let Some(tag) = &self.tag {
             flags.push("--tag".to_string());
             flags.push(tag.clone());
@@ -353,7 +382,14 @@ impl Options {
 
 /// The flags `land` takes alone. greengate's dispatcher allowlist reads this
 /// list, and `parse_options` refuses any other before its `match`.
-pub const SWITCHES: &[&str] = &["--force", "--json", "--dry-run", "--detach", "--worker"];
+pub const SWITCHES: &[&str] = &[
+    "--force",
+    "--json",
+    "--dry-run",
+    "--detach",
+    "--worker",
+    "--quiet",
+];
 
 /// The flags `land` takes with a value; only `--tag` and `--wait` also take
 /// it inline, as `--flag=value`.
@@ -362,7 +398,7 @@ pub const VALUED: &[&str] = &["--tag", "--wait", "--receipt", "--lock-fd"];
 fn unknown_argument(word: &str) -> String {
     format!(
         "unknown argument `{word}`; takes only [--force] [--json] [--dry-run] \
-         [--tag <name>] [--detach], or --wait <receipt> alone"
+         [--quiet] [--tag <name>] [--detach], or --wait <receipt> alone"
     )
 }
 
@@ -401,6 +437,10 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
             }
             "--worker" => {
                 options.worker = true;
+                others += 1;
+            }
+            "--quiet" => {
+                options.quiet = true;
                 others += 1;
             }
             "--tag" => {
@@ -500,7 +540,7 @@ pub fn command(args: &[OsString]) -> i32 {
         return i32::from(verdict != "would-land");
     }
     let started = now_nanos();
-    let report = land(mode, None);
+    let report = land_quietly(mode, None, options.quiet);
     write_receipt(&report, started, now_nanos());
     finish(&report, json_out)
 }
@@ -798,6 +838,11 @@ pub(crate) fn resolve() -> Result<(Resolved, Report), Box<Report>> {
 /// `pin` is the sha a detached land judged at launch: it pushes that sha and
 /// nothing else, and never takes the retry after a hook that moved HEAD.
 pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
+    land_quietly(mode, pin, false)
+}
+
+/// [`land`], with `quiet` hiding the progress line of the base fetch.
+fn land_quietly(mode: Mode, pin: Option<&str>, quiet: bool) -> Report {
     let settings = crate::config::Settings::default();
     let budget = crate::hooks::common::network_probe_budget(&settings);
     let (
@@ -811,6 +856,22 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
     ) = match resolve() {
         Ok(r) => r,
         Err(refused) => return *refused,
+    };
+
+    // ADR-0029: a branch behind its base is refused before any gate runs.
+    let head = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
+    let how = crate::land_base::How::Real { budget, quiet };
+    report = match crate::land_base::check(&remote, &head, how) {
+        crate::land_base::Outcome::Go(facts) => {
+            report.base = Some(facts);
+            report
+        }
+        crate::land_base::Outcome::Behind(facts) => {
+            report.pushed = head;
+            let refused = crate::land_base::refuse_behind(report, facts, pin.is_some());
+            crate::land_base::journal(&refused);
+            return refused;
+        }
     };
 
     // Where the ref stands.
@@ -958,6 +1019,27 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
         }
     }
     report
+}
+
+/// The base check of `land --detach`, at launch: the refusal when the branch
+/// is behind its base, so no worker is started. `None` when the land may go
+/// on, or when the worker's own `resolve()` is the one to refuse.
+#[cfg(unix)]
+pub(crate) fn behind_at_launch(quiet: bool) -> Option<Report> {
+    let settings = crate::config::Settings::default();
+    let budget = crate::hooks::common::network_probe_budget(&settings);
+    let (Resolved { remote, .. }, mut report) = resolve().ok()?;
+    let head = git::stdout(&["rev-parse", "HEAD"])?;
+    let how = crate::land_base::How::Real { budget, quiet };
+    match crate::land_base::check(&remote, &head, how) {
+        crate::land_base::Outcome::Go(_) => None,
+        crate::land_base::Outcome::Behind(facts) => {
+            report.pushed = head;
+            let refused = crate::land_base::refuse_behind(report, facts, true);
+            crate::land_base::journal(&refused);
+            Some(refused)
+        }
+    }
 }
 
 /// The refusal of a detached land whose HEAD is no longer the sha it judged.
@@ -1461,9 +1543,18 @@ pub(crate) fn land_tag(name: &str, pin: Option<&str>) -> Report {
 /// no ref written, no receipt.
 fn dry_run_branch() -> (Report, &'static str) {
     match resolve() {
-        Ok((_, mut report)) => {
+        Ok((Resolved { remote, .. }, mut report)) => {
             report.pushed = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
-            (report, "would-land")
+            match crate::land_base::check(&remote, &report.pushed, crate::land_base::How::DryRun) {
+                crate::land_base::Outcome::Go(facts) => {
+                    report.base = Some(facts);
+                    (report, "would-land")
+                }
+                crate::land_base::Outcome::Behind(facts) => (
+                    crate::land_base::refuse_behind(report, facts, false),
+                    "refused",
+                ),
+            }
         }
         Err(refused) => (*refused, "refused"),
     }
@@ -1485,7 +1576,7 @@ fn dry_run_json(report: &Report, verdict: &str, mode: Mode) -> String {
     let dir = receipt_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
-    json::object(&[
+    let mut fields = vec![
         json::string_field("branch", &report.branch),
         json::string_field("remote", &report.remote),
         json::string_field("push_url", &report.push_url),
@@ -1496,7 +1587,12 @@ fn dry_run_json(report: &Report, verdict: &str, mode: Mode) -> String {
         json::string_field("status", verdict),
         json::string_field("receipt_dir", &dir),
         json::bool_field("lease", mode == Mode::Force),
-    ])
+    ];
+    fields.extend(report.base_fields());
+    if !report.next.is_empty() {
+        fields.push(json::string_array_field("next", &report.next));
+    }
+    json::object(&fields)
 }
 
 pub(crate) fn now_nanos() -> i64 {
