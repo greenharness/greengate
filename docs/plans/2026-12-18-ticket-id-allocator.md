@@ -24,7 +24,7 @@ namespace, is judged as before.
 
 ## Verification
 
-- `cargo test -p greengate --test it -- push_gates`: `a_ticket_id_reservation_owes_no_push_gate` (exit 0, gate never runs) and `the_same_commit_on_a_branch_or_elsewhere_is_still_gated` (a branch, `refs/relais/ids/…`, and a non-root commit under the namespace are refused or run) pass; both failed before the change.
+- `cargo test -p greengate --test it -- push_gates`: `a_ticket_id_reservation_owes_no_push_gate` failed before the change (the gate ran: `left: 1, right: 0`) and passes after (exit 0, gate never runs). `the_same_commit_on_a_branch_or_elsewhere_is_still_gated` (a branch, `refs/relais/ids/…`, a non-root commit under the namespace) and `a_branch_pushed_beside_a_reservation_is_still_gated` (a mixed push is refused on its branch) are regression guards that pass on both sides.
 - clippy `-D warnings` and `cargo fmt --check` clean.
 - Live: the canonical plan's Phase 0 probe after this release.
 
