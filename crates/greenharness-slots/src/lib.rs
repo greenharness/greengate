@@ -849,10 +849,9 @@ pub struct Waiter {
     key: (u64, u64),
     /// The ticket's open, flocked file, while this waiter is in the queue.
     ticket: Option<File>,
-    /// The (dev, inode) of `queue/` when the ticket was made: a directory made
-    /// again by another process has a different one, and this waiter's ticket
-    /// is not in it.
-    queue_key: Option<(u64, u64)>,
+    /// `queue/` held open from the join: the open handle keeps its inode, so
+    /// a directory made again never shares the key it reads.
+    queue_handle: Option<File>,
     /// The reason of the last poll that did not admit this waiter, and when
     /// it said so: the time since then is waited under that reason.
     last_reason: Option<(Instant, WaitReason)>,
@@ -898,7 +897,7 @@ impl Waiter {
             ));
         }
         let (file, key) = join_queue(dir, &id, &holder)?;
-        let queue_dir = dir.join("queue");
+        let queue_handle = File::open(dir.join("queue")).ok(); // best-effort: no handle, no rejoin
         Ok(Waiter {
             dir: dir.to_path_buf(),
             sizing,
@@ -908,7 +907,7 @@ impl Waiter {
             id,
             key,
             ticket: Some(file),
-            queue_key: platform::path_key(&queue_dir),
+            queue_handle,
             last_reason: None,
             waited_by: WaitedBy::default(),
         })
@@ -1060,21 +1059,23 @@ impl Waiter {
     /// make it again and take a ticket at the back, since the old line went
     /// with it. A directory that cannot be made again is the poll's error.
     fn rejoin_if_line_vanished(&mut self) -> io::Result<()> {
-        let queue = self.dir.join("queue");
-        // Gone, or made again by another process (a different inode): either
-        // way this waiter's ticket went with the old directory.
-        let vanished = match queue.symlink_metadata() {
-            Err(_) => true,
-            Ok(_) => self.queue_key.is_some() && platform::path_key(&queue) != self.queue_key,
+        // Gone, or removed and made again by another process: the directory
+        // this waiter joined is not the one at `queue/` now, and its ticket went
+        // with it. A ticket removed from a line that still stands is not this
+        // case: that one errs.
+        let Some(handle) = self.queue_handle.as_ref() else {
+            return Ok(());
         };
-        if self.ticket.is_none() || !vanished {
+        let joined = platform::file_key(&handle.metadata()?);
+        let now = platform::path_key(&self.dir.join("queue"));
+        if self.ticket.is_none() || now == Some(joined) {
             return Ok(());
         }
         safe_dir(&self.dir).map_err(io::Error::other)?;
         let (file, key) = join_queue(&self.dir, &self.id, &self.holder)?;
         self.ticket = Some(file);
         self.key = key;
-        self.queue_key = platform::path_key(&queue);
+        self.queue_handle = File::open(self.dir.join("queue")).ok(); // best-effort: see `new_in_on`
         Ok(())
     }
 
