@@ -37,7 +37,11 @@ impl PushRefs {
     /// Read on first use. A check that never asks never blocks on stdin —
     /// which matters, because pre-commit's stdin is not a ref list.
     pub fn get(&self) -> &[PushRef] {
-        self.0.get_or_init(|| parse(std::io::stdin().lock()))
+        self.0.get_or_init(|| {
+            let mut refs = parse(std::io::stdin().lock());
+            refs.retain(|r| !is_reservation(r));
+            refs
+        })
     }
 
     /// Pre-populated, so `.get()` never touches stdin at all.
@@ -102,6 +106,29 @@ pub fn synthetic_from_upstream() -> Result<PushRef, String> {
 /// the remote's advertised default, then the two names it is almost always
 /// called.
 const DEFAULT_BASES: &[&str] = &["origin/HEAD", "origin/main", "origin/master"];
+
+/// Where relais reserves ticket ids (decisions ADR-0116).
+const RESERVATION_PREFIX: &str = "refs/programmes/ids/";
+/// git's empty tree.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// A ticket-id reservation: a parentless empty-tree commit pushed under
+/// `refs/programmes/ids/`. It publishes no work, so no gate has anything to
+/// answer for; any other ref, or any other commit there, is judged as usual.
+pub fn is_reservation(r: &PushRef) -> bool {
+    r.remote_ref.starts_with(RESERVATION_PREFIX)
+        && !r.local_oid.chars().all(|c| c == '0')
+        && crate::git::stdout(&[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{}^{{tree}}", r.local_oid),
+        ])
+        .as_deref()
+            == Some(EMPTY_TREE)
+        && crate::git::stdout(&["rev-list", "--parents", "-n", "1", &r.local_oid]).as_deref()
+            == Some(r.local_oid.as_str())
+}
 
 pub fn parse<R: BufRead>(r: R) -> Vec<PushRef> {
     r.lines()

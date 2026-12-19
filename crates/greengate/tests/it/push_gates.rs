@@ -247,6 +247,94 @@ fn a_deletion_is_never_refused() {
     assert_eq!(runs(&log), 0);
 }
 
+/// A parentless empty-tree commit: the record a ticket-id reservation pushes.
+fn empty_root(r: &Repo) -> String {
+    let out = r.git(&[
+        "commit-tree",
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "-m",
+        "reserve follow-ups amber-otter",
+    ]);
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn a_ticket_id_reservation_owes_no_push_gate() {
+    if missing("node") {
+        return;
+    }
+    let (r, _, log) = gated_any("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&r);
+    let dst = "refs/programmes/ids/follow-ups/amber-otter";
+    let line = format!("{root} {root} {dst} {zeros}\n");
+    let (code, out, err) = hook(&r, &line, &[]);
+    assert_eq!(code, 0, "a reservation is not refused: {out}{err}");
+    assert_eq!(runs(&log), 0, "no gate runs for a reservation");
+}
+
+#[test]
+fn the_same_commit_on_a_branch_or_elsewhere_is_still_gated() {
+    if missing("node") {
+        return;
+    }
+    let (r, _, log) = gated_any("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&r);
+    // Outside the namespace, and a non-root commit inside it, are gated.
+    let child = String::from_utf8_lossy(
+        &r.git(&[
+            "commit-tree",
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "-p",
+            "HEAD",
+            "-m",
+            "child",
+        ])
+        .stdout,
+    )
+    .trim()
+    .to_string();
+    // Each is judged as any push is: its gate is refused or run, never skipped.
+    for (src, dst) in [
+        (root.as_str(), "refs/heads/feat/y"),
+        (root.as_str(), "refs/relais/ids/follow-ups/amber-otter"),
+        (child.as_str(), "refs/programmes/ids/follow-ups/amber-otter"),
+    ] {
+        let before = runs(&log);
+        let line = format!("{src} {src} {dst} {zeros}\n");
+        let (code, out, err) = hook(&r, &line, &[]);
+        let refused = code != 0 && err.contains("push gate has not run on");
+        assert!(
+            refused || runs(&log) > before,
+            "{dst} from {src} is gated: {code} {out}{err}"
+        );
+    }
+}
+
+/// `gated` with the gate scoped to every path, so any tree it is owed on.
+fn gated_any(sev: &str, exit: i32) -> (Repo, String, std::path::PathBuf) {
+    let r = Repo::new();
+    let log = r.path(".git/gate.log");
+    r.stage(
+        "gate.js",
+        &format!(
+            "require('fs').appendFileSync({:?},'x'); process.exit({exit})\n",
+            log.to_str().expect("utf8")
+        ),
+    );
+    r.commit("chore: base");
+    let base = head(&r);
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    r.stage(
+        "greengate.conf",
+        &crate::common::maintenance(format!("pre-push    suite  *  {sev}  node gate.js\n")),
+    );
+    r.commit("chore: the gate");
+    crate::tree_gates::trust_and_install(&r);
+    (r, base, log)
+}
+
 #[test]
 fn an_unwalkable_range_fails_closed_and_refuses() {
     if missing("node") {
