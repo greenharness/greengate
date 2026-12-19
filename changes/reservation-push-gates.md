@@ -1,0 +1,1 @@
+A push of a ticket-id reservation (a parentless empty-tree commit to `refs/programmes/ids/<slug>/<pair>`, as `relais programme new-ticket` makes) owes no push gate: pre-push drops such refs before judging, so a reservation-only push is neither refused nor gated. Any other ref, and any commit with a parent or a non-empty tree under that namespace, is judged as before.
