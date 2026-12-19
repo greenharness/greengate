@@ -422,25 +422,43 @@ pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(3600);
 /// The test seam for the stall window, read here at the binary's edge.
 const STALL_ENV: &str = greenharness_slots::STALL_ENV;
 
+/// Who is waiting: a run in the caller's foreground, or a detached worker
+/// ([`DETACHED_ENV`] set), whose log is read later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    Foreground,
+    DetachedWorker,
+}
+
+impl Caller {
+    /// This process, from its environment.
+    fn here() -> Caller {
+        if std::env::var_os(DETACHED_ENV).is_some() {
+            Caller::DetachedWorker
+        } else {
+            Caller::Foreground
+        }
+    }
+}
+
 /// How a `slot run` wait is bounded (ADR-0022, ADR-0028): a foreground run
 /// has no stall window and waits to its `--wait`; a detached worker takes the
 /// crate's stall rule (`stall` is [`STALL_ENV`]'s value, 300 s when unset)
 /// under its ceiling. The warning, for a bad `stall`, is the caller's to print.
 fn wait_bounds(
-    worker: bool,
+    caller: Caller,
     max_wait: Duration,
     stall: Option<&str>,
 ) -> (greenharness_slots::WaitBounds, Option<String>) {
-    if !worker {
-        let bounds = greenharness_slots::WaitBounds {
-            window: None,
-            ceiling: max_wait,
-        };
-        return (bounds, None);
-    }
-    let (window, warning) = greenharness_slots::Stall::window_from(stall);
+    let (window, warning) = match caller {
+        Caller::Foreground => (None, None),
+        Caller::DetachedWorker => {
+            let (window, warning) = greenharness_slots::Stall::window_from(stall);
+            (Some(window), warning)
+        }
+    };
     let bounds = greenharness_slots::WaitBounds {
-        window: Some(window),
+        window,
         ceiling: max_wait,
     };
     (bounds, warning)
@@ -969,8 +987,9 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
     }
     // A detached worker is not under the Bash tool's kill: its wait keeps the
     // ceiling it was started with, 3600 s by default (ADR-0028).
-    let worker = std::env::var_os(DETACHED_ENV).is_some();
-    if let Some(wait) = max_wait.filter(|w| !worker && w.as_secs() > MAX_FOREGROUND_WAIT) {
+    let caller = Caller::here();
+    let foreground = caller == Caller::Foreground;
+    if let Some(wait) = max_wait.filter(|w| foreground && w.as_secs() > MAX_FOREGROUND_WAIT) {
         return usage_error_hint(
             json,
             &format!(
@@ -1059,8 +1078,9 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
     };
     // A foreground wait's only bound is `--wait` (ADR-0022, amended
     // 2026-11-28); a detached worker also ends on a stalled line (f70).
-    let (bounds, stall_warning) =
-        wait_bounds(worker, max_wait, std::env::var(STALL_ENV).ok().as_deref());
+    // Read lossily: a value that is not UTF-8 warns like any bad value.
+    let stall_setting = std::env::var_os(STALL_ENV).map(|v| v.to_string_lossy().into_owned());
+    let (bounds, stall_warning) = wait_bounds(caller, max_wait, stall_setting.as_deref());
     if let Some(warning) = stall_warning {
         say_err(&format!("{BIN}: {warning}"));
     }
@@ -1141,7 +1161,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                 None,
                 last_why.as_deref(),
             );
-            let message = end_message(&end, max_wait, worker);
+            let message = end_message(&end, max_wait, caller);
             say_err(&format!("{BIN}: {message}"));
             let detail = format!("{{\"message\":\"{}\"}}", crate::json::escape(&message));
             return match end {
@@ -1166,7 +1186,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                     say_err(&format!(
                         "  `{label}` did not run (exit {BUSY_EXIT}); retry later, or pass --now to skip the queue"
                     ));
-                    if !worker {
+                    if foreground {
                         say_err(&format!("  or detached: {BIN} slot run --detach -- <cmd>"));
                     }
                     WaitEnd {
@@ -1223,7 +1243,7 @@ fn spawn_and_say(
 
 /// Why a `slot run` wait ended, in one line under 80 columns. A worker's
 /// ceiling at [`DETACHED_MAX_WAIT`] says it was the default.
-fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration, worker: bool) -> String {
+fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration, caller: Caller) -> String {
     match end {
         // Only a detached worker has a window (f70).
         greenharness_slots::LineEnd::Stalled { window, .. } => {
@@ -1233,7 +1253,7 @@ fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration, worker: bo
             )
         }
         greenharness_slots::LineEnd::Ceiling { .. } => {
-            let default = if worker && max_wait == DETACHED_MAX_WAIT {
+            let default = if caller == Caller::DetachedWorker && max_wait == DETACHED_MAX_WAIT {
                 " (detached default)"
             } else {
                 ""
@@ -2056,7 +2076,7 @@ mod tests {
     #[cfg(unix)]
     fn a_detached_worker_ends_on_a_stalled_line() {
         let (dir, _held, waiter) = a_full_line("stalled");
-        let (bounds, warning) = wait_bounds(true, DETACHED_MAX_WAIT, None);
+        let (bounds, warning) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, None);
         assert_eq!(warning, None);
         match wait_by_hand(&dir, waiter, bounds, None) {
             (greenharness_slots::LineEnd::Stalled { window, .. }, waited) => {
@@ -2074,7 +2094,7 @@ mod tests {
     #[cfg(unix)]
     fn a_detached_worker_waits_past_1800_s_while_the_line_moves() {
         let (dir, _held, waiter) = a_full_line("moving");
-        let (bounds, _) = wait_bounds(true, DETACHED_MAX_WAIT, None);
+        let (bounds, _) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, None);
         match wait_by_hand(&dir, waiter, bounds, Some(60)) {
             (greenharness_slots::LineEnd::Ceiling { waited }, last) => {
                 assert!(waited >= DETACHED_MAX_WAIT, "{waited:?}");
@@ -2091,7 +2111,7 @@ mod tests {
     #[cfg(unix)]
     fn a_short_detached_wait_ends_at_its_ceiling_and_a_bad_seam_warns() {
         let (dir, _held, waiter) = a_full_line("short");
-        let (bounds, _) = wait_bounds(true, Duration::from_secs(200), None);
+        let (bounds, _) = wait_bounds(Caller::DetachedWorker, Duration::from_secs(200), None);
         match wait_by_hand(&dir, waiter, bounds, None) {
             (greenharness_slots::LineEnd::Ceiling { waited }, _) => {
                 assert!(waited >= Duration::from_secs(200), "{waited:?}");
@@ -2099,17 +2119,18 @@ mod tests {
             (other, _) => panic!("expected the ceiling, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
-        let (bounds, warning) = wait_bounds(true, DETACHED_MAX_WAIT, Some("abc"));
+        let (bounds, warning) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, Some("abc"));
         assert_eq!(bounds.window, Some(Duration::from_secs(300)));
         assert!(warning.is_some_and(|w| w.contains(STALL_ENV)));
-        let (bounds, _) = wait_bounds(true, DETACHED_MAX_WAIT, Some("2"));
+        let (bounds, _) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, Some("2"));
         assert_eq!(bounds.window, Some(Duration::from_secs(2)));
     }
 
     /// A foreground wait has no stall window and ignores the seam (t21).
     #[test]
     fn a_foreground_wait_has_no_stall_window() {
-        let (bounds, warning) = wait_bounds(false, Duration::from_secs(90), Some("abc"));
+        let (bounds, warning) =
+            wait_bounds(Caller::Foreground, Duration::from_secs(90), Some("abc"));
         assert_eq!(bounds.window, None);
         assert_eq!(bounds.ceiling, Duration::from_secs(90));
         assert_eq!(warning, None);
@@ -2127,16 +2148,16 @@ mod tests {
         let ceiling = LineEnd::Ceiling {
             waited: DETACHED_MAX_WAIT,
         };
-        let stall = end_message(&stalled, DETACHED_MAX_WAIT, true);
-        let bound = end_message(&ceiling, DETACHED_MAX_WAIT, true);
+        let stall = end_message(&stalled, DETACHED_MAX_WAIT, Caller::DetachedWorker);
+        let bound = end_message(&ceiling, DETACHED_MAX_WAIT, Caller::DetachedWorker);
         assert_eq!(stall, "no progress in the host slot line for 300s");
         assert_eq!(bound, "no host slot within --wait 3600s (detached default)");
         assert_eq!(
-            end_message(&ceiling, Duration::from_secs(1), true),
+            end_message(&ceiling, Duration::from_secs(1), Caller::DetachedWorker),
             "no host slot within --wait 1s"
         );
         assert_eq!(
-            end_message(&ceiling, DETACHED_MAX_WAIT, false),
+            end_message(&ceiling, DETACHED_MAX_WAIT, Caller::Foreground),
             "no host slot within --wait 3600s"
         );
         for line in [stall, bound] {
