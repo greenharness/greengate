@@ -109,9 +109,31 @@ was ready". No test adds an outer wait (ADR-0040).
 - `cargo test -p greengate --test it -- tree_gates::` alone: green.
 - `cargo clippy -p greengate --tests -- -D warnings`: clean.
 
+## Verification results (2026-12-21)
+
+- Stress on this branch (`/tmp/f306-scripts/stress.sh` inside one
+  `greengate slot run`), 21 module runs, load 235 to 482, each `cargo test`
+  exit read unmasked: the four tests failed 0 of 21 each, so no failure
+  was observed (baseline on origin/main, at load 24 to 470: 18, 14, 12 and 10
+  of 21). Failures in that run were all outside the plan:
+  `an_unmeasured_covering_check_counts_as_cover` 4 and
+  `a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps` 4 (the pid
+  file was missing at `tree_gates.rs:224`). `a_gate_runs_behind_a_long_check_…`
+  failed 0 of 21.
+- Calibration: the slowest commit timed by the scratch timer was 5,864 ms
+  (`a_reword_keeps_the_tree_proof`; `an_ignored_module…` 4,400 ms;
+  `a_tree_that_moves…` 4,066 ms). That is under the 7.5 s bound. The timer was
+  removed before the commit, and `git diff` holds no `F306_COMMIT_MS`.
+  `tree_lint_lines_fit_eighty_columns` commits through its own `no_color`,
+  so the timer did not cover it.
+- `tree_gates::` alone after the change: 22 passed in 65 s at a falling
+  load of 195 (32 to 38 s before, at load 42 to 160). That is not a like-for-like
+  timing: the host slots stayed busy for the quiet rerun.
+- `cargo clippy -p greengate --tests -- -D warnings`: clean.
+
 ## Phases
 
-- [ ] Phase 1: `crates/greengate/tests/it/tree_gates.rs`
+- [x] Phase 1: `crates/greengate/tests/it/tree_gates.rs`
 
 ## Full reviews (reference)
 
