@@ -36,4 +36,8 @@ need a materialised snapshot per tool.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-refuses-foreign-checkout.md`
+- [x] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-refuses-foreign-checkout.md`
+
+## Result
+
+New test `a_tag_is_refused_from_a_checkout_at_another_commit` passes; without `foreign_checkout` its first push exits 0 and the assertion fails. `a_tag_is_judged_on_the_tagged_commits_waiver_file` was adjusted: it now checks out the tagged commit before each push, and tags at two different commits are refused (the intersection in `load_all` only matters for tags at one commit). An unresolvable tag beside a resolvable one is skipped by the comparison.

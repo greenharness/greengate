@@ -97,15 +97,27 @@ fn foreign_checkout(tagged: &[String]) -> Option<String> {
     }
     let head =
         git::stdout(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).unwrap_or_default();
-    if tagged.iter().all(|c| *c == head) {
+    let null = "0".repeat(40);
+    // A null placeholder is a tag whose object is not here: it falls back as
+    // before and names no commit to compare.
+    if tagged.iter().all(|c| *c == head || *c == null) {
         return None;
     }
-    let short: Vec<&str> = tagged.iter().map(|c| &c[..c.len().min(10)]).collect();
+    let short: Vec<&str> = tagged
+        .iter()
+        .filter(|c| **c != null)
+        .map(|c| &c[..c.len().min(10)])
+        .collect();
+    let at = if head.is_empty() {
+        "no commit"
+    } else {
+        &head[..head.len().min(10)]
+    };
     Some(format!(
         "this checkout is at {}, not at the tagged commit {}: the audit reads the \
          checkout's lockfile, so it would judge another commit's findings — check out \
          the tag (a detached worktree at it works) and push from there",
-        &head[..head.len().min(10)],
+        at,
         short.join(", ")
     ))
 }

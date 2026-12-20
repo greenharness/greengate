@@ -2402,10 +2402,8 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         ("refs/tags/v1.0.1", bare_sha),
     ];
     let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
-    assert_ne!(
-        code, 0,
-        "one tag without the waiver refuses the push: {out}"
-    );
+    assert_ne!(code, 0, "tags at two commits are refused: {out}");
+    assert!(out.contains("not at the tagged commit"), "{out}");
     let refs = [
         ("refs/tags/v1.0.0", waived_sha),
         ("refs/tags/v1.0.1", waived_sha),
