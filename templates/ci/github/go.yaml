@@ -39,7 +39,7 @@ jobs:
         uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: 1.27.5
+          go-version-file: go.mod
       - run: test -z "$(gofmt -l .)" # pre-commit-gofmt
       - run: go vet ./... # pre-commit-go-vet
       - run: go test ./... # pre-push-go-test
@@ -222,6 +222,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: 1.27.5
+          go-version-file: go.mod
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: govulncheck ./...

@@ -1591,11 +1591,12 @@ fn the_pin_check_reads_the_key_not_a_substring() {
     ));
 }
 
-/// No template installs or selects a tool by a moving name: the Go and Node
-/// toolchains and `govulncheck` are pinned to an exact version
-/// (toolchain.language-pinned).
+/// No template installs or selects a tool by a moving name. Go is read from
+/// the repository's own `go.mod` (toolchain.one-pin-read-by-both) or, where an
+/// image is the launcher, declared a float with its reason on the line before;
+/// `govulncheck` is an exact version and Node a major.
 #[test]
-fn every_template_tool_is_pinned() {
+fn every_template_tool_is_pinned_or_read_from_the_repository() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     for forge in ["forgejo", "github"] {
@@ -1609,18 +1610,24 @@ fn every_template_tool_is_pinned() {
     files.sort();
     files.push(root.join("docs/ci.md"));
 
-    let mut pins = 0;
+    let mut seen = 0;
     let mut offenders = Vec::new();
     for path in &files {
         let text = std::fs::read_to_string(path).unwrap();
-        for (index, line) in text.lines().enumerate() {
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
             let body = line.trim();
-            if body.starts_with("go-version: 1.") || body.starts_with("image: golang:1.") {
-                pins += 1;
+            let declared = index > 0 && lines[index - 1].trim_start().starts_with("# float:");
+            if body.starts_with("go-version-file: go.mod")
+                || body.starts_with("image: golang:latest") && declared
+                || body.contains("govulncheck@v")
+                || body.starts_with("node-version: 2")
+            {
+                seen += 1;
             }
             let moving = body.contains("go install") && body.contains("@latest")
                 || body.starts_with("go-version: stable")
-                || body.starts_with("image: golang:latest")
+                || body.starts_with("image: golang:latest") && !declared
                 || body.starts_with("node-version: lts")
                 || body.starts_with("node-version: latest")
                 || body.starts_with("image: node:lts")
@@ -1632,12 +1639,13 @@ fn every_template_tool_is_pinned() {
     }
     // A floor, so a matcher that stops matching cannot pass with nothing read.
     assert!(
-        pins >= 6,
-        "read only {pins} Go version pins, expected at least 6"
+        seen >= 10,
+        "read only {seen} pinned tool lines, expected at least 10"
     );
     assert!(
         offenders.is_empty(),
-        "tool(s) selected by a moving name:\n{}\n\npin an exact version (govulncheck@vX.Y.Z, go-version: 1.x.y, node-version: <major>)",
+        "tool(s) selected by a moving name:\n{}\n\npin an exact version (govulncheck@vX.Y.Z, node-version: <major>), \
+         read go from go.mod, or put `# float: <reason>` on the line before",
         offenders.join("\n")
     );
 }
