@@ -186,6 +186,39 @@ fn vulnerabilities_warn_on_a_branch_and_refuse_a_v_tag() {
     assert!(out.contains("does not ship"), "{out}");
 }
 
+/// A delete publishes nothing, so a push that only deletes a `v*` tag is no
+/// release: it takes no waiver read and no refusal, whatever the working
+/// tree holds (f285). The same findings refuse the push that creates the tag.
+#[test]
+fn a_tag_delete_passes_whatever_the_working_tree_holds() {
+    let r = repo();
+    shim(&r, "cargo-audit", "exit 0");
+    shim(&r, "cargo", &cargo_reaching("app v0.1.0 (/repo/app)"));
+    let zero = "0".repeat(40);
+    for waivers in [
+        None,
+        Some("RUSTSEC-2025-0001 2999-01-01 nope\n"),
+        Some("garbage\n"),
+    ] {
+        if let Some(text) = waivers {
+            std::fs::write(r.path(".greengate-audit-waivers"), text).unwrap();
+        }
+        let (code, out) = push_check_at(
+            &r,
+            "pre-push-audit-rust",
+            "refs/tags/v1.0.0",
+            None,
+            &[],
+            &zero,
+        );
+        assert_eq!(code, 0, "a tag delete must not be refused: {out}");
+        assert!(!out.contains("waivers read from"), "{out}");
+        assert!(!out.contains("a reviewed waiver"), "{out}");
+    }
+    let (code, out) = push_check(&r, "pre-push-audit-rust", "refs/tags/v1.0.0");
+    assert_ne!(code, 0, "creating the tag is still judged: {out}");
+}
+
 /// A tag that merely starts with the letter v is not a release.
 #[test]
 fn a_vendor_tag_is_not_a_release() {

@@ -1,0 +1,1 @@
+A push that only deletes a `v*` tag is no release: `pre-push-audit-*` runs the branch audit (findings warn) and reads no `.greengate-audit-waivers`, so it cannot be refused for what the working tree holds (patch).

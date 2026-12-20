@@ -44,13 +44,16 @@ enum Report {
 
 /// Does this push carry a release? `v` + digit, so `v1.6.6` and `v2` gate
 /// while a tag that merely starts with a letter v (`vendor-drop`) does not.
-/// Deletes push no code and carry nothing.
+/// A delete (null local oid) publishes nothing, so it is no release: a push
+/// that only deletes a `v*` tag runs the branch audit (warnings, no waiver
+/// read) and cannot be refused for what the working tree holds.
 fn releasing(refs: &[PushRef]) -> bool {
     refs.iter().any(|r| {
-        r.remote_ref
-            .strip_prefix("refs/tags/")
-            .and_then(|t| t.strip_prefix('v'))
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        !r.local_oid.bytes().all(|b| b == b'0')
+            && r.remote_ref
+                .strip_prefix("refs/tags/")
+                .and_then(|t| t.strip_prefix('v'))
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     })
 }
 
@@ -4605,6 +4608,19 @@ mod tests {
             remote_oid: "a".repeat(40),
         };
         assert!(release_commits(&[delete]).is_empty());
+    }
+
+    #[test]
+    fn a_tag_delete_is_no_release() {
+        let delete = PushRef {
+            local_ref: "(delete)".into(),
+            local_oid: "0".repeat(40),
+            remote_ref: "refs/tags/v1.0.0".into(),
+            remote_oid: "a".repeat(40),
+        };
+        assert!(!releasing(std::slice::from_ref(&delete)));
+        // Beside a real release the push still gates.
+        assert!(releasing(&[delete, tag("refs/tags/v1.0.1")]));
     }
 
     #[test]
