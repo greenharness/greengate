@@ -87,6 +87,29 @@ fn release_commits(refs: &[PushRef]) -> Vec<String> {
     commits
 }
 
+/// The audit tools read this checkout's lockfile, so a release is judged on
+/// the tagged commit's findings only when the checkout is at that commit.
+/// A refusal when it is not, or when several tags name different commits.
+/// `None` for an unresolvable tag (rehearsal snapshot) or a matching HEAD.
+fn foreign_checkout(tagged: &[String]) -> Option<String> {
+    if tagged.is_empty() {
+        return None;
+    }
+    let head =
+        git::stdout(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).unwrap_or_default();
+    if tagged.iter().all(|c| *c == head) {
+        return None;
+    }
+    let short: Vec<&str> = tagged.iter().map(|c| &c[..c.len().min(10)]).collect();
+    Some(format!(
+        "this checkout is at {}, not at the tagged commit {}: the audit reads the \
+         checkout's lockfile, so it would judge another commit's findings — check out \
+         the tag (a detached worktree at it works) and push from there",
+        &head[..head.len().min(10)],
+        short.join(", ")
+    ))
+}
+
 /// Where the waivers a release was judged on came from, for the refusal.
 fn waiver_source(tagged: &[String]) -> String {
     if tagged.is_empty() {
@@ -4312,6 +4335,10 @@ fn recorded(
         Vec::new()
     };
     let tagged = tagged.as_slice();
+    if let Some(refusal) = foreign_checkout(tagged) {
+        common::fail(&format!("{tool}: {refusal}"));
+        return Outcome::Failed;
+    }
     if let Some(record) = fresh_for_refs(settings, ctx.audits, check, refs) {
         common::ok(
             settings,

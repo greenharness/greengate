@@ -2364,9 +2364,9 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
     let waived_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
     let waived_sha = waived_sha.trim();
 
-    // The checkout lacks the waiver; the tagged commit commits it.
-    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
-    assert!(!repo.path(".greengate-audit-waivers").exists());
+    // The tag's commit commits the waiver; the push starts from a checkout
+    // at it (a checkout elsewhere is refused, see the next test).
+    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
     let (code, out) = push_check_at(
         &repo,
         "pre-push-audit-js",
@@ -2413,8 +2413,8 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
     let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
     assert_eq!(code, 0, "both tags waived: {out}");
 
-    // The checkout holds the waiver; the tagged commit does not.
-    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
+    // The tagged commit lacks the waiver, and the checkout is at it.
+    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
     let (code, out) = push_check_at(
         &repo,
         "pre-push-audit-js",
@@ -2432,4 +2432,45 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         "the refusal names its source: {out}"
     );
     assert!(out.contains("commit the file and re-tag"), "{out}");
+}
+
+/// A release is judged on the tagged commit alone: the tools read the
+/// checkout's lockfile, so a checkout at another commit is refused, and one
+/// at the tagged commit gets the tag's own result.
+#[test]
+fn a_tag_is_refused_from_a_checkout_at_another_commit() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm project");
+    shim(
+        &repo,
+        "pnpm",
+        "echo 'No known vulnerabilities found'; exit 0",
+    );
+    let tagged = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let tagged = tagged.trim();
+    repo.stage("README.md", "later\n");
+    repo.commit("docs: later");
+
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        tagged,
+    );
+    assert_ne!(code, 0, "a checkout at another commit is refused: {out}");
+    assert!(out.contains("not at the tagged commit"), "{out}");
+
+    repo.git(&["checkout", "--quiet", "--detach", tagged]);
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        tagged,
+    );
+    assert_eq!(code, 0, "a checkout at the tag is judged normally: {out}");
 }
