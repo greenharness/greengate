@@ -28,7 +28,7 @@ it to a file; the test asserts `"held":1`, the canonical path, and no symlink pa
 
 ## Verification
 
-- `cargo test -p greengate --test it a_rehearsal_journals`: passes on main.
+- On this branch, `cargo test -p greengate --test it a_rehearsal_journals` → 1 passed; the held view carries `"held":1` and `"repo":"<canonical path of the source worktree>"`, and not the symlink path.
 - Mutation: with `holder_for` not applying the source worktree, the test fails
   ("want … in the held view", holder repo = the snapshot path); restored after.
 

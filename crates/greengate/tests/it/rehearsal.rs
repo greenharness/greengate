@@ -510,7 +510,7 @@ fn a_rehearsal_journals_the_source_worktrees_canonical_path() {
         "gate.js",
         "const { spawnSync } = require('child_process');\n\
          const o = spawnSync(process.env.PROBE_AMONT, ['slots', '--json'], { encoding: 'utf8' });\n\
-         require('fs').writeFileSync(process.env.PROBE_OUT, o.stdout || '');\n\
+         require('fs').writeFileSync(process.env.PROBE_OUT, o.stdout || String(o.error || o.stderr));\n\
          process.exit(0);\n",
     );
     r.stage("a.txt", "seed\n");
