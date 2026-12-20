@@ -41,4 +41,4 @@ A test scans the templates and `docs/ci.md`: no `go install …@latest`, no
 
 ## Code review
 
-- greengate: platform (workflow refs and one test)
+- greengate: none (workflow version selectors and one test; no runtime code, flag, exit code or output changes; implementation-review reads the diff against the platform rules in full)
