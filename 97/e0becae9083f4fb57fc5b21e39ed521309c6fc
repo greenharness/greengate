@@ -1,0 +1,14 @@
+greensummit-v2
+tree 56ea3aa9dcde4d6080e4ac9f3ad086e3830dbde1
+gates ci-windows-test
+platform x86_64-windows
+input ci-windows-test 608fb9decd8ccf7ba4c702877cc5d38450b17739
+canon c41bb5fe511aac3882e8c4bb9b1dc4240d392508
+greengate attest-sign-windows
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgUpKx1QTdCdwZEjcw/MK/JGWqft
+YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
+LWVkMjU1MTkAAABAERFP79SY50/1LjkTD0y5BAHoTEhnob0MFazBBY8Geu1j+ShQIGozqp
+596ka2As1UOAN/FhYR3RDSWcTbIc2SDQ==
+-----END SSH SIGNATURE-----
