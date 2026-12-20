@@ -94,7 +94,8 @@ pub(crate) fn workflow(gates: &[(&str, &str)]) -> String {
 /// the test clock) lost to a gate a loaded host started late: the verdict
 /// lines the test asserts read "still running when the commit was ready"
 /// instead (f306). The slack caps the wait and adds none: `finish` returns
-/// once every gate is done, and a hung gate still ends at 15 s real time.
+/// once every gate is done, and a hung gate is still cancelled at 15 s
+/// real time.
 fn verdict_in_before_commit(r: &Repo) {
     r.git(&["config", "greengate.treeLintSlack", "60"]);
 }

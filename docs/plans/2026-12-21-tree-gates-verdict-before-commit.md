@@ -122,13 +122,17 @@ was ready". No test adds an outer wait (ADR-0040).
   failed 0 of 21.
 - Calibration: the slowest commit timed by the scratch timer was 5,864 ms
   (`a_reword_keeps_the_tree_proof`; `an_ignored_module…` 4,400 ms;
-  `a_tree_that_moves…` 4,066 ms). That is under the 7.5 s bound. The timer was
-  removed before the commit, and `git diff` holds no `F306_COMMIT_MS`.
-  `tree_lint_lines_fit_eighty_columns` commits through its own `no_color`,
-  so the timer did not cover it.
-- `tree_gates::` alone after the change: 22 passed in 65 s at a falling
-  load of 195 (32 to 38 s before, at load 42 to 160). That is not a like-for-like
-  timing: the host slots stayed busy for the quiet rerun.
+  `a_tree_that_moves…` 4,066 ms). That is under the 7.5 s bound,
+  measured on three of the four tests: `tree_lint_lines_fit_eighty_columns`
+  commits through its own `no_color`, so the timer did not cover it, and
+  its bound is not measured. The timer was removed before the commit, and
+  `git diff` holds no `F306_COMMIT_MS`.
+- Wall time of `tree_gates::` alone before and after: **not measured**. On
+  this branch it passed 22 of 22 in 65 s at a falling load of 195, against
+  32 to 38 s before at load 42 to 160. That is not like-for-like, and the
+  expectation "unchanged within noise" was not observed. Two quiet reruns
+  through `greengate slot run --max-wait 300` exited 75: no slot freed,
+  with the load climbing back to 322.
 - `cargo clippy -p greengate --tests -- -D warnings`: clean.
 
 ## Phases
@@ -139,8 +143,8 @@ was ready". No test adds an outer wait (ADR-0040).
 
 - backend (round 1 approve-with-changes, 21k, 22 s; round 2 approve): verification spec, placement, code-review reasons, all applied. Carried: the two inline `treeLintSlack 60` tests keep their line (a later cleanup).
 - lang:rust (round 1 approve-with-changes, 19k, 21 s; round 2 approve): name the four tests, one helper, 21 of 21 with the slowest time. Carried: "60 s unscaled" wording.
-- tui (round 1 approve-with-changes, 15k, 17 s; round 2 approve-with-changes): the "still running" line's width is filed as a follow-up; comment wording; 21 of 21; `a_hanging_version_probe…` named. Carried: the helper runs before the first commit of any kind (the code does).
+- tui (round 1 approve-with-changes, 15k, 17 s; round 2 approve-with-changes): the "still running" line's width is filed as a follow-up; comment wording; 21 of 21; `a_hanging_version_probe…` named. Carried: the helper runs before the first commit with a warm gate (in `an_ignored_module…` the first commit is withheld by the snapshot check before any gate runs).
 - unix (round 1 approve-with-changes, 13k, 11 s; round 2 approve): hung gate at 15 s, `finish()` cited, a run defined. 60 runs rejected (host load). Carried: the slack helps only a stampable commit (each of the four asserts on one); "60 s scaled by 0.25" wording.
-- codex (approve-with-changes): high, ADR-0113 calibration (accepted as the Calibration bullet, measured on the stressed runs); medium, 15 s is a polling budget (accepted). Delta: all four seats resolved. Carried: "once every gate has finished" wording (rust); helper before the first commit of any kind (tui; the code does); the stampable caveat in Behaviour (unix; each of the four asserts on a stampable commit); record the gate-run commit time in Actual (backend).
+- codex (approve-with-changes): high, ADR-0113 calibration (accepted as the Calibration bullet, measured on the stressed runs); medium, 15 s is a polling budget (accepted). Delta: all four seats resolved. Carried: "once every gate has finished" wording (rust); helper before the first commit with a warm gate (tui); the stampable caveat in Behaviour (unix; each of the four asserts on a stampable commit); record the gate-run commit time in Actual (backend).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=205b1ffed358 -->
