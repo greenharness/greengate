@@ -10,8 +10,8 @@ missing here.
 
 The CI templates no longer float the tools they install: `govulncheck` is
 installed at `v1.11.0`, and Node is `26` (`node-version` and the Forgejo
-`node:26` image). The Go toolchain (`go-version: stable`, `golang:latest`)
-stays a declared float, with its reason in a `# float:` comment. A copy made
+`node:26` image). Go is `1.27.5` (`go-version` and the
+`golang` image). A copy made
 before keeps what it has; copy the new lines to take the pins.
 
 ## v6.23.0
