@@ -194,7 +194,7 @@ fn a_tag_delete_passes_whatever_the_working_tree_holds() {
     let r = repo();
     shim(&r, "cargo-audit", "exit 0");
     shim(&r, "cargo", &cargo_reaching("app v0.1.0 (/repo/app)"));
-    let zero = "0".repeat(40);
+    let null_oid = "0".repeat(40);
     for waivers in [
         None,
         Some("RUSTSEC-2025-0001 2999-01-01 void: past the 90-day cap\n"),
@@ -207,13 +207,15 @@ fn a_tag_delete_passes_whatever_the_working_tree_holds() {
             &r,
             "pre-push-audit-rust",
             "refs/tags/v1.0.0",
-            None,
-            &[],
-            &zero,
+            None, // default scratch dir
+            &[],  // no extra env
+            &null_oid,
         );
         assert_eq!(code, 0, "a tag delete must not be refused: {out}");
         assert!(!out.contains("waivers read from"), "{out}");
     }
+    // The tag-creating push is judged on the vulnerability alone.
+    std::fs::remove_file(r.path(".greengate-audit-waivers")).unwrap();
     let (code, out) = push_check(&r, "pre-push-audit-rust", "refs/tags/v1.0.0");
     assert_ne!(code, 0, "creating the tag is still judged: {out}");
 }
@@ -1263,6 +1265,7 @@ fn a_waived_advisory_ships_until_its_waiver_expires() {
     )));
     let (code, out) = push_check(&r, "pre-push-audit-js", "refs/tags/v4.3.0");
     assert_eq!(code, 0, "{out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
     assert!(out.contains("GHSA-3gc7-fjrx-p6mg until"), "{out}");
     assert!(
         out.contains("(.greengate-audit-waivers)"),
@@ -1406,6 +1409,7 @@ fn a_branch_push_judges_the_ids_a_release_ships() {
 
     let (code, out) = push_check(&repo, "pre-push-audit-js", "refs/tags/v1.0.0");
     assert_eq!(code, 0, "the tag agrees: {out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
 
     // A shipped id not waived still warns that it will block.
     std::fs::write(repo.path(".greengate-audit-waivers"), "").expect("clear");
@@ -2406,6 +2410,7 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         waived_sha,
     );
     assert_eq!(code, 0, "the tagged commit's waiver holds: {out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
 
     // An annotated tag is peeled to its commit.
     repo.git(&["tag", "-a", "-m", "release", "v1.0.0", waived_sha]);

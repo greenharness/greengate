@@ -42,6 +42,11 @@ enum Report {
     CouldNotCheck,
 }
 
+/// The all-zero oid git sends for a ref that is being deleted.
+fn is_null_oid(oid: &str) -> bool {
+    !oid.is_empty() && oid.bytes().all(|b| b == b'0')
+}
+
 /// Does this push carry a release? `v` + digit, so `v1.6.6` and `v2` gate
 /// while a tag that merely starts with a letter v (`vendor-drop`) does not.
 /// A delete (null local oid) publishes nothing, so it is no release: a push
@@ -50,7 +55,7 @@ enum Report {
 /// refused for what the working tree holds.
 fn releasing(refs: &[PushRef]) -> bool {
     refs.iter().any(|r| {
-        !r.local_oid.bytes().all(|b| b == b'0')
+        !is_null_oid(&r.local_oid)
             && r.remote_ref
                 .strip_prefix("refs/tags/")
                 .and_then(|t| t.strip_prefix('v'))
@@ -66,7 +71,7 @@ fn release_commits(refs: &[PushRef]) -> Vec<String> {
         .iter()
         .filter(|r| releasing(std::slice::from_ref(r)))
         // A tag delete carries the null oid and no commit to judge.
-        .filter(|r| !r.local_oid.bytes().all(|b| b == b'0'))
+        .filter(|r| !is_null_oid(&r.local_oid))
         .map(|r| {
             git::stdout(&[
                 "rev-parse",
