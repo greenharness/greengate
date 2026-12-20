@@ -45,8 +45,9 @@ enum Report {
 /// Does this push carry a release? `v` + digit, so `v1.6.6` and `v2` gate
 /// while a tag that merely starts with a letter v (`vendor-drop`) does not.
 /// A delete (null local oid) publishes nothing, so it is no release: a push
-/// that only deletes a `v*` tag runs the branch audit (warnings, no waiver
-/// read) and cannot be refused for what the working tree holds.
+/// that only deletes a `v*` tag runs the branch audit (findings warn; the working-tree waiver file may say a
+/// finding is covered, but no release judgement rests on it) and cannot be
+/// refused for what the working tree holds.
 fn releasing(refs: &[PushRef]) -> bool {
     refs.iter().any(|r| {
         !r.local_oid.bytes().all(|b| b == b'0')

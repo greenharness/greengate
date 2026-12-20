@@ -9,8 +9,8 @@ ticket: decisions:follow-ups/f285-greengate-tag-delete-reads-working-tree-waiver
 
 ## Goal
 
-for a release judgement, whatever the working tree holds.
-read and no release refusal, whatever the working tree holds.
+A push that only deletes a `v*` tag publishes nothing, so it is no release: no
+release refusal and no release judgement, whatever the working tree holds.
 
 ## Non-goals
 
