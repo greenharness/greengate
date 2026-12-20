@@ -4659,6 +4659,23 @@ mod tests {
         );
     }
 
+    /// Puts the process back in the directory it was in, even when an assertion
+    /// panics, so no later test runs inside a temporary repository.
+    struct CwdGuard(std::path::PathBuf);
+
+    impl CwdGuard {
+        fn save() -> Self {
+            Self(std::env::current_dir().unwrap())
+        }
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            // Not unwrapped: a panic while unwinding would abort the whole run.
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
     #[test]
     fn a_missing_waiver_file_in_a_commit_is_absent() {
         // The repository's own HEAD carries no waiver file: absent, no problem.
@@ -4689,7 +4706,7 @@ mod tests {
     fn a_listed_blob_that_cannot_be_read_is_unreadable() {
         let _cwd = crate::lock_cwd();
         let dir = std::env::temp_dir().join(format!("f288-missing-blob-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| {
             let out = crate::git::output_in(&dir, args).expect("git runs");
@@ -4715,15 +4732,7 @@ mod tests {
         let loose = dir.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
         std::fs::remove_file(&loose).expect("the blob is a loose object");
 
-        let _restore = {
-            struct Restore(std::path::PathBuf);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    let _ = std::env::set_current_dir(&self.0);
-                }
-            }
-            Restore(std::env::current_dir().unwrap())
-        };
+        let _restore = CwdGuard::save();
         std::env::set_current_dir(&dir).unwrap();
         let w = Waivers::load_at(&commit, 0);
         assert!(w.unreadable, "{:?}", w.problems());
@@ -4734,16 +4743,17 @@ mod tests {
             w.problems()
         );
         assert!(!w.covers("GHSA-aaaa-bbbb-cccc"));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
     }
 
+    #[cfg(unix)]
     /// A symlink and a directory at the waiver path are unreadable, never read
     /// as waivers and never absent, in a real repository.
     #[test]
     fn a_symlink_or_directory_at_the_waiver_path_is_unreadable() {
         let _cwd = crate::lock_cwd();
         let dir = std::env::temp_dir().join(format!("f288-nonblob-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
         std::fs::create_dir_all(dir.join(WAIVERS_FILE)).unwrap();
         std::fs::write(dir.join(WAIVERS_FILE).join("inside"), "x\n").unwrap();
         let git = |args: &[&str]| {
@@ -4778,15 +4788,7 @@ mod tests {
         ]);
         let link_commit = git(&["rev-parse", "HEAD"]);
 
-        let _restore = {
-            struct Restore(std::path::PathBuf);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    let _ = std::env::set_current_dir(&self.0);
-                }
-            }
-            Restore(std::env::current_dir().unwrap())
-        };
+        let _restore = CwdGuard::save();
         std::env::set_current_dir(&dir).unwrap();
         for (commit, what) in [(&dir_commit, "a directory"), (&link_commit, "a symlink")] {
             let w = Waivers::load_at(commit, 0);
@@ -4799,7 +4801,7 @@ mod tests {
             );
             assert!(!w.covers("anything"), "{what} waives nothing");
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
     }
 
     /// A committed waiver is read back from the root and from a subdirectory:
@@ -4808,7 +4810,7 @@ mod tests {
     fn a_committed_waiver_is_read_from_the_root_and_a_subdirectory() {
         let _cwd = crate::lock_cwd();
         let dir = std::env::temp_dir().join(format!("f288-waiver-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let git = |args: &[&str]| {
             let out = crate::git::output_in(&dir, args).expect("git runs");
@@ -4835,15 +4837,7 @@ mod tests {
         ]);
         let commit = git(&["rev-parse", "HEAD"]);
 
-        /// Puts the process back in its own directory, even when an assertion
-        /// panics, so no later test runs inside this temporary repository.
-        struct Restore(std::path::PathBuf);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                let _ = std::env::set_current_dir(&self.0);
-            }
-        }
-        let _restore = Restore(std::env::current_dir().unwrap());
+        let _restore = CwdGuard::save();
         for sub in [dir.clone(), dir.join("sub")] {
             std::env::set_current_dir(&sub).unwrap();
             let w = Waivers::load_at(&commit, days_from_date("2026-10-05").unwrap());
@@ -4851,7 +4845,7 @@ mod tests {
             assert!(w.problems().is_empty(), "{:?}", w.problems());
             assert!(w.covers("GHSA-aaaa-bbbb-cccc"), "read from {sub:?}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
     }
 
     #[test]
