@@ -25,19 +25,19 @@ read and no release refusal, whatever the working tree holds.
 Decision: a delete is no release (it ships nothing, and `releasing`'s own doc
 already said "deletes push no code"). In `hooks/audit.rs`, `releasing` ignores a
 ref whose local oid is null. A delete-only push is then `AuditMode::Branch`:
-findings warn, `Waivers` is never loaded. A mixed push (delete plus a real
+findings warn and nothing is refused (a branch run may still read the working-tree waiver file to say a finding is covered, as for any branch push; no release judgement rests on it). A mixed push (delete plus a real
 `v*` tag) still gates on the tag. `release_commits`'s own delete filter stays.
 
 ## Verification
 
 - Unit `a_tag_delete_is_no_release`; integration
-  `a_tag_delete_passes_whatever_the_working_tree_holds` (no file, a covering
-  file, a malformed file: exit 0, no waiver read; creating the tag still refuses).
+  `a_tag_delete_passes_whatever_the_working_tree_holds` (no file, a void waiver,
+  a malformed file: exit 0, no release refusal; creating the tag still refuses).
 - `cargo test -p greengate audit` and the crate's unit tests.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-delete-is-no-release.md`
+- [x] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-delete-is-no-release.md`
 
 ## Decision log
 
