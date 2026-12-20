@@ -3,7 +3,7 @@ type = "task"
 mode = "afk"
 status = "closed"
 blocked_by = []
-repos = ["amont-agent"]
+repos = ["greenbelay"]
 +++
 # The push guard reads amont land --tag
 
