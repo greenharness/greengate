@@ -35,7 +35,15 @@ pub struct Snippet {
 
 /// THE table: the one source of the known names, for the unknown-name
 /// warning, `--help` and the tests. Alphabetical, as the warning prints it.
-pub const SNIPPETS: [Snippet; 6] = [
+pub const SNIPPETS: [Snippet; 8] = [
+    Snippet {
+        name: "main note",
+        body: include_str!("../templates/ci-snippets/main-note.txt"),
+    },
+    Snippet {
+        name: "main verified",
+        body: include_str!("../templates/ci-snippets/main-verified.txt"),
+    },
     Snippet {
         name: "project mode",
         body: include_str!("../templates/ci-snippets/project-mode.txt"),

@@ -9,12 +9,13 @@
 # `greensummit/push-gate`, which is that pull request's green — and the full
 # set on each push to main, where failing tests are labelled new or still
 # failing and summed up in the status `greensummit/main-tests`. A v* tag in
-# `rnd` re-runs no test: after main's run the `sign` job signs the gate
+# release, in `rnd` and `maintenance` alike, re-runs no test: after main's run the `sign` job signs the gate
 # `ci-main-js` for main's tree with the CI key (ATTEST_SIGNING_KEY, principal
 # `ci@main`), and the `evidence` job ships only on that verified note for
 # the tagged tree, or refuses; only `audit` and what you add to ship run
-# (ADR-0041, ADR-0087). Any other repository
-# (`maintenance`, or no `set mode`) runs everything everywhere.
+# (ADR-0041, ADR-0087). A repository in `maintenance` (or with no `set mode`)
+# runs everything on a pull request and on main, and posts
+# `greensummit/main-tests` for its green main.
 name: checks
 
 on:
@@ -161,8 +162,8 @@ jobs:
 
   js:
     needs: mode
-    # An `rnd` tag reuses main's evidence instead (the `evidence` job).
-    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))
+    # A tag, in either mode, reuses main's evidence instead (the `evidence` job).
+    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')
     # One run per ref at a time: two main runs would race on the red-main
     # baseline below. holds-until: main merges land further apart than one
     # run; a run still pending when a newer push arrives is replaced and its
@@ -334,8 +335,8 @@ jobs:
             *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
 
-  # rnd main only: sign the gate `ci-main-js` ("the rnd main `js` job
-  # passed on this tree") as a greensummit note, which is what an rnd release
+  # main only, in either mode: sign the gate `ci-main-js` ("main's `js` job
+  # passed on this tree") as a greensummit note, which is what a release
   # ships on (ADR-0041, ADR-0087). Its own job, so the key never shares a
   # container with `npm ci` and the tests, and only after `js` succeeded (the
   # default `success()`, never `always()`): a red main signs nothing. Never
@@ -353,7 +354,7 @@ jobs:
   # still the trust of write access.
   sign:
     needs: [mode, js]
-    if: needs.mode.outputs.mode == 'rnd' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -387,8 +388,8 @@ jobs:
           esac
           # <<< greengate sign evidence
 
-  # `rnd` release: main's full run already proved this tree, so a tag
-  # re-runs no test (release.prerequisite-evidence, ADR-0041). It needs
+  # Release, in either mode: main's full run already proved this tree, so a tag
+  # re-runs no test (release.prerequisite-evidence, ADR-0041). In `rnd` it needs
   # main's `greensummit/main-tests` success on a commit of main's
   # first-parent line with the tagged tree; it waits up to 30 min for that
   # run, and refuses when main failed, never runs on the tree (`[skip ci]`),
@@ -403,7 +404,7 @@ jobs:
   # `sign` job.
   evidence:
     needs: mode
-    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     # 30 min for main's status + 15 for its note + about 5 for checkout and
     # verify: the job refuses before the runner would kill it.
@@ -418,6 +419,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ needs.mode.outputs.mode }}
         run: |
           set -euo pipefail
           # >>> greengate release evidence (keep every copy identical)
@@ -568,8 +570,16 @@ jobs:
           }
           # <<< greengate release evidence
           GG_API="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
-          sha=$(gg_release_evidence 1800 30)
-          gg_signed_note "$(git rev-parse 'HEAD^{tree}')" 900 30
+          # `rnd` first waits for main's greensummit/main-tests; `maintenance`
+          # posts none, and ships on the verified note alone.
+          if [ "$MODE" = rnd ]; then
+            sha=$(gg_release_evidence 1800 30)
+            note_wait=900
+          else
+            sha=none
+            note_wait=2700 # no status wait came first: 45 min alone
+          fi
+          gg_signed_note "$(git rev-parse 'HEAD^{tree}')" "$note_wait" 30
           echo "sha=$sha" >> "${GITHUB_OUTPUT:-/dev/null}"
       # greensummit verifies the note against the tagged tree's
       # .github/allowed_signers: signed by ci@main, on linux. In `js` an
@@ -601,8 +611,13 @@ jobs:
           }
           # <<< greengate verified gate
           gg_verified_gate "$GATES" "$tree"
-          printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; greensummit/main-tests success on %s; no test job runs\n" \
-            "$tree" "$SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ "$SHA" = none ]; then
+            printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; no test job runs\n" \
+              "$tree" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; greensummit/main-tests success on %s; no test job runs\n" \
+              "$tree" "$SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
 
   # pre-push-audit-js's split: advisory on branches, blocking on a v* release.
   # An `rnd` pull request skips it (the push gate ran audit-js); main runs it.

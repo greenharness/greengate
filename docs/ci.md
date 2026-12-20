@@ -116,9 +116,12 @@ greengate ci-snippets           # rewrites the differing bodies in place
 greengate ci-snippets --root ../other-repo
 ```
 
-The six names are `project mode`, `pull-request mode`, `red-main labels`,
-`release evidence`, `sign evidence` and `verified gate`; `greengate
-ci-snippets --help` lists them. A name this greengate does not know is warned
+The eight names are `main note`, `main verified`, `project mode`,
+`pull-request mode`, `red-main labels`, `release evidence`, `sign evidence`
+and `verified gate`; `greengate ci-snippets --help` lists them. The JS
+templates carry the last six; the Rust, Go and Python templates carry `main
+note` and `main verified`, the language-neutral wait for main's signed note
+and its decision. A name this greengate does not know is warned
 about and counted, never a difference: a newer template may carry a name an
 older binary predates. A rewrite validates every file first, then replaces each
 file whole (a temporary file in the same directory, renamed over the original),
@@ -231,10 +234,36 @@ the release-evidence snippet sit between `# >>>` and `# <<<` markers and
 are copied verbatim; greengate's own tests run them (`tests/it/ci_templates.rs`). Only the JS templates carry
 the mode for now: each other stack needs its own failure-id extraction.
 
+### A release in `maintenance`
+
+ADR-0094 has a release reuse main's evidence for the exact tree in both
+modes, so the release path above is not `rnd`'s alone:
+
+- **JS.** In `maintenance` (or with no `set mode`) a pull request and main
+  run everything, as before. After a green main the `sign` job signs
+  `ci-main-js`, and a `v*` tag skips the `js` job and runs `evidence`, which
+  waits up to 45 minutes for that note and ships only when greensummit
+  verifies it. `maintenance` posts no `greensummit/main-tests` and the
+  evidence job does not read it: the signed note is the evidence.
+- **Rust, Go and Python.** These templates read no mode and need none. Main's
+  push signs `ci-main-rust`, `ci-main-go` or `ci-main-python` after the suite
+  job passed; a `v*` tag skips the suite and runs `evidence`, which waits up
+  to 45 minutes for the note on the tagged tree and refuses when there is
+  none (a red main, a `[skip ci]` commit, a tree not merged to main, no
+  `ATTEST_SIGNING_KEY`). `audit` still runs on a tag, blocking.
+
+Both need the CI key of [Signing main's evidence](#signing-mains-evidence):
+without it main goes red and the release refuses, rather than re-running the
+suite.
+
+To go back, revert the templates, or your own copy of them: the suite job
+then runs on a tag again. Notes already written to `refs/notes/greensummit`
+stay inert.
+
 ### Signing main's evidence
 
-An `rnd` repository needs a CI key before it adopts the template's `sign`
-job (greengate 6.9.0); without it main goes red and every release refuses.
+A repository needs a CI key before it adopts the template's `sign`
+job (greengate 6.9.0; every mode since the next release); without it main goes red and every release refuses.
 Once per repository:
 
 ```sh

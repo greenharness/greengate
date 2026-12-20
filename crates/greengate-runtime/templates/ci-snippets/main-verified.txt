@@ -1,0 +1,15 @@
+# The decision: 0 when the verify step's `gates` (a JSON array) holds the
+# gate as an element; else what and next on stderr, and 1 (2 when the gate is empty).
+gg_main_verified() { # <gate> <gates-json> <short-tree>
+  if [ -z "${1:-}" ]; then
+    echo "evidence: usage: gg_main_verified <gate> <gates-json> <short-tree>" >&2
+    return 2
+  fi
+  case "${2:-}" in
+    *"\"$1\""*) return 0 ;;
+  esac
+  echo "evidence: no verified $1 on linux for tree ${3:-?} signed by ci@main" >&2
+  echo "evidence: next: read the verify step's reasons above, or run" >&2
+  echo "  greensummit covered --principal ci@main --platform linux" >&2
+  return 1
+}
