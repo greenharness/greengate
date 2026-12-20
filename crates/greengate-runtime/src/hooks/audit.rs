@@ -42,15 +42,24 @@ enum Report {
     CouldNotCheck,
 }
 
+/// The all-zero oid git sends for a ref that is being deleted.
+fn is_null_oid(oid: &str) -> bool {
+    !oid.is_empty() && oid.bytes().all(|b| b == b'0')
+}
+
 /// Does this push carry a release? `v` + digit, so `v1.6.6` and `v2` gate
 /// while a tag that merely starts with a letter v (`vendor-drop`) does not.
-/// Deletes push no code and carry nothing.
+/// A delete (null local oid) publishes nothing, so it is no release: a push
+/// that only deletes a `v*` tag runs the branch audit (findings warn; the working-tree waiver file may say a
+/// finding is covered, but no release judgement rests on it) and cannot be
+/// refused for what the working tree holds.
 fn releasing(refs: &[PushRef]) -> bool {
     refs.iter().any(|r| {
-        r.remote_ref
-            .strip_prefix("refs/tags/")
-            .and_then(|t| t.strip_prefix('v'))
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        !is_null_oid(&r.local_oid)
+            && r.remote_ref
+                .strip_prefix("refs/tags/")
+                .and_then(|t| t.strip_prefix('v'))
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     })
 }
 
@@ -62,7 +71,7 @@ fn release_commits(refs: &[PushRef]) -> Vec<String> {
         .iter()
         .filter(|r| releasing(std::slice::from_ref(r)))
         // A tag delete carries the null oid and no commit to judge.
-        .filter(|r| !r.local_oid.bytes().all(|b| b == b'0'))
+        .filter(|r| !is_null_oid(&r.local_oid))
         .map(|r| {
             git::stdout(&[
                 "rev-parse",
@@ -4605,6 +4614,19 @@ mod tests {
             remote_oid: "a".repeat(40),
         };
         assert!(release_commits(&[delete]).is_empty());
+    }
+
+    #[test]
+    fn a_tag_delete_is_no_release() {
+        let delete = PushRef {
+            local_ref: "(delete)".into(),
+            local_oid: "0".repeat(40),
+            remote_ref: "refs/tags/v1.0.0".into(),
+            remote_oid: "a".repeat(40),
+        };
+        assert!(!releasing(std::slice::from_ref(&delete)));
+        // Beside a real release the push still gates.
+        assert!(releasing(&[delete, tag("refs/tags/v1.0.1")]));
     }
 
     #[test]
