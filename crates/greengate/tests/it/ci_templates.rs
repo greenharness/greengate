@@ -1590,3 +1590,54 @@ fn the_pin_check_reads_the_key_not_a_substring() {
         "https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0"
     ));
 }
+
+/// No template installs or selects a tool by a moving name unless it says,
+/// on the line before, that the float is deliberate (`# float: <reason>`).
+#[test]
+fn every_template_tool_is_pinned_or_a_declared_float() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for forge in ["forgejo", "github"] {
+        for entry in std::fs::read_dir(root.join("templates/ci").join(forge)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "yaml") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files.push(root.join("docs/ci.md"));
+
+    let mut floats = 0;
+    let mut offenders = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let body = line.trim();
+            let declared = index > 0 && lines[index - 1].trim_start().starts_with("# float:");
+            let moving = body.contains("go install") && body.contains("@latest")
+                || body.starts_with("node-version: lts")
+                || body.starts_with("image: node:lts");
+            let float = body.starts_with("go-version: stable") || body == "image: golang:latest";
+            if float {
+                floats += 1;
+            }
+            if moving || (float && !declared) {
+                offenders.push(format!("{}:{}: {body}", path.display(), index + 1));
+            }
+        }
+    }
+    // A floor: the Go templates carry declared floats, so a matcher that
+    // stops matching cannot pass with nothing read.
+    assert!(
+        floats >= 6,
+        "read only {floats} declared floats, expected 6"
+    );
+    assert!(
+        offenders.is_empty(),
+        "tool(s) selected by a moving name:\n{}\n\npin an exact version (govulncheck@vX.Y.Z, node-version: <major>) \
+         or put `# float: <reason>` on the line before",
+        offenders.join("\n")
+    );
+}
