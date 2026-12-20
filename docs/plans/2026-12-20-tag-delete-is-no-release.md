@@ -18,7 +18,7 @@ release refusal and no release judgement, whatever the working tree holds.
 
 ## Code review
 
-- greengate: none beyond implementation-review. Reason: a 7-line `releasing` guard plus tests; backend and lang:rust profile reviewers read this exact diff from their briefs (files, not pasted into the prompt, so the push hook cannot recognise them) and reported only low findings, left unfixed and filed as leftovers.
+- greengate: none — a 7-line `releasing` guard plus tests; backend and lang:rust profile reviewers read this exact diff from their briefs (files, not pasted into the prompt, so the push hook cannot recognise them) and reported only low findings, left unfixed and filed as leftovers.
 
 ## Behaviour
 
