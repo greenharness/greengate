@@ -196,7 +196,9 @@ rebase and the same review.
   version. The behind refusal still holds.
 - **The pre-push advisory.** `pre-push-pull-rebase` step 4 suggests `git
   merge origin/main`, which contradicts this plan and `merge-when-green`.
-  It is reworded to `git rebase <remote>/<default>`, then `greengate land`.
+  It is reworded to `git rebase <remote>/<default>`, then `greengate land`
+  (`greengate land --force` until Phase 3's lease ships, as in land's own
+  `next`; one command per line).
 
 ## Code review
 
@@ -207,7 +209,7 @@ rebase and the same review.
 - [x] Phase 1 — decision record before code (`cli.compat.interface-is-public`): `adr/0029-land-refuses-a-branch-behind-its-base.md` (greengate ADR-0029, local to this repository,: 0027 is taken on the t11 branch, and the corpus ADR-0029 is a different record), `adr/HEADS.md`.
 - [x] Phase 2 (after greenbelay's `2026-12-18-guard-judges-conditional-land-refusals` is released and installed) — base check and carry fact: `crates/greengate-runtime/src/land.rs` (a pure `base_verdict` over the git answers, its call before `prestage`, `dry_run_branch`), `crates/greengate-runtime/src/land_outcomes.rs` (JSON `base`, `behind`, `conflicts`, `carry`, `lease_reason`), `crates/greengate-runtime/src/land_detach.rs` (a detached land refuses at launch, before the worker starts).
 - [ ] Phase 3 (its own release, shipped only after a week of Phase 2 journal data) — the re-land of the land's own rebase: `crates/greengate-runtime/src/land.rs` (a pure reflog-includes test, the automatic lease in plain mode, a pre-`prestage` refusal for a foreign remote tip).
-- [ ] Phase 4 — advisory wording: `crates/greengate-runtime/src/hooks/pull_rebase.rs`, with a test in `crates/greengate/tests/it/pull_rebase.rs` that it names `git rebase` and not `git merge`.
+- [x] Phase 4 — advisory wording: `crates/greengate-runtime/src/hooks/pull_rebase.rs`, with a test in `crates/greengate/tests/it/pull_rebase.rs` that it names `git rebase` and not `git merge`. Done 2026-12-20: the advisory prints `git rebase <remote>/<default>` (shell-quoted) and `greengate land --force` on two lines (the `--force` as in land's own `next`, with a `holds-until` marker to drop it in Phase 3); the diverged-branch advice (`git pull --rebase` or `git merge` of the branch's own upstream) is a different case and stays.
 - [ ] Phase 5 — tests and docs: `crates/greengate/tests/it/flows/land.rs`, `crates/greengate/tests/it/land.rs`, `docs/coding-flow.md`, `README.md`, `changes/land-refuses-branch-behind-base.md`.
 - [ ] 🧑 decision: the review-validity rule (open question 1). It is not a phase here: when the person picks a change, it becomes a decisions record and a greenbelay ticket.
 
@@ -253,6 +255,7 @@ changes line 5.
 - Carry timeout: a stubbed git that sleeps past 10 s → `carry == "unknown"`, and the refusal still exits 1 → `a_carry_that_outlasts_its_timeout_reads_unknown_and_still_refuses` passed (observed 2026-12-19).
 - Unit: `base_verdict` over hand-written git answers (ancestor yes or no;
   merge-tree exit 0, 1 or 129; a path with a space; patch-ids equal or not; rule paths moved or not; the reflog missing (exit 128, read as foreign) or empty; the PUSH_AGAIN retry keeps the lease) gives each verdict and `carry` value → `land_base::tests` (ancestor, merge-tree 0/1/129, a space, patch-ids, rule paths) passed, 50 land unit tests in all (observed 2026-12-19); the reflog and lease cases are Phase 3, not run.
+- Pre-push advisory (Phase 4): a branch on `upstream`, pushed, with `upstream/main` one commit ahead → the hook passes and prints `git rebase upstream/main` then `greengate land --force` on consecutive lines, and no `git merge` → `the_advisory_uses_the_branch_s_own_remote` passed (observed 2026-12-20).
 
 ## Measure after release
 
@@ -299,6 +302,7 @@ changes line 5.
 - backend: approve-with-changes, Delta approve; pipe test, journal failure line fixed; deliberate: no fetch-timeout flow test, two bounded 10 s windows (62k+28k, 68+13 s).
 - lang:rust: approve-with-changes, Delta approve-with-changes, confirming Delta approve; `reason` Option, flag enums, journal inside the refusal; deliberate until Phase 3: typed fetch error, `BaseCheck` enum (46k+28k, 32+10 s).
 - unix, tui, architect: approve-with-changes, Delta approve / approve-with-changes / approve; cycle removed, Phase 3 comment on `--force`; deliberate: the plan's wording (until f428, line widths), git-runner split filed as a follow-up (47k+39k+50k, ~25 s each).
+- Phase 4 (2026-12-20): implementation-review, backend, lang:rust, unix, tui and architect approve-with-changes, then all six Delta approve. Fixed: `holds-until` marker on the `--force`, the ref shell-quoted through land's `shell_word`, one command per line, an ordered whole-line test, the Behaviour line and a Verification row. Deliberate: `--force` kept (the advisory only runs for a pushed branch; it matches land's `next`), the diverged-branch advice untouched, no shared command builder for a wording phase (57k+27k, 39k+17k each profile).
 
 ## Decision log
 
