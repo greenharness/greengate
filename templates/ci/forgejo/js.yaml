@@ -31,7 +31,7 @@ jobs:
   mode:
     runs-on: docker
     container:
-      image: node:lts
+      image: node:26
     timeout-minutes: 5
     permissions:
       contents: read
@@ -175,7 +175,7 @@ jobs:
       cancel-in-progress: false
     runs-on: docker
     container:
-      image: node:lts
+      image: node:26
     timeout-minutes: 20
     permissions:
       contents: read
@@ -357,7 +357,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: docker
     container:
-      image: node:lts
+      image: node:26
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
@@ -410,7 +410,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: docker
     container:
-      image: node:lts
+      image: node:26
     # 30 min for main's status + 15 for its note + about 5 for checkout and
     # verify: the job refuses before the runner would kill it.
     timeout-minutes: 50
@@ -631,7 +631,7 @@ jobs:
     if: needs.mode.outputs.full == 'true'
     runs-on: docker
     container:
-      image: node:lts
+      image: node:26
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:

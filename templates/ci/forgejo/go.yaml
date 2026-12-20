@@ -16,7 +16,10 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: docker
     container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
       image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
     timeout-minutes: 20
     steps:
       - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -59,7 +62,10 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: docker
     container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
       image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
@@ -102,7 +108,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: docker
     container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
       image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
     timeout-minutes: 50
     permissions:
       contents: read
@@ -220,10 +229,13 @@ jobs:
   audit:
     runs-on: docker
     container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
       image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: govulncheck ./...
