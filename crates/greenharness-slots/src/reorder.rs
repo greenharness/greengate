@@ -1029,10 +1029,9 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&first).unwrap(), first_body);
         let all = count(&d);
-        for at in [since + 1, since + 2] {
-            let n = all.iter().filter(|a| **a == at).count();
-            assert!((1..=2).contains(&n), "{at} x{n}: {all:?}");
-        }
+        // The second rotation links the same inode, so the first row stays doubled.
+        let n = |at: u128| all.iter().filter(|a| **a == at).count();
+        assert_eq!([n(since + 1), n(since + 2)], [2, 1], "{all:?}");
     }
 
     /// The same move to 1: the old `unwrap_or(0)` read a lost ticket as the

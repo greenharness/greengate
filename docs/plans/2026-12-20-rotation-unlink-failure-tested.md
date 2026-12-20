@@ -31,4 +31,6 @@ name and leaves the first file unchanged, no row dropped).
 
 ## Verification
 
-`cargo test -p greenharness-slots a_failed_unlink` runs `a_failed_unlink_undoes_the_link_and_keeps_the_row_once` (unlink of the journal fails: no rotated file, count `[since+1]`) and `a_failed_unlink_and_a_failed_undo_duplicate_a_row_but_drop_none` (every removal fails: one rotated file, count 2, then a new name, first file unchanged, each row counted 1-2 times); clippy `-D warnings` clean.
+`cargo test -p greenharness-slots a_failed_unlink` runs `a_failed_unlink_undoes_the_link_and_keeps_the_row_once` (unlink of the journal fails: no rotated file, count `[since+1]`) and `a_failed_unlink_and_a_failed_undo_duplicate_a_row_but_drop_none` (every removal fails: one rotated file, count 2, then a new name, first file unchanged, the doubled row counted 2 times, the newer one 1); clippy `-D warnings` clean.
+
+Observed: `cargo test -p greenharness-slots a_failed_unlink` → `test result: ok. 2 passed; 0 failed`; `cargo clippy -p greenharness-slots --all-targets -- -D warnings` → exit 0.
