@@ -4671,8 +4671,7 @@ mod tests {
 
     impl Drop for CwdGuard {
         fn drop(&mut self) {
-            // Not unwrapped: a panic while unwinding would abort the whole run.
-            let _ = std::env::set_current_dir(&self.0);
+            let _ = std::env::set_current_dir(&self.0); // not unwrapped: a panic while unwinding aborts the run
         }
     }
 
