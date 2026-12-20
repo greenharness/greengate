@@ -1349,14 +1349,15 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
     ] {
         assert!(run.stderr.contains(want), "{want}: {}", run.stderr);
     }
-    let ours = [
-        "waiting ", "no ci-", "why: ", "next: ", "  with", "  re-run", "  https",
-    ];
     assert!(
         run.stderr
             .lines()
-            .filter(|l| ours.iter().any(|p| l.starts_with(p)))
-            .all(|l| l.len() <= 80),
+            .all(|l| l.starts_with("evidence:") || l.starts_with("  ")),
+        "a line without the prefix or an indent: {}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.lines().all(|l| l.len() <= 80),
         "a line wider than 80 columns: {}",
         run.stderr
     );
@@ -1386,6 +1387,29 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
         Some(TOKEN),
     );
     assert_eq!(run.code, 2, "{}", run.stderr);
+    for bad in [
+        "gg_main_note ci-main-rust '' 1 1",
+        "gg_main_note ci-main-rust tree x 1",
+        "gg_main_note ci-main-rust tree 1 ''",
+    ] {
+        let run = evidence_call(&snippet, &origin, 'm', &stub, bad, Some(TOKEN));
+        assert_eq!(run.code, 2, "{bad}: {}", run.stderr);
+        assert!(run.stderr.starts_with("evidence: usage:"), "{}", run.stderr);
+    }
+    // Origin cannot be read: 3, with the reason and what to do.
+    let unreachable = format!(
+        "git remote set-url origin file://{}/gone && {once}",
+        origin.display()
+    );
+    let run = evidence_call(&snippet, &origin, 'm', &stub, &unreachable, Some(TOKEN));
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("evidence: could not read refs/notes/greensummit")
+            && run.stderr.contains("evidence: next: check the network"),
+        "{}",
+        run.stderr
+    );
     // A poll below 1 would hammer origin: usage too.
     let zero = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 5 0";
     let run = evidence_call(&snippet, &origin, 'm', &stub, zero, Some(TOKEN));
