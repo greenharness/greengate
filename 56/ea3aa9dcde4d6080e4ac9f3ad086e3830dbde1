@@ -1,0 +1,16 @@
+greengate-provenance-v1
+commit fa9993f3622688a47bfb36e811ca8c60ea782cb9
+tree 56ea3aa9dcde4d6080e4ac9f3ad086e3830dbde1
+canon c41bb5fe511aac3882e8c4bb9b1dc4240d392508
+patch 5cea04d7716830f5356f19824664665418df35c6
+plan docs/plans/2026-12-20-held-slot-holder-repo-is-tested.md 913617be63c90d50f525a1bfacd04abf433a7755a80d92d269fd81298e71b3c5
+review reviewed e221ce09b0d695761b33ed5b53d00c48f794d2eeb3b95571b6e9c7b3573d0fc0
+preview not-required
+producer greenbelay 6.35.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAMcc0vpzk9pfgvEjZEZjI7jHghmCu67Xy6X6eLH9ctY
+kpZCiiZdOeJw1Id8yb/jarSQlD0ppiYQJz7zZDHBRNBQ==
+-----END SSH SIGNATURE-----
