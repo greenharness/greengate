@@ -1,7 +1,7 @@
 ---
 status: active
 branch: fix/hsa-t18
-repos: [amont]
+repos: [greengate]
 adrs: [ADR-0022]
 plan-id: p-01M8BJT90PMW7CX01RGA602AGC
 ---

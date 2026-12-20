@@ -1,7 +1,7 @@
 ---
 status: active
 branch: fix/hsa-t15
-repos: [amont, relais]
+repos: [greengate, relais]
 adrs: [ADR-0022]
 plan-id: p-01M8CXC3FW74JP75SNS6T1CYKN
 ---

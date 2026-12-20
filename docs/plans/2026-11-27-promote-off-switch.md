@@ -1,7 +1,7 @@
 ---
 status: active
 branch: fix/hsa-t23
-repos: [amont]
+repos: [greengate]
 adrs: [ADR-0022]
 plan-id: p-01M8FH2S8V6ZHEEEV379DP74KM
 ---
