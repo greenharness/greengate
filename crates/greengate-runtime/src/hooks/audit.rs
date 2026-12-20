@@ -4680,6 +4680,60 @@ mod tests {
         assert!(!note.contains("()"), "git's reason is named: {note}");
     }
 
+    /// `ls-tree` lists the waiver blob but `show` cannot read it (the blob is
+    /// gone from the object store): unreadable, git's reason named, no waivers.
+    #[test]
+    fn a_listed_blob_that_cannot_be_read_is_unreadable() {
+        let _cwd = crate::lock_cwd();
+        let dir = std::env::temp_dir().join(format!("f288-missing-blob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git::output_in(&dir, args).expect("git runs");
+            assert_eq!(out.code, 0, "git {args:?}: {}", out.stderr);
+            out.stdout.trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join(WAIVERS_FILE), "GHSA-aaaa-bbbb-cccc 2026-11-01 r\n").unwrap();
+        git(&["add", WAIVERS_FILE]);
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "chore: w",
+        ]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let blob = git(&["rev-parse", &format!("HEAD:{WAIVERS_FILE}")]);
+        let loose = dir.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        std::fs::remove_file(&loose).expect("the blob is a loose object");
+
+        let _restore = {
+            struct Restore(std::path::PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = std::env::set_current_dir(&self.0);
+                }
+            }
+            Restore(std::env::current_dir().unwrap())
+        };
+        std::env::set_current_dir(&dir).unwrap();
+        let w = Waivers::load_at(&commit, 0);
+        assert!(w.unreadable, "{:?}", w.problems());
+        assert_eq!(w.problems().len(), 1, "{:?}", w.problems());
+        assert!(
+            w.problems()[0].contains("could not be read ("),
+            "{:?}",
+            w.problems()
+        );
+        assert!(!w.covers("GHSA-aaaa-bbbb-cccc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A symlink and a directory at the waiver path are unreadable, never read
     /// as waivers and never absent, in a real repository.
     #[test]
