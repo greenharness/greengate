@@ -64,7 +64,8 @@ When a release reads `.greengate-audit-waivers` from a tagged commit and the rea
 - code-review-language (sonnet): approve-with-changes. Test cwd guarded, `Option` parameter replaced by a hint closure, `Restore` drop guard added. The old-name warning now skips an unreadable new name, as the plan says.
 - code-review-unix (sonnet): approve-with-changes. Non-blob names and `show`-failure case fixed and tested; no further finding.
 - code-review-tui (sonnet): approve-with-changes. Doc comments and parser jargon fixed; the long check-with line kept on one line, deliberate.
-- No delta round was launched on the final tree; the push hook decides whether one is owed. Tokens and seconds not recorded.
+- Deltas, after the rebase onto main: implementation-review (opus) approve-with-changes, blocking: nine best-effort discards without a reason (fixed: one `CwdGuard`, reasons on each cleanup, symlink test `cfg(unix)`). Confirming Delta on that: approve-with-changes, one placement finding (fixed). Last Delta on the comment move: approve. The Rust profile's confirming Delta: approve-with-changes, the same placement finding (fixed). Backend, unix and tui deltas: approve. Tokens and seconds not recorded.
+- Sequence note: the branch was rebased onto main after the first review (f286 changed the same function; main's null-tag filter was reapplied). The rebase, not a code change, is why the deltas ran.
 
 ## Decision log
 - 2026-12-20 — read via `ls-tree --full-tree` rather than `cat-file -e`: git exits 128 for a missing path and for a bad commit alike, and only its stderr tells them apart, which is locale-dependent. `ls-tree` prints nothing for an absent path and exits 128 only on a real failure. No code branches on git's text; the reason shown is git's own, untranslated.
