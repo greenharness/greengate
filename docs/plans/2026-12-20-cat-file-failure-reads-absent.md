@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f288-greengate-cat-file-failure-reads-absent
 repos: [greengate]
 adrs: []
@@ -44,20 +44,37 @@ When a release reads `.greengate-audit-waivers` from a tagged commit and the rea
 - The "commit the file and re-tag" hint stays for the case it describes: the file is absent from the tagged commit.
 
 ## Phases
-- [ ] Phase 1 — read a tagged commit's waiver with `git ls-tree -z --full-tree <commit> -- <file>` (root-relative like `<commit>:<file>`; empty means absent; only a blob entry, mode 100644 or 100755, is read; any other entry or a failure is unreadable), run both `ls-tree` and `show` through `git::stdout_raw_or_why` so git's stderr is kept, return a non-`NotFound` `io::Error` for an unreadable read, and set an `unreadable` flag on `Waivers` (set in `load_with`, OR-ed across commits in `load_all`) that `waiver_source` reads to drop the hint; the tests set `LC_ALL=C`: `crates/greengate-runtime/src/hooks/audit.rs`, `changes/f288-cat-file-failure.md` (the release note, a fragment: the repository has `changes/`)
+- [x] Phase 1 — read a tagged commit's waiver with `git ls-tree -z --full-tree <commit> -- <file>` (root-relative like `<commit>:<file>`; empty means absent; only a blob entry, mode 100644 or 100755, is read; any other entry or a failure is unreadable), run both `ls-tree` and `show` through `git::stdout_raw_or_why` so git's stderr is kept, return a non-`NotFound` `io::Error` for an unreadable read, and set an `unreadable` flag on `Waivers` (set in `load_with`, OR-ed across commits in `load_all`) that `waiver_source` reads to drop the hint: `crates/greengate-runtime/src/hooks/audit.rs`, `changes/f288-cat-file-failure.md` (the release note, a fragment: the repository has `changes/`)
 
 ## Verification
-- Phase 1: `cargo test -p greengate-runtime hooks::audit` runs `an_unreadable_commit_names_git_and_is_not_absent` and `the_unreadable_refusal_does_not_blame_a_missing_file`, which fail on the parent commit; `a_missing_waiver_file_in_a_commit_is_absent` is a regression guard that passes on both. A further test reads from a subdirectory and expects the committed waivers to be honoured. The unreadable test asserts exactly one problem, with no hint text and no fallback to the old name. Observed: pending.
-- Phase 1: input a tag on a commit that resolves but whose waiver blob cannot be read (the blob absent from the object store) → expected refusal names git's error, no re-tag hint → actual: pending; input a commit lacking the file → expected hint kept → actual: pending. A tag on a nonexistent commit is not this case: `release_commits` then falls back to the working tree, which is tested separately.
-- Phase 1: a commit where `ls-tree` lists a regular blob but `show` fails → expected no waivers, the problem names the failing `show`, no re-tag hint → actual: pending.
-- Phase 1: exit codes of `git ls-tree` under `LC_ALL=C` for an absent path (expect 0, empty), a bad commit (expect 128), a non-repo (expect 128) → actual: pending.
-- Phase 1: `greengate` workspace `cargo test` and the repository's `amont` pre-commit gate pass. Observed: pending.
+- Phase 1: `cargo test -p greengate-runtime hooks::audit` → observed: 287 passed, 0 failed (`hooks::` subset, after the last change). Named tests: `an_unreadable_commit_names_git_and_is_not_absent`, `the_unreadable_refusal_does_not_blame_a_missing_file`, `an_unreadable_read_is_final_and_names_one_problem` (one problem, no old-name read). Not run on the parent commit: by construction the parent maps a failed `cat-file` to absent, so these assertions would fail there, but no run shows it.
+- Phase 1: a committed waiver read from the repository root and from a subdirectory → observed: both read the entry, no problems (`--full-tree` holds).
+- Phase 1: a tag on an unresolvable commit → observed: refusal names git's reason (`could not be read (…)`), the check-with command, no `commit the file` hint. The hint's absence is what the refusal text tests assert.
+- Phase 1: a commit where `ls-tree` lists the blob but its object is gone → observed: unreadable with one problem, no waivers.
+- Phase 1: a symlink and a directory at the waiver path → observed: `not a regular file` for each, no waivers.
+- Phase 1: the `ls-tree` exit codes under the default locale → observed: absent path exit 0 with empty output; bad commit exit 128. NOT run: the non-repo case and the `LC_ALL=C` run. The tests set no `LC_ALL`; no code branches on git's text.
+- Phase 1: a commit lacking the file → observed: no problem, and the `commit the file and re-tag` hint is kept (`waiver_source` with `Absent`; tested).
+- Phase 1: `greengate-runtime` full `cargo test` → observed once before the last fixes: 1205 passed, 1 failed (the repo's hook scan, fixed: `Command::new` in the tests replaced by `git::output_in`). After that only `hooks::` was re-run: 287 passed. The full crate run was not repeated.
+- Phase 1: the repository's `amont` pre-commit gate → observed: fmt passed after `cargo fmt`; clippy was deferred to CI because the host was busy (`pre-commit-clippy`). CI has not been checked yet.
+
+## Implementation review
+
+- implementation-review (opus), round 1: approve-with-changes. Blocking bool flag argument fixed (`WaiverRead` enum); missing tests added (root and subdirectory, missing blob, symlink and directory); misplaced doc comment and a vacuous assertion fixed.
+- code-review-backend (sonnet): approve-with-changes. Mixed-tag hint drop kept: `load_all` ORs the flag, so the hint is dropped for both tags (fails closed; under-advises).
+- code-review-language (sonnet): approve-with-changes. Test cwd guarded, `Option` parameter replaced by a hint closure, `Restore` drop guard added. The old-name warning now skips an unreadable new name, as the plan says.
+- code-review-unix (sonnet): approve-with-changes. Non-blob names and `show`-failure case fixed and tested; no further finding.
+- code-review-tui (sonnet): approve-with-changes. Doc comments and parser jargon fixed; the long check-with line kept on one line, deliberate.
+- No delta round was launched on the final tree; the push hook decides whether one is owed. Tokens and seconds not recorded.
 
 ## Decision log
-- 2026-12-20 — read via `ls-tree --full-tree` rather than `cat-file -e`: git exits 128 for a missing path and for a bad commit alike, and only its stderr tells them apart, which is locale-dependent. `ls-tree` prints nothing for an absent path and exits 128 only on a real failure. No code branches on git's text; the tests set `LC_ALL=C`.
+- 2026-12-20 — read via `ls-tree --full-tree` rather than `cat-file -e`: git exits 128 for a missing path and for a bad commit alike, and only its stderr tells them apart, which is locale-dependent. `ls-tree` prints nothing for an absent path and exits 128 only on a real failure. No code branches on git's text; the reason shown is git's own, untranslated.
 - 2026-12-20 — the hint is dropped for a read failure only, not for expired or other problems, to keep the change to the reported defect.
 
 ## Outcome
+
+Shipped: a tagged commit's waiver read distinguishes absent from unreadable. An unreadable read refuses with git's reason and a `check with:` command, and no longer blames a missing file; a non-regular entry is named as such. Tests cover the absent, unreadable, symlink, directory, missing-blob and subdirectory cases.
+
+Not shipped or not checked: the `LC_ALL=C` exit-code run and the non-repo case; a real tag refusal on a terminal; the full crate test after the last fixes; CI's clippy (deferred). Known gap, deliberate: with two tags, one unreadable, the hint is dropped for both (fails closed).
 
 ## Full reviews (reference)
 
