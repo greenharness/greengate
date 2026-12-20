@@ -8,6 +8,12 @@ missing here.
 
 ## Unreleased
 
+The CI templates no longer float the tools they install: `govulncheck` is
+installed at `v1.11.0`, and Node is `26` (`node-version` and the Forgejo
+`node:26` image). The Go toolchain (`go-version: stable`, `golang:latest`)
+stays a declared float, with its reason in a `# float:` comment. A copy made
+before keeps what it has; copy the new lines to take the pins.
+
 ## v6.23.0
 
 `greengate land` (plain, `--force` and `--detach`; not `--tag`) now refuses a branch whose base (`<remote>/HEAD`, `<remote>/main` or `<remote>/master`) is not an ancestor of HEAD, before any gate runs: exit 1, JSON `status: "refused"` and `reason: "behind-base"`, with `pushed`, `dst`, `base`, `behind`, `conflicts` (the paths `git merge-tree` reports), an advisory `carry` (`yes`, `no` or `unknown`: whether the implementation review will carry over the rebase) and `next` (`git rebase <base>`, then `greengate land --force`). The real land fetches the base first and skips the check, with one stderr line (`behind: null`, `base_check: "skipped"`), when it cannot; `--dry-run` never fetches. Each refusal appends a line to `<git-common-dir>/greengate/land-journal.jsonl`. `land` also accepts `--quiet`, which hides the `fetching <base>` progress line (minor).

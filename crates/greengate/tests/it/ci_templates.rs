@@ -1618,8 +1618,11 @@ fn every_template_tool_is_pinned_or_a_declared_float() {
             let declared = index > 0 && lines[index - 1].trim_start().starts_with("# float:");
             let moving = body.contains("go install") && body.contains("@latest")
                 || body.starts_with("node-version: lts")
-                || body.starts_with("image: node:lts");
-            let float = body.starts_with("go-version: stable") || body == "image: golang:latest";
+                || body.starts_with("node-version: latest")
+                || body.starts_with("image: node:lts")
+                || body.starts_with("image: node:latest");
+            let float =
+                body.starts_with("go-version: stable") || body.starts_with("image: golang:latest");
             if float {
                 floats += 1;
             }

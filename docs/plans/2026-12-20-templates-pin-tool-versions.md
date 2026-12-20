@@ -35,7 +35,7 @@ A test scans the templates and `docs/ci.md`: no `go install …@latest`, no
 
 ## Verification
 
-`cargo test -p greengate --test it ci_templates`.
+`cargo test -p greengate --test it ci_templates`: 256 s, green. The new test reads 6 declared floats and no offender; putting `@latest` back (mutation) makes it fail naming the line.
 
 ## Code review
 
