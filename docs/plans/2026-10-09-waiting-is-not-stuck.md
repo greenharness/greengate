@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/waiting-is-not-stuck
-repos: [amont]
+repos: [greengate]
 adrs: [ADR-0001, ADR-0008, decisions:ADR-0020, decisions:ADR-0021]
 ---
 # Waiting is not stuck: a pre-commit gate that survives a loaded machine

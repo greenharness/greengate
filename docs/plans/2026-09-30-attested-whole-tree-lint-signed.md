@@ -3,7 +3,7 @@ status: active
 branch: feat/tree-lint-attest
 canonical: decisions:docs/plans/2026-09-30-attested-whole-tree-lint-signed.md
 phases: [2]
-repos: [decisions, amont]
+repos: [decisions, greengate]
 adrs: [ADR-0024]
 ---
 # Attested whole-tree lint, signed only when warm (pointer)

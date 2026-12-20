@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/greengate-hard-rename
-repos: [amont, amont-agent, relais, homelab, decisions]
+repos: [greengate, amont-agent, relais, homelab, decisions]
 adrs: [ADR-0064]
 ---
 # greengate 4.0 renames its data names

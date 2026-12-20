@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/busy-host-defers-to-ci
-repos: [amont, relais]
+repos: [greengate, relais]
 adrs: [ADR-0009, ADR-0013]
 ---
 # A busy host defers heavy gates to CI

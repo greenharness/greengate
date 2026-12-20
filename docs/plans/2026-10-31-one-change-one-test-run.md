@@ -1,7 +1,7 @@
 ---
 status: active
 branch: feat/slot-holder-width
-repos: [relais, amont]
+repos: [relais, greengate]
 canonical: relais:docs/plans/2026-10-31-one-change-one-test-run.md
 phases: [A2]
 adrs: [amont:ADR-0013, amont:ADR-0014]
