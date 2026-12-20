@@ -131,7 +131,15 @@ fn foreign_checkout(tagged: &[String]) -> Option<String> {
     ))
 }
 
-/// Where the waivers a release was judged on came from, for the refusal.
+/// What a tagged commit's waiver read found, which decides the refusal's wording.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaiverRead {
+    /// The file is not in the commit: the hint to commit it is right.
+    Absent,
+    /// git could not read it, so the file may well be committed: no such hint.
+    Unreadable,
+}
+
 /// The first non-empty line of git's own reason, without its `fatal: `, so the
 /// refusal stays on one line.
 fn first_reason_line(why: &str) -> String {
@@ -146,47 +154,40 @@ fn first_reason_line(why: &str) -> String {
 /// The one record `ls-tree -z` printed for `file`, which must be a regular
 /// file (mode 100644 or 100755). Anything else is unreadable, not absent.
 fn regular_blob(listing: &[u8], file: &str) -> std::io::Result<()> {
+    const UNEXPECTED: &str = "unexpected output from git ls-tree";
     let records: Vec<&[u8]> = listing
         .split(|b| *b == 0)
         .filter(|r| !r.is_empty())
         .collect();
     let [record] = records.as_slice() else {
-        return Err(std::io::Error::other("ls-tree listed more than one path"));
+        return Err(std::io::Error::other(UNEXPECTED));
     };
     let Some(tab) = record.iter().position(|b| *b == b'\t') else {
-        return Err(std::io::Error::other("ls-tree output has no path"));
+        return Err(std::io::Error::other(UNEXPECTED));
     };
     let (meta, path) = (&record[..tab], &record[tab + 1..]);
     if path != file.as_bytes() {
-        return Err(std::io::Error::other("ls-tree listed another path"));
+        return Err(std::io::Error::other(UNEXPECTED));
     }
-    let mode = String::from_utf8_lossy(meta)
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    match mode.as_str() {
-        "100644" | "100755" => Ok(()),
-        other => Err(std::io::Error::other(format!(
-            "not a regular file (mode {other})"
-        ))),
+    let mode = meta.split(|b| *b == b' ').next().unwrap_or_default();
+    match mode {
+        b"100644" | b"100755" => Ok(()),
+        b"120000" => Err(std::io::Error::other("is a symlink, not a regular file")),
+        b"040000" => Err(std::io::Error::other("is a directory, not a regular file")),
+        b"160000" => Err(std::io::Error::other("is a submodule, not a regular file")),
+        _ => Err(std::io::Error::other(UNEXPECTED)),
     }
 }
 
-/// `unreadable` is a read git could not make: the file may well be committed,
-/// so the hint to commit it is left out.
-fn waiver_source(tagged: &[String], unreadable: bool) -> String {
-    // The null placeholder of an unresolved tag names no commit.
-    let null = "0".repeat(40);
-    let real: Vec<&String> = tagged.iter().filter(|c| **c != null).collect();
-    if real.is_empty() {
+/// Where the waivers a release was judged on came from, for the refusal.
+fn waiver_source(tagged: &[String], read: WaiverRead) -> String {
+    if tagged.is_empty() {
         format!("the working tree (the tagged commit is not in this repository): {WAIVERS_FILE}")
     } else {
-        let short: Vec<&str> = real.iter().map(|c| &c[..c.len().min(10)]).collect();
-        let hint = if unreadable {
-            ""
-        } else {
-            " — commit the file and re-tag"
+        let short: Vec<&str> = tagged.iter().map(|c| c.get(..10).unwrap_or(c)).collect();
+        let hint = match read {
+            WaiverRead::Absent => " — commit the file and re-tag",
+            WaiverRead::Unreadable => "",
         };
         format!(
             "tag commit {} ({WAIVERS_FILE}); the working tree's copy is not read for a tag{hint}",
@@ -261,7 +262,14 @@ fn conclude_waivable(
                 }
                 common::warn(&format!(
                     "{tool}: waivers read from {}",
-                    waiver_source(tagged, waivers.unreadable)
+                    waiver_source(
+                        tagged,
+                        if waivers.unreadable {
+                            WaiverRead::Unreadable
+                        } else {
+                            WaiverRead::Absent
+                        },
+                    )
                 ));
                 common::fail(&format!(
                     "{tool}: known vulnerabilities in the dependency tree — a v* tag \
@@ -363,7 +371,11 @@ struct Waivers {
 impl Waivers {
     fn load(root: &str, today: i64) -> Self {
         let root = std::path::Path::new(root);
-        Self::load_with(|file| std::fs::read_to_string(root.join(file)), today, None)
+        Self::load_with(
+            |file| std::fs::read_to_string(root.join(file)),
+            today,
+            |_| String::new(),
+        )
     }
 
     /// The waivers every commit holds: an id is covered only when each
@@ -415,14 +427,16 @@ impl Waivers {
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             },
             today,
-            Some(commit),
+            |file| format!("; check with: git ls-tree --full-tree {commit} -- {file}"),
         )
     }
 
+    /// `hint` is the suffix that tells the person how to check an unreadable
+    /// read; a working-tree read has none.
     fn load_with(
         read: impl Fn(&str) -> std::io::Result<String>,
         today: i64,
-        commit: Option<&str>,
+        hint: impl Fn(&str) -> String,
     ) -> Self {
         let read_named = |file: &'static str| (file, read(file));
         let (mut file, mut got) = read_named(WAIVERS_FILE);
@@ -443,13 +457,7 @@ impl Waivers {
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => {
-                let check = match commit {
-                    Some(c) => format!(
-                        "; check with: git ls-tree --full-tree {} -- {file}",
-                        &c[..c.len().min(10)]
-                    ),
-                    None => String::new(),
-                };
+                let check = hint(file);
                 Self {
                     entries: Vec::new(),
                     problems: vec![format!(
@@ -4669,15 +4677,132 @@ mod tests {
             note.contains("check with: git ls-tree --full-tree"),
             "{note}"
         );
-        assert!(!note.contains("absent"), "{note}");
+        assert!(!note.contains("()"), "git's reason is named: {note}");
+    }
+
+    /// A symlink and a directory at the waiver path are unreadable, never read
+    /// as waivers and never absent, in a real repository.
+    #[test]
+    fn a_symlink_or_directory_at_the_waiver_path_is_unreadable() {
+        let _cwd = crate::lock_cwd();
+        let dir = std::env::temp_dir().join(format!("f288-nonblob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(WAIVERS_FILE)).unwrap();
+        std::fs::write(dir.join(WAIVERS_FILE).join("inside"), "x\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git::output_in(&dir, args).expect("git runs");
+            assert_eq!(out.code, 0, "git {args:?}: {}", out.stderr);
+            out.stdout.trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "chore: dir",
+        ]);
+        let dir_commit = git(&["rev-parse", "HEAD"]);
+        git(&["rm", "-r", "-q", WAIVERS_FILE]);
+        std::os::unix::fs::symlink("nowhere", dir.join(WAIVERS_FILE)).unwrap();
+        git(&["add", WAIVERS_FILE]);
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "chore: link",
+        ]);
+        let link_commit = git(&["rev-parse", "HEAD"]);
+
+        let _restore = {
+            struct Restore(std::path::PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = std::env::set_current_dir(&self.0);
+                }
+            }
+            Restore(std::env::current_dir().unwrap())
+        };
+        std::env::set_current_dir(&dir).unwrap();
+        for (commit, what) in [(&dir_commit, "a directory"), (&link_commit, "a symlink")] {
+            let w = Waivers::load_at(commit, 0);
+            assert!(w.unreadable, "{what}: {:?}", w.problems());
+            assert_eq!(w.problems().len(), 1, "{what}: {:?}", w.problems());
+            assert!(
+                w.problems()[0].contains("not a regular file"),
+                "{what}: {:?}",
+                w.problems()
+            );
+            assert!(!w.covers("anything"), "{what} waives nothing");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A committed waiver is read back from the root and from a subdirectory:
+    /// the `--full-tree` read is the one the release depends on.
+    #[test]
+    fn a_committed_waiver_is_read_from_the_root_and_a_subdirectory() {
+        let _cwd = crate::lock_cwd();
+        let dir = std::env::temp_dir().join(format!("f288-waiver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git::output_in(&dir, args).expect("git runs");
+            assert_eq!(out.code, 0, "git {args:?}: {}", out.stderr);
+            out.stdout.trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            dir.join(WAIVERS_FILE),
+            "GHSA-aaaa-bbbb-cccc 2026-11-01 reviewed\n",
+        )
+        .unwrap();
+        git(&["add", WAIVERS_FILE]);
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "chore: waiver",
+        ]);
+        let commit = git(&["rev-parse", "HEAD"]);
+
+        /// Puts the process back in its own directory, even when an assertion
+        /// panics, so no later test runs inside this temporary repository.
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+        let _restore = Restore(std::env::current_dir().unwrap());
+        for sub in [dir.clone(), dir.join("sub")] {
+            std::env::set_current_dir(&sub).unwrap();
+            let w = Waivers::load_at(&commit, days_from_date("2026-10-05").unwrap());
+            assert!(!w.unreadable, "read from {sub:?}: {:?}", w.problems());
+            assert!(w.problems().is_empty(), "{:?}", w.problems());
+            assert!(w.covers("GHSA-aaaa-bbbb-cccc"), "read from {sub:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_unreadable_refusal_does_not_blame_a_missing_file() {
         let tagged = ["0123456789012345678901234567890123456789".to_string()];
-        let unreadable = waiver_source(&tagged, true);
+        let unreadable = waiver_source(&tagged, WaiverRead::Unreadable);
         assert!(!unreadable.contains("commit the file"), "{unreadable}");
-        let absent = waiver_source(&tagged, false);
+        let absent = waiver_source(&tagged, WaiverRead::Absent);
         assert!(absent.contains("commit the file and re-tag"), "{absent}");
     }
 
@@ -4692,7 +4817,7 @@ mod tests {
                 Err(std::io::Error::other("fatal: boom"))
             },
             0,
-            Some("abcdef123456"),
+            |file| format!("; check with: git ls-tree --full-tree abcdef123456 -- {file}"),
         );
         assert_eq!(
             old_name_reads.get(),
@@ -4712,7 +4837,7 @@ mod tests {
         let link =
             b"120000 blob 1234567890abcdef1234567890abcdef12345678\t.greengate-audit-waivers\0";
         let err = regular_blob(link, WAIVERS_FILE).unwrap_err().to_string();
-        assert!(err.contains("mode 120000"), "{err}");
+        assert!(err.contains("is a symlink"), "{err}");
         let blob =
             b"100644 blob 1234567890abcdef1234567890abcdef12345678\t.greengate-audit-waivers\0";
         assert!(regular_blob(blob, WAIVERS_FILE).is_ok());
@@ -4831,14 +4956,6 @@ mod tests {
         assert!(!releasing(std::slice::from_ref(&delete)));
         // Beside a real release the push still gates.
         assert!(releasing(&[delete, tag("refs/tags/v1.0.1")]));
-    }
-
-    #[test]
-    fn waiver_source_skips_the_null_placeholder() {
-        let real = "a".repeat(40);
-        let text = waiver_source(&["0".repeat(40), real]);
-        assert!(text.contains("aaaaaaaaaa"), "{text}");
-        assert!(!text.contains("0000000000"), "{text}");
     }
 
     #[test]
