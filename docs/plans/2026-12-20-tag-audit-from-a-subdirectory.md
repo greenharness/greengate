@@ -36,11 +36,12 @@ The waiver read (`git show <commit>:<file>`) is root-relative and unaffected.
 - Integration `a_tag_audit_run_from_a_subdirectory_judges_the_same_as_from_the_root`
   (red before the fix): a tag that commits the waiver passes, one that does not
   is refused, both started from `pkg/deep`.
-- `cargo test -p greengate audit` and the runtime crate's unit tests.
+- Observed: before the fix the test failed at its first assertion (no lockfile found from `pkg/deep`, empty output); after, `cargo test -p greengate --test it -- a_tag audit` and `cargo test -p greengate-runtime` pass.
+- Review (opus): all `tracked_paths` callers take repo-relative paths; `amont list` from a subdirectory now lists the whole repo. Left: `dispatch::enter_all_files_mode` still lists the cwd only (filed as a leftover).
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-runtime/src/lib.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-from-a-subdirectory.md`
+- [x] Phase 1 — `crates/greengate-runtime/src/lib.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-from-a-subdirectory.md`
 
 ## Decision log
 
