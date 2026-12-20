@@ -34,7 +34,7 @@ does; when only placeholders remain it reads as the working-tree line.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `changes/mixed-push-refusal-skips-null-oid.md`
+- [x] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `changes/mixed-push-refusal-skips-null-oid.md`
 
 ## Decision log
 
