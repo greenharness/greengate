@@ -1033,18 +1033,19 @@ fn branch_style_json() -> String {
     ])
 }
 
-/// `git ls-files` — every check's default scope evaluation, unchanged from
-/// what `list_checks` always did.
+/// `git ls-files` of the whole repository, repo-relative whatever the current
+/// directory (a bare `ls-files` lists only the cwd, f286): every check's
+/// default scope evaluation.
 ///
 /// Through `git::stdout_paths`, i.e. with `-z`. A raw `ls-files` QUOTES any
 /// path holding an unusual byte: `é.json` comes back as the nine-byte literal
 /// `"\303\251.json"`, which ends with a quote rather than an extension, so
 /// `Scope::matches` reports a check as irrelevant to a repository it plainly
 /// covers. Cosmetic here (this only decides what `list` prints) and not
-/// cosmetic in `dispatch::enter_all_files_mode`, which is the same bug — so
-/// both ask the same way.
+/// cosmetic in `dispatch::enter_all_files_mode`, which has the same quoting bug
+/// (and still lists only the cwd from a subdirectory).
 pub(crate) fn tracked_paths() -> Vec<String> {
-    git::stdout_paths(&["ls-files"]).unwrap_or_default()
+    git::stdout_paths(&["ls-files", "--full-name", "--", ":/"]).unwrap_or_default()
 }
 
 /// The pushed-range file list, computed standalone rather than from a real

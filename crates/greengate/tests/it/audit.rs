@@ -68,6 +68,18 @@ fn push_check_refs(
     envs: &[(&str, &str)],
     refs: &[(&str, &str)],
 ) -> (i32, String) {
+    push_check_refs_from(r, &r.dir, check, scratch_dir, envs, refs)
+}
+
+/// As [`push_check_refs`], run from `cwd` (a subdirectory of the checkout).
+fn push_check_refs_from(
+    r: &Repo,
+    cwd: &std::path::Path,
+    check: &str,
+    scratch_dir: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+    refs: &[(&str, &str)],
+) -> (i32, String) {
     let line: String = refs
         .iter()
         .map(|(remote_ref, oid)| format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40)))
@@ -88,7 +100,7 @@ fn push_check_refs(
         .arg("--hooks-dir")
         .arg(r.path(".git/hooks"))
         .arg(check)
-        .current_dir(&r.dir)
+        .current_dir(cwd)
         .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2463,6 +2475,58 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         out.contains("tag commit"),
         "the refusal names its source: {out}"
     );
+    assert!(out.contains("commit the file and re-tag"), "{out}");
+}
+
+/// The tag audit run from a subdirectory of the checkout finds the same
+/// waiver file and lockfile as from the root (decisions f286): `git show
+/// <commit>:<file>` and the lockfile read are both root-relative.
+#[test]
+fn a_tag_audit_run_from_a_subdirectory_judges_the_same_as_from_the_root() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm project");
+    shim(
+        &repo,
+        "pnpm",
+        "echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
+         echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1",
+    );
+    let bare_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let bare_sha = bare_sha.trim();
+    repo.stage(
+        ".greengate-audit-waivers",
+        &format!("GHSA-3gc7-fjrx-p6mg {} braces; no patch\n", date_in(30)),
+    );
+    repo.commit("chore: waive braces");
+    let waived_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let waived_sha = waived_sha.trim();
+    let sub = repo.path("pkg/deep");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
+    let (code, out) = push_check_refs_from(
+        &repo,
+        &sub,
+        "pre-push-audit-js",
+        None,
+        &[],
+        &[("refs/tags/v1.0.0", waived_sha)],
+    );
+    assert_eq!(code, 0, "the waiver is found from a subdirectory: {out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
+
+    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
+    let (code, out) = push_check_refs_from(
+        &repo,
+        &sub,
+        "pre-push-audit-js",
+        None,
+        &[],
+        &[("refs/tags/v1.0.0", bare_sha)],
+    );
+    assert_ne!(code, 0, "a tag that lacks the waiver is refused: {out}");
+    assert!(out.contains("tag commit"), "{out}");
     assert!(out.contains("commit the file and re-tag"), "{out}");
 }
 
