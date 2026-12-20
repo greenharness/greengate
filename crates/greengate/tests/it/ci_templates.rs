@@ -1622,6 +1622,7 @@ fn every_template_tool_is_pinned_or_read_from_the_repository() {
                 || body.starts_with("image: golang:latest") && declared
                 || body.contains("govulncheck@v")
                 || body.starts_with("node-version: 2")
+                || body.starts_with("image: node:2")
             {
                 seen += 1;
             }
@@ -1631,7 +1632,8 @@ fn every_template_tool_is_pinned_or_read_from_the_repository() {
                 || body.starts_with("node-version: lts")
                 || body.starts_with("node-version: latest")
                 || body.starts_with("image: node:lts")
-                || body.starts_with("image: node:latest");
+                || body.starts_with("image: node:latest")
+                || body.starts_with("image: node:current");
             if moving {
                 offenders.push(format!("{}:{}: {body}", path.display(), index + 1));
             }
