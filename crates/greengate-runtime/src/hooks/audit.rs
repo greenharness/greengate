@@ -181,10 +181,13 @@ fn regular_blob(listing: &[u8], file: &str) -> std::io::Result<()> {
 
 /// Where the waivers a release was judged on came from, for the refusal.
 fn waiver_source(tagged: &[String], read: WaiverRead) -> String {
-    if tagged.is_empty() {
+    // The null placeholder of an unresolved tag names no commit.
+    let null = "0".repeat(40);
+    let real: Vec<&String> = tagged.iter().filter(|c| **c != null).collect();
+    if real.is_empty() {
         format!("the working tree (the tagged commit is not in this repository): {WAIVERS_FILE}")
     } else {
-        let short: Vec<&str> = tagged.iter().map(|c| c.get(..10).unwrap_or(c)).collect();
+        let short: Vec<&str> = real.iter().map(|c| c.get(..10).unwrap_or(c)).collect();
         let hint = match read {
             WaiverRead::Absent => " — commit the file and re-tag",
             WaiverRead::Unreadable => "",
@@ -5010,6 +5013,14 @@ mod tests {
         assert!(!releasing(std::slice::from_ref(&delete)));
         // Beside a real release the push still gates.
         assert!(releasing(&[delete, tag("refs/tags/v1.0.1")]));
+    }
+
+    #[test]
+    fn waiver_source_skips_the_null_placeholder() {
+        let real = "a".repeat(40);
+        let text = waiver_source(&["0".repeat(40), real], WaiverRead::Absent);
+        assert!(text.contains("aaaaaaaaaa"), "{text}");
+        assert!(!text.contains("0000000000"), "{text}");
     }
 
     #[test]
