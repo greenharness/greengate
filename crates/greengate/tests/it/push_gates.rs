@@ -1069,6 +1069,18 @@ fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
         .output()
         .expect("git");
     assert!(!absent.status.success(), "a dry run pushes nothing");
+    // From a checkout at another commit the audit would read that commit's
+    // lockfile, so the push is refused; it lands from a checkout at the tag.
+    let refused = crate::land::land_with(&fx, &["--tag", "v1.0.0", "--json"], Some(&bin));
+    assert_ne!(refused.code, 0, "{}{}", refused.stdout, refused.stderr);
+    assert!(
+        refused.stdout.contains("not at the tagged commit")
+            || refused.stderr.contains("not at the tagged commit"),
+        "{}{}",
+        refused.stdout,
+        refused.stderr
+    );
+    fx.r.git(&["checkout", "--quiet", "--detach", &tagged]);
     let ran = crate::land::land_with(&fx, &["--tag", "v1.0.0", "--json"], Some(&bin));
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     let remote = crate::land::plain_git(&fx.bare, &["rev-parse", "refs/tags/v1.0.0"]);
@@ -1089,6 +1101,7 @@ fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
         let empty = crate::land::land_with(&fx, args, Some(&bin));
         assert_eq!(empty.code, 2, "{args:?}: {}", empty.stderr);
     }
+    fx.r.git(&["checkout", "--quiet", "-"]);
     // A branch dry run names its ref too, as a tag dry run does.
     let dry = crate::land::land_with(&fx, &["--dry-run", "--json"], Some(&bin));
     assert!(
