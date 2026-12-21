@@ -25,12 +25,42 @@ forge library.
 the remote holds it. `ship` starts after the push: it works on a pull request
 that already exists, waits on the forge's checks, and asks the forge to merge.
 
-`ship` merges once, directly, with the judged head sha as a pin, so a head
-that moved after the checks were read is refused by the forge. It never runs
-`gh pr merge` and never enables auto-merge: the merge is a single API request
+`ship` merges directly, with the judged head sha as a pin, so a head that
+moved after the checks were read is refused by the forge. It never runs
+`gh pr merge` and never enables auto-merge: each merge is one API request
 (`PUT repos/<repo>/pulls/<n>/merge` through `gh api`, or `POST` with
 `{"Do":"merge","head_commit_id":...}` to Forgejo) made only after every check
-is green.
+is green, and the pull request is read back right after it.
+
+## Losing a race with a sibling merge
+
+Two `ship` runs that merge into one base at once race: the forge merges one
+and refuses the other, because the base moved under it. Forgejo answers 409
+(`PushRejected`, `merge push out of date`). While it re-tests the pull
+requests on the moved base, it answers 405 "Please try again later" and reads
+`mergeable: false`. GitHub answers 405 "Base branch was modified". `ship`
+does not stop there. It runs up to 3 merge rounds, about 5 s then 7.5 s
+apart: re-read the pull request, merge if it is open at the judged head and
+mergeable, read it back. No new push is needed. Each round is announced on
+stderr before its pause:
+
+```
+greengate: ship: merge lost a race with another merge (1/3); retrying in 5s
+greengate: ship: not mergeable (1/3), forge may be re-testing; retrying in 5s
+```
+
+A request is asked again only after such a refusal whose read-back shows the
+pull request still open at the judged head. A request whose outcome is
+unknown is never repeated. A refusal whose read-back shows a moved head, a
+closed pull request or nothing readable ends exit 12 at once: the forge said
+no, so nothing merged. A 409 for a real conflict or a moved head also
+costs the rounds, about 12.5 s, before it ends exit 12. After the last round,
+exit 12 `rejected` means three refusals in a row, and exit 12 `conflicting`
+means three reads that showed the pull request not mergeable (a real
+conflict, or a forge still re-testing it). Run `greengate ship` again, or
+rebase first when it is a real conflict. A pause that would end past the
+verb's deadline ends exit 75 instead, with nothing merged. The rule is
+greengate ADR-0030.
 
 ## Exit codes
 
@@ -42,14 +72,15 @@ is green.
 | 3 | The pull request does not exist: named by number, or the current branch has none. |
 | 10 | A check is red. Nothing was merged. |
 | 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), or the pull request could not be re-read before the merge. Nothing was merged. |
-| 12 | Not mergeable: closed, conflicting, head moved, merged at another head, or the forge rejected the merge request. |
+| 12 | Not mergeable: closed, conflicting, head moved, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
 | 13 | Outcome unknown: the merge was requested and the result could not be read, or the pull request does not read as merged. |
 | 75 | Checks still pending at the cap. The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
-| 130 | SIGINT before the merge request. Nothing was merged. |
-| 143 | SIGTERM before the merge request. Nothing was merged. |
+| 130 | SIGINT before any merge request. Nothing was merged. |
+| 143 | SIGTERM before any merge request. Nothing was merged. |
 
-A signal that arrives after the merge request does not change the exit:
-verification finishes first and the exit is 0, 12 or 13.
+A signal that arrives after a merge request does not change the exit:
+verification finishes first and the exit is 0, 12 or 13. No further round
+starts after it.
 
 ## Standard output and standard error
 

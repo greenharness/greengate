@@ -52,7 +52,13 @@ state_dir="$(dirname "$0")/state"
 echo "curl $*" >> "$state_dir/calls.log"
 case "$*" in
 */merge|*/merge\ *)
-  body=$(cat); echo "body $body" >> "$state_dir/calls.log"; touch "$state_dir/merged"; exit 0 ;;
+  body=$(cat); echo "body $body" >> "$state_dir/calls.log"
+  if [ -f "$state_dir/merge.race" ]; then
+    rm "$state_dir/merge.race"
+    echo '{"message":"PushRejected with remote message: incorrect old value provided"}'
+    echo "curl: (22) The requested URL returned error: 409" >&2; exit 22
+  fi
+  touch "$state_dir/merged"; exit 0 ;;
 */status|*/status\ *) cat "$state_dir/checks" ;;
 */pulls\?*) cat "$state_dir/pulls" ;;
 */pulls/*)
@@ -461,6 +467,35 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
     let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
     assert!(calls.contains(&body), "{calls:?}");
     assert!(!calls.join("\n").contains(TOKEN));
+}
+
+#[test]
+fn a_forgejo_merge_that_lost_a_race_is_asked_again_and_merges_with_no_push() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("merge.race", "");
+    let mut command = fixture.command(&["7"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    assert!(
+        stderr.contains("merge lost a race with another merge (1/3); retrying in"),
+        "{stderr}"
+    );
+    let merges = fixture.merge_calls();
+    assert_eq!(merges.len(), 2, "{:?}", fixture.calls());
+    let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
+    assert_eq!(
+        fixture.calls().iter().filter(|c| **c == body).count(),
+        2,
+        "both requests pinned to the judged head"
+    );
 }
 
 #[test]

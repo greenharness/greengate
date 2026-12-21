@@ -83,6 +83,11 @@ const MAX_STREAM_BYTES: usize = 4 << 20;
 /// The re-read and the merge request start only while their calls still fit.
 const VERB_DEADLINE: Duration = Duration::from_secs(595);
 const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
+/// Merge rounds at most (re-read, merge, read back) when the forge answers
+/// as if a sibling merge had moved the base under this one.
+const MERGE_ROUNDS: u32 = 3;
+/// A forge's refusal is cut to this many characters on a `why:` line.
+const MAX_DETAIL_CHARS: usize = 120;
 
 /// Whether a pull request is open, merged or closed without a merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +123,10 @@ pub enum MergeReply {
     Accepted,
     /// The forge answered and refused: a policy, a conflict, a moved head.
     Rejected(String),
+    /// The forge refused in a way a sibling merge explains (its push lost a
+    /// race, or the pull request is being re-tested after its base moved):
+    /// the merge is asked again once the pull request reads open.
+    Raced(String),
     /// No usable answer: a timeout, a lost connection.
     Unknown(String),
 }
@@ -294,37 +303,50 @@ pub(crate) fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// Read the pull request again after a merge request and say what became of it.
-fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeReply) -> Flow {
-    let view = gateway.view();
-    match (&reply, view) {
-        (MergeReply::Accepted | MergeReply::Rejected(_) | MergeReply::Unknown(_), Ok(pr))
-            if pr.state == PrState::Merged && pr.head_sha == head =>
-        {
+/// Say what became of the `requests`-th merge request from the pull request
+/// as read right after it.
+fn verdict(
+    head: &str,
+    checks: &[Settled],
+    reply: &MergeReply,
+    view: Result<PrView, String>,
+    requests: u32,
+) -> Flow {
+    match (reply, view) {
+        (_, Ok(pr)) if pr.state == PrState::Merged && pr.head_sha == head => {
             merged(head, checks, MergedBy::ThisRun)
         }
-        (MergeReply::Accepted | MergeReply::Rejected(_) | MergeReply::Unknown(_), Ok(pr))
-            if pr.state == PrState::Merged =>
-        {
+        (_, Ok(pr)) if pr.state == PrState::Merged => ended(
+            EXIT_REFUSED,
+            "foreign-merge",
+            head,
+            checks,
+            format!(
+                "merged at another head {}, not the judged {}",
+                short_sha(&pr.head_sha),
+                short_sha(head)
+            ),
+            vec![],
+        ),
+        // Still open at the judged head: the rounds ran out.
+        (MergeReply::Raced(detail), Ok(pr)) if pr.state == PrState::Open && pr.head_sha == head => {
             ended(
                 EXIT_REFUSED,
-                "foreign-merge",
+                "rejected",
                 head,
                 checks,
-                format!(
-                    "merged at another head {}, not the judged {}",
-                    short_sha(&pr.head_sha),
-                    short_sha(head)
-                ),
-                vec![],
+                retryable_refusals(detail, requests),
+                vec![format!("{BIN} ship")],
             )
         }
-        (MergeReply::Rejected(why), _) => ended(
+        // A refusal read back as moved, closed or unreadable: the forge said
+        // no, so nothing merged.
+        (MergeReply::Rejected(why) | MergeReply::Raced(why), _) => ended(
             EXIT_REFUSED,
             "rejected",
             head,
             checks,
-            format!("the forge refused the merge: {why}"),
+            format!("the forge refused the merge: {}", one_line(why)),
             vec![format!("{BIN} ship")],
         ),
         (MergeReply::Accepted | MergeReply::Unknown(_), Ok(_)) => ended(
@@ -343,6 +365,253 @@ fn verify(gateway: &dyn Gateway, head: &str, checks: &[Settled], reply: MergeRep
             format!("the merge was requested and the outcome could not be read: {e}"),
             vec!["read the pull request, then re-run: greengate ship".to_string()],
         ),
+    }
+}
+
+/// "the forge refused the merge 3 times with a retryable answer ...: <detail>"
+fn retryable_refusals(detail: &str, requests: u32) -> String {
+    let times = if requests == 1 {
+        "once".to_string()
+    } else {
+        format!("{requests} times")
+    };
+    format!(
+        "the forge refused the merge {times} with a retryable answer (HTTP 409 or 405): {}",
+        one_line(detail)
+    )
+}
+
+/// A forge's answer as one `why:` line: whitespace collapsed, at most
+/// [`MAX_DETAIL_CHARS`] characters, cut on a character boundary.
+fn one_line(detail: &str) -> String {
+    let collapsed = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    match collapsed.char_indices().nth(MAX_DETAIL_CHARS) {
+        Some((cut, _)) => format!("{}...", &collapsed[..cut]),
+        None => collapsed,
+    }
+}
+
+/// What the merge rounds have asked of the forge so far.
+#[derive(Debug, PartialEq, Eq)]
+enum Prior {
+    /// No merge request yet: a signal still ends 130/143, nothing merged.
+    NoRequest,
+    /// `requests` merge requests, each refused as [`MergeReply::Raced`] and
+    /// read back open at the judged head, the last with `detail`.
+    Refused { detail: String, requests: u32 },
+}
+
+impl Prior {
+    /// An exit 12 after the rounds: `why` leads, and the refusals so far
+    /// follow it.
+    fn ended(&self, status: &'static str, head: &str, checks: &[Settled], why: &str) -> Flow {
+        let why = match self {
+            Prior::NoRequest => why.to_string(),
+            Prior::Refused { detail, requests } => {
+                format!("{why}; {}", retryable_refusals(detail, *requests))
+            }
+        };
+        ended(
+            EXIT_REFUSED,
+            status,
+            head,
+            checks,
+            why,
+            vec![format!("{BIN} ship")],
+        )
+    }
+}
+
+/// A signal between merge rounds. Before any merge request it ends 130/143,
+/// nothing merged. After one, read back as still open, it ends exit 12, so
+/// 130 and 143 keep meaning "before the merge request".
+fn stopped_between_rounds(
+    gateway: &dyn Gateway,
+    head: &str,
+    checks: &[Settled],
+    prior: &Prior,
+) -> Option<Flow> {
+    match prior {
+        Prior::NoRequest => interrupted(gateway, head, checks),
+        Prior::Refused { .. } => {
+            let signal_number = gateway.signal()?;
+            Some(prior.ended(
+                "rejected",
+                head,
+                checks,
+                &format!("signal {signal_number} received between merge rounds"),
+            ))
+        }
+    }
+}
+
+/// The re-read before a merge round, its failed reads retried at the first
+/// interval. `Err` ends the flow: no room, a signal, or no good read.
+fn reread_before_merge(
+    gateway: &dyn Gateway,
+    head: &str,
+    checks: &[Settled],
+    first_interval: Duration,
+    prior: &Prior,
+) -> Result<PrView, Box<Flow>> {
+    let mut view_failures = 0u32;
+    loop {
+        // Re-read, merge request and verify read must all still fit.
+        if !room_for(gateway, 3) {
+            return Err(Box::new(no_room_to_merge(head, checks)));
+        }
+        match gateway.view() {
+            Ok(pr) => return Ok(pr),
+            Err(e) if view_failures + 1 < MAX_FAILED_ROUNDS => {
+                view_failures += 1;
+                gateway.note(&format!(
+                    "pull request read failed ({view_failures}/{MAX_FAILED_ROUNDS}): {e}"
+                ));
+                if let Some(stopped) = stopped_between_rounds(gateway, head, checks, prior) {
+                    return Err(Box::new(stopped));
+                }
+                gateway.pause(jittered(first_interval, gateway.jitter()));
+            }
+            Err(e) => {
+                let why = format!("cannot re-read the pull request before the merge: {e}");
+                return Err(Box::new(match prior {
+                    Prior::NoRequest => {
+                        ended(EXIT_BLOCKED, "unreadable", head, checks, why, vec![])
+                    }
+                    // The last request was read back open: nothing merged.
+                    Prior::Refused { .. } => prior.ended("rejected", head, checks, &why),
+                }));
+            }
+        }
+    }
+}
+
+/// One merge request pinned to the judged head, read back at once. `Ok` is a
+/// refusal a sibling merge explains, read back open, with a round left after
+/// `round`: the rounds go on. `Err` ends the flow with the request's verdict.
+fn request_merge(
+    gateway: &dyn Gateway,
+    head: &str,
+    checks: &[Settled],
+    prior: &Prior,
+    round: u32,
+) -> Result<Prior, Box<Flow>> {
+    if *prior == Prior::NoRequest {
+        if let Some(stopped) = interrupted(gateway, head, checks) {
+            return Err(Box::new(stopped));
+        }
+        if !gateway.merge_enabled() {
+            return Err(Box::new(ended(
+                EXIT_ENVIRONMENT,
+                "environment",
+                head,
+                checks,
+                "merging on Forgejo is off",
+                vec![format!("git config {FORGEJO_MERGE_KEY} true")],
+            )));
+        }
+    }
+    if !room_for(gateway, 2) {
+        return Err(Box::new(no_room_to_merge(head, checks)));
+    }
+    gateway.note(&format!(
+        "merging {} pinned to the judged head",
+        short_sha(head)
+    ));
+    let reply = gateway.merge(head);
+    let requests = match prior {
+        Prior::NoRequest => 1,
+        Prior::Refused { requests, .. } => requests + 1,
+    };
+    let view = gateway.view();
+    let read_open = matches!(&view, Ok(pr) if pr.state == PrState::Open && pr.head_sha == head);
+    match reply {
+        MergeReply::Raced(detail) if read_open && round < MERGE_ROUNDS => {
+            Ok(Prior::Refused { detail, requests })
+        }
+        reply => {
+            let flow = verdict(head, checks, &reply, view, requests);
+            if let Some(signal_number) = gateway.signal() {
+                gateway.note(&format!(
+                    "signal {signal_number} arrived after the merge request; verification finished first"
+                ));
+            }
+            Err(Box::new(flow))
+        }
+    }
+}
+
+/// Up to [`MERGE_ROUNDS`] rounds of re-read, then merge pinned to the judged
+/// head and read back. A round goes on to the next only when the pull request
+/// reads open at the judged head and either is not mergeable yet (Forgejo
+/// reports that while it re-tests a pull request whose base moved) or the
+/// forge refused the merge as [`MergeReply::Raced`].
+fn merge_rounds(
+    gateway: &dyn Gateway,
+    head: &str,
+    checks: &[Settled],
+    first_interval: Duration,
+) -> Flow {
+    let mut interval = first_interval;
+    let mut prior = Prior::NoRequest;
+    let mut round = 1;
+    loop {
+        let pr = match reread_before_merge(gateway, head, checks, first_interval, &prior) {
+            Ok(pr) => pr,
+            Err(stopped) => return *stopped,
+        };
+        if pr.state == PrState::Merged && pr.head_sha == head {
+            return merged(head, checks, MergedBy::ThisRun);
+        }
+        if pr.state != PrState::Open || pr.head_sha != head {
+            return ended(
+                EXIT_REFUSED,
+                "head-moved",
+                head,
+                checks,
+                format!(
+                    "the pull request changed before the merge (head {}, judged {})",
+                    short_sha(&pr.head_sha),
+                    short_sha(head)
+                ),
+                vec!["greengate ship".to_string()],
+            );
+        }
+        let retry = if pr.conflicting {
+            if round == MERGE_ROUNDS {
+                return prior.ended(
+                    "conflicting",
+                    head,
+                    checks,
+                    &format!("the pull request still reads as not mergeable after {MERGE_ROUNDS} reads: a merge conflict, or the forge is still re-testing it"),
+                );
+            }
+            format!("not mergeable ({round}/{MERGE_ROUNDS}), forge may be re-testing")
+        } else {
+            prior = match request_merge(gateway, head, checks, &prior, round) {
+                Ok(refused) => refused,
+                Err(done) => return *done,
+            };
+            format!("merge lost a race with another merge ({round}/{MERGE_ROUNDS})")
+        };
+        let wait = jittered(interval, gateway.jitter());
+        interval = interval.mul_f64(1.5);
+        if let Some(stopped) = stopped_between_rounds(gateway, head, checks, &prior) {
+            return stopped;
+        }
+        // The pause, then a whole round (re-read, merge, read-back), must fit.
+        if gateway.elapsed() + wait + call_deadline() * 3 > VERB_DEADLINE {
+            return no_room_to_merge(head, checks);
+        }
+        gateway.note(&format!(
+            "{retry}; retrying in {}s",
+            (wait.as_millis() + 500) / 1000
+        ));
+        gateway.pause(wait);
+        if let Some(stopped) = stopped_between_rounds(gateway, head, checks, &prior) {
+            return stopped;
+        }
+        round += 1;
     }
 }
 
@@ -603,85 +872,7 @@ fn run_flow(
         interval = interval.mul_f64(1.5).min(max_interval);
     }
 
-    // A failed read retries at the next interval, as the checks' reads do.
-    let mut view_failures = 0u32;
-    let reread = loop {
-        // Re-read, merge request and verify read must all still fit.
-        if !room_for(gateway, 3) {
-            return no_room_to_merge(&head, &settled);
-        }
-        match gateway.view() {
-            Err(e) if view_failures + 1 < MAX_FAILED_ROUNDS => {
-                view_failures += 1;
-                gateway.note(&format!(
-                    "pull request read failed ({view_failures}/{MAX_FAILED_ROUNDS}): {e}"
-                ));
-                if let Some(stopped) = interrupted(gateway, &head, &settled) {
-                    return stopped;
-                }
-                gateway.pause(jittered(first_interval, gateway.jitter()));
-            }
-            other => break other,
-        }
-    };
-    match reread {
-        Ok(pr) if pr.state == PrState::Merged && pr.head_sha == head => {
-            return merged(&head, &settled, MergedBy::ThisRun)
-        }
-        Ok(pr) if pr.state == PrState::Open && pr.head_sha == head && !pr.conflicting => {}
-        Ok(pr) => {
-            return ended(
-                EXIT_REFUSED,
-                "head-moved",
-                &head,
-                &settled,
-                format!(
-                    "the pull request changed before the merge (head {}, judged {})",
-                    short_sha(&pr.head_sha),
-                    short_sha(&head)
-                ),
-                vec!["greengate ship".to_string()],
-            )
-        }
-        Err(e) => {
-            return ended(
-                EXIT_BLOCKED,
-                "unreadable",
-                &head,
-                &settled,
-                format!("cannot re-read the pull request before the merge: {e}"),
-                vec![],
-            )
-        }
-    }
-    if let Some(stopped) = interrupted(gateway, &head, &settled) {
-        return stopped;
-    }
-    if !gateway.merge_enabled() {
-        return ended(
-            EXIT_ENVIRONMENT,
-            "environment",
-            &head,
-            &settled,
-            "merging on Forgejo is off",
-            vec![format!("git config {FORGEJO_MERGE_KEY} true")],
-        );
-    }
-    if !room_for(gateway, 2) {
-        return no_room_to_merge(&head, &settled);
-    }
-    gateway.note(&format!(
-        "merging {} pinned to the judged head",
-        short_sha(&head)
-    ));
-    let reply = gateway.merge(&head);
-    let verdict = verify(gateway, &head, &settled, reply);
-    if let Some(signal_number) = gateway.signal() {
-        gateway.note(&format!(
-            "signal {signal_number} arrived after the merge request; verification finished first"
-        ));
-    }
-    verdict
+    merge_rounds(gateway, &head, &settled, first_interval)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1091,12 +1282,33 @@ fn classify_merge_failure(
         ForgeKind::Forgejo => code == Some(CURL_HTTP_ERROR) && (client_error || status.is_none()),
         ForgeKind::Github => client_error,
     };
-    if rejected {
+    if rejected && lost_race(kind, status, stderr, stdout) {
+        MergeReply::Raced(detail.to_string())
+    } else if rejected {
         MergeReply::Rejected(detail.to_string())
     } else {
         MergeReply::Unknown(format!(
             "the merge request failed without an answer: {detail}"
         ))
+    }
+}
+
+/// Whether a 4xx refusal is one a sibling merge explains. Forgejo answers 409
+/// to a push that lost a race (`PushRejected`, `merge push out of date`), and
+/// 405 "Please try again later" while it re-tests a pull request whose base
+/// moved. GitHub answers 405 "Base branch was modified". A 409 for a real
+/// conflict or a moved head is caught by the read-back that follows.
+fn lost_race(kind: ForgeKind, status: Option<u16>, stderr: &str, stdout: &str) -> bool {
+    let text = format!("{stderr}\n{stdout}").to_lowercase();
+    let names = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+    match (kind, status) {
+        (ForgeKind::Forgejo | ForgeKind::Github, Some(409)) => true,
+        (ForgeKind::Forgejo, Some(405)) => {
+            names(&["try again later", "mergeable state", "conflict checking"])
+        }
+        (ForgeKind::Github, Some(405)) => names(&["base branch was modified"]),
+        // Any other status, or none: the 4xx stays a plain rejection.
+        (ForgeKind::Forgejo | ForgeKind::Github, _) => false,
     }
 }
 
@@ -1705,17 +1917,21 @@ fn rerun_line(pr: u64, wait: Option<u64>) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::VecDeque;
 
     struct Script {
         views: RefCell<Vec<Result<PrView, String>>>,
         rounds: RefCell<Vec<Result<Vec<Report>, String>>>,
         notes: RefCell<Vec<String>>,
         reply: MergeReply,
+        /// Replies given before `reply`, one per merge request.
+        replies: RefCell<VecDeque<MergeReply>>,
         merges: RefCell<u32>,
         clock: RefCell<Duration>,
         pauses: RefCell<Vec<Duration>>,
         signal: RefCell<Option<i32>>,
         signal_on_merge: Option<i32>,
+        signal_on_pause: Option<i32>,
         merge_allowed: bool,
         /// What each view and merge call adds to the fake clock.
         call_cost: Duration,
@@ -1731,11 +1947,13 @@ mod tests {
                 rounds: RefCell::new(rounds),
                 notes: RefCell::new(Vec::new()),
                 reply: MergeReply::Accepted,
+                replies: RefCell::new(VecDeque::new()),
                 merges: RefCell::new(0),
                 clock: RefCell::new(Duration::ZERO),
                 pauses: RefCell::new(Vec::new()),
                 signal: RefCell::new(None),
                 signal_on_merge: None,
+                signal_on_pause: None,
                 merge_allowed: true,
                 call_cost: Duration::ZERO,
             }
@@ -1769,7 +1987,10 @@ mod tests {
             if let Some(signal_number) = self.signal_on_merge {
                 *self.signal.borrow_mut() = Some(signal_number);
             }
-            self.reply.clone()
+            self.replies
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| self.reply.clone())
         }
         fn elapsed(&self) -> Duration {
             *self.clock.borrow()
@@ -1777,6 +1998,9 @@ mod tests {
         fn pause(&self, how_long: Duration) {
             self.pauses.borrow_mut().push(how_long);
             *self.clock.borrow_mut() += how_long;
+            if let Some(signal_number) = self.signal_on_pause {
+                *self.signal.borrow_mut() = Some(signal_number);
+            }
         }
         fn jitter(&self) -> f64 {
             0.0
@@ -2289,6 +2513,272 @@ mod tests {
         let mut script = Script::new(vec![Ok(vec![check("build", Outcome::Pass)])], views());
         script.reply = classify_merge_failure(ForgeKind::Forgejo, Some(22), "", "");
         assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+    }
+
+    fn unmergeable(sha: &str) -> Result<PrView, String> {
+        Ok(PrView {
+            state: PrState::Open,
+            head_sha: sha.into(),
+            conflicting: true,
+            merge_state: MergeState::Other,
+        })
+    }
+
+    fn raced() -> MergeReply {
+        MergeReply::Raced("PushRejected with remote message: incorrect old value provided".into())
+    }
+
+    fn green() -> Vec<Result<Vec<Report>, String>> {
+        vec![Ok(vec![check("build", Outcome::Pass)])]
+    }
+
+    fn race_notes(script: &Script) -> usize {
+        script
+            .notes
+            .borrow()
+            .iter()
+            .filter(|note| note.contains("lost a race"))
+            .count()
+    }
+
+    #[test]
+    fn a_merge_that_lost_a_race_is_asked_again_and_merges() {
+        // Opening read, round 1 re-read and read-back, round 2 re-read and read-back.
+        let script = Script::new(
+            green(),
+            vec![open(SHA), open(SHA), open(SHA), open(SHA), merged_at(SHA)],
+        );
+        script.replies.borrow_mut().push_back(raced());
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.exit, EXIT_MERGED);
+        assert_eq!(*script.merges.borrow(), 2);
+        assert_eq!(race_notes(&script), 1);
+        assert!(script
+            .notes
+            .borrow()
+            .iter()
+            .any(|note| note == "merge lost a race with another merge (1/3); retrying in 4s"));
+    }
+
+    #[test]
+    fn three_lost_races_end_12_rejected_naming_the_retries() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.reply = raced();
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(*script.merges.borrow(), 3);
+        assert_eq!(race_notes(&script), 2);
+        let why = verdict.why.unwrap();
+        assert!(why.starts_with(
+            "the forge refused the merge 3 times with a retryable answer (HTTP 409 or 405): PushRejected"
+        ));
+        assert_eq!(verdict.next, vec!["greengate ship".to_string()]);
+        // 5 s then 7.5 s, jittered down by 20 %.
+        assert_eq!(
+            *script.pauses.borrow(),
+            vec![Duration::from_secs(4), Duration::from_secs(6)]
+        );
+    }
+
+    #[test]
+    fn a_lost_race_read_back_as_merged_ends_0_or_foreign() {
+        let mut script = Script::new(green(), vec![open(SHA), open(SHA), merged_at(SHA)]);
+        script.reply = raced();
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(*script.merges.borrow(), 1);
+        let mut script = Script::new(green(), vec![open(SHA), open(SHA), merged_at(OTHER_SHA)]);
+        script.reply = raced();
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_REFUSED, "foreign-merge")
+        );
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn a_lost_race_with_an_unreadable_read_back_ends_12_not_13() {
+        let mut script = Script::new(green(), vec![open(SHA), open(SHA), Err("down".into())]);
+        script.reply = raced();
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn a_signal_after_a_lost_race_ends_12_never_130_or_143() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.reply = raced();
+        script.signal_on_merge = Some(SIGTERM);
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert!(verdict.why.unwrap().starts_with(
+            "signal 15 received between merge rounds; the forge refused the merge once"
+        ));
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn a_pull_request_read_as_not_mergeable_is_read_again_then_merged() {
+        let script = Script::new(
+            green(),
+            vec![open(SHA), unmergeable(SHA), open(SHA), merged_at(SHA)],
+        );
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(*script.merges.borrow(), 1);
+        assert!(script
+            .notes
+            .borrow()
+            .iter()
+            .any(|note| note == "not mergeable (1/3), forge may be re-testing; retrying in 4s"));
+    }
+
+    #[test]
+    fn a_pull_request_not_mergeable_three_times_ends_12_conflicting() {
+        let script = Script::new(green(), vec![open(SHA), unmergeable(SHA)]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_REFUSED, "conflicting")
+        );
+        assert!(verdict
+            .why
+            .unwrap()
+            .contains("or the forge is still re-testing it"));
+        assert_eq!(verdict.next, vec!["greengate ship".to_string()]);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_lost_race_then_a_conflict_ends_12_conflicting_naming_the_race() {
+        let mut script = Script::new(
+            green(),
+            vec![open(SHA), open(SHA), open(SHA), unmergeable(SHA)],
+        );
+        script.reply = raced();
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_REFUSED, "conflicting")
+        );
+        assert!(verdict
+            .why
+            .unwrap()
+            .contains("re-testing it; the forge refused the merge once with a retryable answer"));
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_reread_after_a_lost_race_ends_12_not_11() {
+        let mut script = Script::new(
+            green(),
+            vec![open(SHA), open(SHA), open(SHA), Err("down".into())],
+        );
+        script.reply = raced();
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert!(verdict.why.unwrap().starts_with(
+            "cannot re-read the pull request before the merge: down; the forge refused"
+        ));
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn a_lost_race_read_back_at_a_moved_head_ends_as_a_plain_refusal() {
+        let mut script = Script::new(green(), vec![open(SHA), open(SHA), open(OTHER_SHA)]);
+        script.reply = raced();
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert!(verdict
+            .why
+            .unwrap()
+            .starts_with("the forge refused the merge: PushRejected"));
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn a_signal_in_a_pause_before_any_merge_request_ends_143() {
+        let mut script = Script::new(green(), vec![open(SHA), unmergeable(SHA)]);
+        script.signal_on_pause = Some(SIGTERM);
+        assert_eq!(run_script(&script, 3600).exit, 143);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_pause_that_does_not_fit_the_deadline_ends_75_after_one_request() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.reply = raced();
+        // 520 s + 3 calls of 25 s fit 595 s; the 4 s pause before round 2 does not.
+        *script.clock.borrow_mut() = Duration::from_secs(520);
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(*script.merges.borrow(), 1);
+        assert!(script.pauses.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_long_refusal_is_one_line_cut_on_a_character_boundary() {
+        let body = format!(
+            "{{\"message\":\"PushRejected\nwith  {}\"}}",
+            "é".repeat(200)
+        );
+        let line = one_line(&body);
+        assert!(!line.contains('\n'));
+        assert_eq!(line.chars().count(), MAX_DETAIL_CHARS + 3);
+        assert!(line.ends_with("..."));
+        assert_eq!(one_line("short  answer"), "short answer");
+    }
+
+    #[test]
+    fn a_refusal_a_sibling_merge_explains_is_raced() {
+        let raced = |kind, stderr: &str, stdout: &str| {
+            matches!(
+                classify_merge_failure(kind, Some(22), stderr, stdout),
+                MergeReply::Raced(_)
+            )
+        };
+        let curl = |code: u16| format!("curl: (22) The requested URL returned error: {code}");
+        assert!(raced(
+            ForgeKind::Forgejo,
+            &curl(409),
+            "{\"message\":\"PushRejected with remote message: incorrect old value provided\"}"
+        ));
+        assert!(raced(
+            ForgeKind::Forgejo,
+            &curl(405),
+            "{\"message\":\"Please try again later\",\"url\":\"https://forge/api/swagger\"}"
+        ));
+        assert!(!raced(
+            ForgeKind::Forgejo,
+            &curl(405),
+            "{\"message\":\"User not allowed to merge PR\"}"
+        ));
+        assert!(!raced(
+            ForgeKind::Forgejo,
+            &curl(405),
+            "{\"message\":\"Work in progress PRs cannot be merged\"}"
+        ));
+        assert!(!raced(
+            ForgeKind::Forgejo,
+            &curl(403),
+            "{\"message\":\"Please try again later\"}"
+        ));
+        let gh = |stderr: &str, stdout: &str| {
+            matches!(
+                classify_merge_failure(ForgeKind::Github, Some(1), stderr, stdout),
+                MergeReply::Raced(_)
+            )
+        };
+        assert!(gh(
+            "gh: Base branch was modified. Review and try the merge again. (HTTP 405)",
+            ""
+        ));
+        assert!(gh(
+            "gh: Base branch was modified. Review and try the merge again. (HTTP 405)",
+            "{\"message\":\"Base branch was modified.\",\"status\":\"405\"}"
+        ));
+        assert!(gh("gh: Head branch was modified. (HTTP 409)", ""));
+        assert!(!gh("gh: Pull Request is not mergeable (HTTP 405)", ""));
     }
 
     fn view_in(merge_state: MergeState) -> Result<PrView, String> {
