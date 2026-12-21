@@ -22,6 +22,22 @@ jobs:
         GOTOOLCHAIN: auto
     timeout-minutes: 20
     steps:
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
       - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # amont.attest: when every pre-push block gate passed locally, amont
       # left a SIGNED note (refs/notes/greensummit) on the tree it tested.
@@ -70,6 +86,22 @@ jobs:
     permissions:
       contents: write # refs/notes/greensummit
     steps:
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
       - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: sign
         uses: https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
@@ -119,6 +151,22 @@ jobs:
     permissions:
       contents: read
     steps:
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
       - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: main's signed note for this tree
         shell: bash
@@ -239,6 +287,22 @@ jobs:
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
       - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: govulncheck ./...

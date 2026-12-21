@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -23,3 +23,9 @@ f79 (greengate#808) chose host-mode on `ubuntu-latest` for this fleet's canary, 
 ## Answer looks like
 
 A merged change to the three templates. Check it without a runner by scanning the chosen image's layers for a Node 24 binary (`skopeo copy` then `tar -tzf`, as f78 did). For install steps, check that the job's base image has `curl` and `ca-certificates`.
+
+## Resolution
+
+gist: the 12 go, python and rust jobs install Node 24 from nodejs.org (checksum-verified, into `/usr/local`) in a first step before `checkout`.
+
+Option B, `run:` steps, each job's first step. `curl`, `tar`, `sha256sum` and the CA bundle are present in all three images (layers scanned with `skopeo copy` and `tar -tzf`, linux/amd64, 2026-12-21). The sha256 check runs against the real `SHASUMS256.txt` and x64 tarball (`node-v24.24.0-linux-x64.tar.gz: OK`); the Linux binary itself was not run (no docker daemon here, and the runner run is f79). Option A (a published image) was not taken: the templates cannot own an image. decided-by: agent (ADR-0080).
