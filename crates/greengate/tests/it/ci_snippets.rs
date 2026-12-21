@@ -355,6 +355,22 @@ fn the_sign_evidence_block_names_the_workflows_forge_directory() {
     assert!(forgejo.contains(".forgejo/allowed_signers"), "{forgejo}");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_sign_evidence_block_stops_with_a_hint_when_gate_is_unset() {
+    let body = snippet("sign evidence").replace("{forge_dir}", ".github");
+    let out = std::process::Command::new("bash")
+        .args(["-c", &format!("set -euo pipefail\nSTATUS=pushed\n{body}")])
+        .env_remove("GATE")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("GATE"), "{stderr}");
+    assert!(stderr.contains("ci-main-<family>"), "{stderr}");
+    assert!(!stderr.contains("unbound variable"), "{stderr}");
+}
+
 #[test]
 fn root_names_another_repository() {
     let r = Repo::new();

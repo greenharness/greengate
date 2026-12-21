@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -22,4 +22,6 @@ A copy whose `sign evidence` step omits `GATE:` fails with a message that names 
 
 ## Resolution
 
-Open.
+gist: a `sign evidence` step without `GATE:` stops naming the env var and `ci-main-<family>`.
+
+The `sign evidence` snippet starts with `: "${GATE:?set GATE: ci-main-<family> (rust, go, python or js) in this step's env}"`, copied into the eight templates under `templates/ci/`. The `ci_snippets` test `the_sign_evidence_block_stops_with_a_hint_when_gate_is_unset` runs the block with `GATE` unset.
