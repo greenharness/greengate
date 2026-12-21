@@ -180,7 +180,7 @@ fn the_templates_mark_exactly_the_known_names() {
         .map(|s| s.name.to_string())
         .collect();
     assert_eq!(known.len(), 8);
-    // The js templates carry all the blocks; the rust, go and python templates
+    // The js templates carry every block but the two `main` ones; the rust, go and python templates
     // carry the three language-neutral ones (`sign evidence` names its gate
     // through `$GATE`). The rest belong to the js `mode` job and its rnd
     // release, which those families do not have (2026-12-21, f346).

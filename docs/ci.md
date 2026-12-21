@@ -119,7 +119,7 @@ greengate ci-snippets --root ../other-repo
 The eight names are `main note`, `main verified`, `project mode`,
 `pull-request mode`, `red-main labels`, `release evidence`, `sign evidence`
 and `verified gate`; `greengate ci-snippets --help` lists them. The JS
-templates carry all eight; the Rust, Go and Python templates carry `main
+templates carry the last six; the Rust, Go and Python templates carry `main
 note`, `main verified` and `sign evidence`, the language-neutral wait for
 main's signed note, its decision and the signing step. `sign evidence` reads
 its gate from the step's `GATE` variable (`ci-main-js`, `ci-main-rust`, …), so

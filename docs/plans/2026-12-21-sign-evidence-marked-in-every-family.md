@@ -35,4 +35,4 @@ gate: the gate comes from the template's family through a `GATE` env var.
 
 ## Verification
 
-`cargo test -p greengate --test it ci_` and the workspace tests.
+`cargo test -p greengate --test it ci_` (69 passed): the `sign evidence` block of rust, go and python equals `sign-evidence.txt` (`{forge_dir}` filled) on both forges, and each family marks exactly its names. `cargo test -p greengate-runtime ci_snippets` (9 passed). The full workspace run exceeded the 20-minute tool limit and was not completed; the pre-commit and pre-push gates run the rest.
