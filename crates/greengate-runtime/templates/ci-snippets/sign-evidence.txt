@@ -1,3 +1,4 @@
+: "${GATE:?set GATE: ci-main-<family> (rust, go, python or js) in this step's env}"
 case "$STATUS" in
   pushed | already-present)
     echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
