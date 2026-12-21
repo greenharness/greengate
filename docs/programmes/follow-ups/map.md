@@ -34,6 +34,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f72 holds-until clause](f72-spawn-budget-holds-until.md): the `27 -> 29` comment in `crates/greengate/tests/it/spawn_budget.rs` carries a `holds-until:` clause (terms sharing a language share one `git diff -G` prefilter; the budget then returns to 27), in ADR-0020's form; the value stays 29. greengate#772, merged 2026-12-19.
 - [f75 Forgejo templates canary](f75-forgejo-templates-canary-run.md): the canary cannot run on this Forgejo: its runners serve `:host` labels only, none named `docker`, so a `runs-on: docker` job waits and no image was run. No code change. greengate#800, merged 2026-12-21.
 - [f77 ship lost race](f77-ship-lost-race-merges-green-pr.md): `ship` now asks again, up to 3 merge rounds, on a Forgejo 409/405 "try again later" or a GitHub 405 "Base branch was modified", each pinned and read back (greengate ADR-0030, replacing ADR-0023's one-request rule); a green PR that loses the race merges with no new push. Documented in `docs/ship.md`. greengate#803, merged 2026-12-21.
+- [f79 Forgejo templates on this fleet](f79-forgejo-runner-for-templates.md): the templates are exercised host-mode on `ubuntu-latest` with the `container:` block dropped; no `docker` runner is added, since the fleet is host-only by design and the images carry no Node (f78). The published templates keep `runs-on: docker` and `container:`, a path left unexercised here. greengate#808, merged 2026-12-21.
 - [f78 Forgejo images and Node 24](f78-forgejo-images-node24.md): none of `golang:latest`, `python:3.12` and `rust:latest` carries Node (layers read with `skopeo` on 2026-12-21), so `checkout` and `cache` would fail with `node: not found` in the 12 go, python and rust jobs. No code change. greengate#802, merged 2026-12-21.
 
 ## Handoff
@@ -98,6 +99,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-21: f78 closed (greengate#802, merged 2026-12-21; no code change: the three template images carry no Node). Filed f82 from its leftovers (afk: give the go, python and rust jobs a Node 24 in the container; f79's host-mode choice keeps it, since the published templates keep `container:`).
 
+2026-12-21: f79 closed (greengate#808, merged 2026-12-21; no code change: the templates are exercised host-mode on `ubuntu-latest`, and no `docker` runner is added to the fleet). Filed f84 from its leftovers (afk: run the host-mode canary of the go, python and rust templates in a scratch repository). The Node-in-container change it held is f82, already filed.
+
 ## Not yet specified
 
 (none)
@@ -106,7 +109,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 - Moving the test helpers of relais, homelab bootstrap and the other repositories to `docs/test-skips.md` (f69's Resolution): that is work in other repositories, gated on the next greengate release carrying f69. Filed per repository then, not from this map.
 - Moving the `relais.toml` files of greenbelay, relais and greengate back to `cargo-test`: work in other repositories, gated on a greengate release carrying f58. Filed per repository then, not from this map.
-- Adding a `docker` label or a job-container runner to the homelab Forgejo fleet (`kubernetes/homelab/apps/forgejo-runners/`, f75's Resolution): the runner config lives in the homelab repository, outside greengate. f79 decides whether greengate needs it at all; the homelab change is filed there if so.
+- Adding a `docker` label or a job-container runner to the homelab Forgejo fleet (`kubernetes/homelab/apps/forgejo-runners/`, f75's Resolution): the runner config lives in the homelab repository, outside greengate. f79 decided greengate does not need it (host-mode on `ubuntu-latest`), so no homelab ticket is filed.
 - The `tag-release` skill's step 5 (`npm view <pkg>@<version>`) retrying for up to 5 minutes, every 10 s, a timeout meaning "not yet published" (f60's Resolution): the file is `~/.claude/skills/tag-release/SKILL.md`, a user-global file that no repository versions, so no greengate PR can change it. The person makes that one-line edit.
 - The `worktree-sweep` skill's "merged and released" verdict ignoring a ticket's live claim (f62's Resolution): the file is `~/.claude/skills/worktree-sweep/` (`SKILL.md`, `sweep.py`), a user-global skill that no repository versions. It now has a live-claim check (its `SKILL.md` was last modified 2026-12-12), so no greengate PR can change it, and no owning-repository ticket exists to file. The t42 removal itself was not reproduced; that is the person's to confirm.
 
