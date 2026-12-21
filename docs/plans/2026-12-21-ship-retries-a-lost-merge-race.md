@@ -56,7 +56,7 @@ From the follow-ups map (Destination: each noticed piece of work is closed by a 
 2. After green checks, `run_flow` runs up to 3 merge rounds (`MERGE_ROUNDS`). Each round needs room for its pause plus 3 calls (re-read, merge, read-back), else exit 75 through `no_room_to_merge`, which merged nothing. In each round:
    - the re-read (its 5 read failures retried as today);
    - merged at the judged head: exit 0;
-   - open at the judged head and mergeable: merge pinned to the judged head, then read the pull request back at once (the verify read; `verify` is split so its decision takes a read already made). Merged at the judged head: exit 0; merged at another head: exit 12 `foreign-merge`; unreadable: exit 13 as today. Only a `Raced` reply whose read-back shows the pull request open at the judged head, with a round left, goes on: note `merge lost a race with another merge (n/3); retrying in <s>s` before the pause, then the next round. Every other reply, a `Raced` reply on round 3, and a read-back that shows a moved head or a closed pull request end with `verify`'s verdict as today;
+   - open at the judged head and mergeable: merge pinned to the judged head, then read the pull request back at once (the verify read; `verify` is split so its decision takes a read already made). Merged at the judged head: exit 0; merged at another head: exit 12 `foreign-merge`; unreadable: exit 13 after an accepted or unknown reply, 12 `rejected` after a refusal. Only a `Raced` reply whose read-back shows the pull request open at the judged head, with a round left, goes on: note `merge lost a race with another merge (n/3); retrying in <s>s` before the pause, then the next round. Every other reply, a `Raced` reply on round 3, and a read-back that shows a moved head or a closed pull request end with `verify`'s verdict as today;
    - open at the judged head but not mergeable: with a round left, note `not mergeable (n/3), forge may be re-testing; retrying in <s>s` before the pause, then go to the next round. On round 3, exit 12 `conflicting`, `why: the pull request still reads as not mergeable after 3 reads: a merge conflict, or the forge is still re-testing it`, `next: greengate ship` (rebase first if it is a real conflict);
    - any other read (moved head, closed, merged at another head): exit 12 `head-moved` as today; an unreadable re-read exits 11 as today.
 3. Between rounds: check for a signal. Before any merge request it ends 130/143, nothing merged, as today. After a merge request it ends with that request's verified verdict (exit 12 `rejected`, `why` naming the signal), so 130/143 keep meaning "before the merge request". Then pause one jittered interval starting at the first poll interval (5 s) and growing by 1.5. The pause is `Gateway::pause`, which already wakes on a signal; a signal is checked again right after it, before the next re-read, so nothing merges after a signal.
@@ -100,18 +100,24 @@ From the follow-ups map (Destination: each noticed piece of work is closed by a 
 
 ## Verification results (2026-12-21)
 
-- `cargo test -p greengate-runtime --lib ship_run` → expected the new tests pass → 62 passed, 0 failed (12 new, the existing `a_rejected_merge_*`, moved-head and signal tests unchanged and passing).
+- `cargo test -p greengate-runtime --lib ship_run` → expected the new tests pass → 64 passed, 0 failed after the review fixes (14 new, the existing `a_rejected_merge_*`, moved-head and signal tests unchanged and passing).
   - `Raced` then `Accepted`, views open ×4 then merged → exit 0, 2 requests, note `merge lost a race with another merge (1/3); retrying in 4s` (jitter 0 in the script).
   - `Raced` ×3 → exit 12 `rejected`, 3 requests, pauses 4 s then 6 s, why starts `the forge refused the merge 3 times with a retryable answer (HTTP 409 or 405): PushRejected`, next `greengate ship`.
-  - `Raced` read back merged at the judged head → 0; at another head → 12 `foreign-merge`; unreadable → 12 `rejected`, not 13.
-  - `Raced` with a signal on the request → 12 `rejected`, why starts `signal 15 received after`; a signal in the pause before any request → 143, 0 requests.
-  - Not mergeable then mergeable → 0, 1 request; not mergeable ×3 → 12 `conflicting`, 0 requests; `Raced` then not mergeable → 12 `conflicting`, 1 request.
+  - `Raced` read back merged at the judged head → 0; at another head → 12 `foreign-merge`; unreadable → 12 `rejected`, not 13; at a moved head → 12, why `the forge refused the merge: PushRejected...`.
+  - `Raced`, then an unreadable re-read in round 2 → 12 `rejected`, not 11, why naming the refusal.
+  - `Raced` with a signal on the request → 12 `rejected`, why starts `signal 15 received between merge rounds; the forge refused the merge once`; a signal in the pause before any request → 143, 0 requests.
+  - Not mergeable then mergeable → 0, 1 request; not mergeable ×3 → 12 `conflicting`, 0 requests; `Raced` then not mergeable → 12 `conflicting`, 1 request, why naming the refusal.
   - Clock at 520 s, `Raced` → 75 `pending`, 1 request, no pause taken.
   - A 200-character multibyte multi-line body → one line, 120 characters plus `...`.
   - Classification: Forgejo 409 and 405 "Please try again later" → `Raced`; 405 "User not allowed" and "Work in progress" → `Rejected`; 403 "try again later" → `Rejected`; GitHub 405 "Base branch was modified" (with and without a JSON stdout) and 409 → `Raced`; 405 "not mergeable" → `Rejected`.
 - Piloted through the built binary, `cargo test -p greengate --test it ship::` → 31 passed. The new `a_forgejo_merge_that_lost_a_race_is_asked_again_and_merges_with_no_push` drives a fake `curl` that answers the first merge 409 (`PushRejected ... incorrect old value provided`, curl exit 22). It exits 0, prints `merged #7 0123456`, stderr carries the race note, and makes 2 merge requests, both with `head_commit_id` the judged head. No push happens between them.
-- `make lint` → clean after boxing `reread_before_merge`'s `Err` (`clippy::result_large_err`).
+- `make lint` → clean, after boxing the `Err` of `reread_before_merge` and `request_merge` (`clippy::result_large_err`).
 - Not run: a live race of two green PRs on git.daddyshome.fr (a non-goal; the fake-curl run stands in for it).
+
+## Decision log
+
+- 2026-12-21: the branch's first commit refreshes the vendored decisions pack (`.adr/packs/decisions.pack`, `adr/HEADS.md`: ADR-0121 replaces ADR-0109 for `code.size-signals`), as worktree-task's start step requires before the plan commit; it is not part of Phase 1.
+- 2026-12-21, implementation review: `Prior` (no request / refused) replaces the paired `raced` and `requests` fields; a failed re-read after a refused request ends 12 `rejected`, not 11; a `Raced` reply read back moved, closed or unreadable ends as a plain refusal; `lost_race` names both forges in each arm.
 
 ## Phases
 

@@ -51,7 +51,9 @@ greengate: ship: not mergeable (1/3), forge may be re-testing; retrying in 5s
 
 A request is asked again only after such a refusal whose read-back shows the
 pull request still open at the judged head. A request whose outcome is
-unknown is never repeated. A 409 for a real conflict or a moved head also
+unknown is never repeated. A refusal whose read-back shows a moved head, a
+closed pull request or nothing readable ends exit 12 at once: the forge said
+no, so nothing merged. A 409 for a real conflict or a moved head also
 costs the rounds, about 12.5 s, before it ends exit 12. After the last round,
 exit 12 `rejected` means three refusals in a row, and exit 12 `conflicting`
 means three reads that showed the pull request not mergeable (a real
