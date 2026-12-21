@@ -19,9 +19,9 @@ jobs:
       image: rust:latest
     timeout-minutes: 30
     steps:
-      # The image carries no Node, and every `uses:` action below is a Node
-      # action, so install Node 24 first (a setup-node step cannot: it is a Node
-      # action too). Needs curl and ca-certificates, which the full Debian-based
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
       - name: Install Node 24 for the actions
         run: |
@@ -30,6 +30,7 @@ jobs:
           base=https://nodejs.org/dist/latest-v24.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
           f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
@@ -80,9 +81,9 @@ jobs:
     permissions:
       contents: write # refs/notes/greensummit
     steps:
-      # The image carries no Node, and every `uses:` action below is a Node
-      # action, so install Node 24 first (a setup-node step cannot: it is a Node
-      # action too). Needs curl and ca-certificates, which the full Debian-based
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
       - name: Install Node 24 for the actions
         run: |
@@ -91,6 +92,7 @@ jobs:
           base=https://nodejs.org/dist/latest-v24.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
           f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
@@ -141,9 +143,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The image carries no Node, and every `uses:` action below is a Node
-      # action, so install Node 24 first (a setup-node step cannot: it is a Node
-      # action too). Needs curl and ca-certificates, which the full Debian-based
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
       - name: Install Node 24 for the actions
         run: |
@@ -152,6 +154,7 @@ jobs:
           base=https://nodejs.org/dist/latest-v24.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
           f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
@@ -273,9 +276,9 @@ jobs:
     timeout-minutes: 15
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      # The image carries no Node, and every `uses:` action below is a Node
-      # action, so install Node 24 first (a setup-node step cannot: it is a Node
-      # action too). Needs curl and ca-certificates, which the full Debian-based
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
       - name: Install Node 24 for the actions
         run: |
@@ -284,6 +287,7 @@ jobs:
           base=https://nodejs.org/dist/latest-v24.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
           f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
