@@ -355,6 +355,7 @@ fn the_sign_evidence_block_names_the_workflows_forge_directory() {
     assert!(forgejo.contains(".forgejo/allowed_signers"), "{forgejo}");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_sign_evidence_block_stops_with_a_hint_when_gate_is_unset() {
     let body = snippet("sign evidence").replace("{forge_dir}", ".github");
