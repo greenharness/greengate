@@ -180,13 +180,20 @@ fn the_templates_mark_exactly_the_known_names() {
         .map(|s| s.name.to_string())
         .collect();
     assert_eq!(known.len(), 8);
-    // The js templates carry the six `ci-main-js` blocks; the rust, go and
-    // python templates carry the two language-neutral ones.
-    let neutral: std::collections::BTreeSet<String> = ["main note", "main verified"]
+    // The js templates carry every block but the two `main` ones; the rust, go and python templates
+    // carry the three language-neutral ones (`sign evidence` names its gate
+    // through `$GATE`). The rest belong to the js `mode` job and its rnd
+    // release, which those families do not have (2026-12-21, f346).
+    let neutral: std::collections::BTreeSet<String> =
+        ["main note", "main verified", "sign evidence"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    let js: std::collections::BTreeSet<String> = known
         .iter()
-        .map(|s| s.to_string())
+        .filter(|n| !n.starts_with("main "))
+        .cloned()
         .collect();
-    let js: std::collections::BTreeSet<String> = known.difference(&neutral).cloned().collect();
     for (forge, _) in FORGES {
         assert_eq!(marker_names(&template(forge)), js, "{forge}/js.yaml");
         for lang in ["rust", "go", "python"] {
@@ -206,14 +213,19 @@ fn every_embedded_snippet_equals_the_block_in_both_templates() {
     for (forge, dir) in FORGES {
         for snippet in &greengate_runtime::ci_snippets::SNIPPETS {
             let wanted = snippet.body.replace("{forge_dir}", dir);
-            let files: Vec<(String, String)> = if snippet.name.starts_with("main ") {
-                ["rust", "go", "python"]
-                    .iter()
-                    .map(|l| (format!("{forge}/{l}.yaml"), lang_template(forge, l)))
-                    .collect()
-            } else {
-                vec![(format!("{forge}/js.yaml"), template(forge))]
-            };
+            let files: Vec<(String, String)> =
+                if snippet.name.starts_with("main ") || snippet.name == "sign evidence" {
+                    ["rust", "go", "python"]
+                        .iter()
+                        .map(|l| (format!("{forge}/{l}.yaml"), lang_template(forge, l)))
+                        .chain(
+                            (snippet.name == "sign evidence")
+                                .then(|| (format!("{forge}/js.yaml"), template(forge))),
+                        )
+                        .collect()
+                } else {
+                    vec![(format!("{forge}/js.yaml"), template(forge))]
+                };
             for (name, text) in files {
                 assert_eq!(
                     between(&text, &format!("greengate {}", snippet.name)),

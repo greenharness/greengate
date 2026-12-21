@@ -120,8 +120,12 @@ The eight names are `main note`, `main verified`, `project mode`,
 `pull-request mode`, `red-main labels`, `release evidence`, `sign evidence`
 and `verified gate`; `greengate ci-snippets --help` lists them. The JS
 templates carry the last six; the Rust, Go and Python templates carry `main
-note` and `main verified`, the language-neutral wait for main's signed note
-and its decision. A name this greengate does not know is warned
+note`, `main verified` and `sign evidence`, the language-neutral wait for
+main's signed note, its decision and the signing step. `sign evidence` reads
+its gate from the step's `GATE` variable (`ci-main-js`, `ci-main-rust`, …), so
+the body is identical in every family. The other five belong to the JS
+`mode` job and its rnd release, which the other families do not have, so
+they stay unmarked there. A name this greengate does not know is warned
 about and counted, never a difference: a newer template may carry a name an
 older binary predates. A rewrite validates every file first, then replaces each
 file whole (a temporary file in the same directory, renamed over the original),
