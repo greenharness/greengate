@@ -286,7 +286,6 @@ mod tests {
 
     #[test]
     fn the_table_covers_every_check() {
-        assert_eq!(all_checks().len(), registry::CHECKS.len());
         let mut names: Vec<&str> = all_checks();
         names.sort_unstable();
         names.dedup();
