@@ -101,3 +101,5 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - The `worktree-sweep` skill's "merged and released" verdict ignoring a ticket's live claim (f62's Resolution): the file is `~/.claude/skills/worktree-sweep/` (`SKILL.md`, `sweep.py`), a user-global skill that no repository versions. It now has a live-claim check (its `SKILL.md` was last modified 2026-12-12), so no greengate PR can change it, and no owning-repository ticket exists to file. The t42 removal itself was not reproduced; that is the person's to confirm.
 
 2026-12-21: filed f74 (afk, own workflows: upload/download-artifact, pages, attest-build-provenance still on Node 20), f75 (afk, Forgejo templates canary on the real runner) and f76 (afk, read the next release run's annotations for a Node 20 warning), leftovers of decisions f311 (greengate#796).
+
+2026-12-21: filed f77 (afk, does `greengate ship` merge a green PR that loses a race with a sibling merge), a leftover of homelab t162.
