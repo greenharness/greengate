@@ -158,7 +158,8 @@ difference at commit time and, with `greengate.fix true`, rewrites and
 re-stages the file, leaving a file with unstaged changes alone. It warns rather
 than blocks, because two machines on two greengate versions would otherwise
 block each other; raise it with a `severity` line once every machine has the
-same release.
+same release. Raised to `block`, it refuses the commit while any copy differs,
+a file it left alone included.
 
 ## Project mode rnd
 

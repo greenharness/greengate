@@ -458,6 +458,56 @@ fn the_check_is_listed_and_warns_without_blocking() {
 }
 
 #[test]
+fn a_severity_line_makes_a_drifted_copy_block() {
+    let r = Repo::new();
+    r.stage(WORKFLOW, &stale("verified gate"));
+    r.git(&[
+        "config",
+        "greengate.severity.pre-commit-ci-snippets",
+        "block",
+    ]);
+    let run = r.run(&["run", "pre-commit-ci-snippets"]);
+    assert!(!run.passed(), "block must refuse: {}", run.output());
+    assert!(
+        run.says(&format!(
+            "{WORKFLOW}:6: verified gate differs from greengate"
+        )),
+        "{}",
+        run.output()
+    );
+    assert!(
+        run.says("set greengate.fix true or run greengate ci-snippets"),
+        "{}",
+        run.output()
+    );
+    // As a commit calls it.
+    let hook = r.hook("pre-commit-ci-snippets", &[]);
+    assert!(!hook.passed(), "the hook must refuse: {}", hook.output());
+    r.stage(WORKFLOW, &current_block("verified gate"));
+    let run = r.run(&["run", "pre-commit-ci-snippets"]);
+    assert!(run.passed(), "a matching copy passes: {}", run.output());
+}
+
+#[test]
+fn under_block_a_copy_left_alone_still_blocks() {
+    let r = Repo::new();
+    r.stage(WORKFLOW, &stale("verified gate"));
+    r.write(
+        WORKFLOW,
+        &format!("{}# the user's own edit\n", stale("verified gate")),
+    );
+    r.git(&["config", "greengate.fix", "true"]);
+    r.git(&[
+        "config",
+        "greengate.severity.pre-commit-ci-snippets",
+        "block",
+    ]);
+    let run = r.hook("pre-commit-ci-snippets", &[]);
+    assert!(!run.passed(), "{}", run.output());
+    assert!(run.says("unstaged changes"), "{}", run.output());
+}
+
+#[test]
 fn the_check_is_silent_without_a_marker() {
     let r = Repo::new();
     r.stage(".github/workflows/plain.yaml", "name: plain\n");
