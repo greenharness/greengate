@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f80-greengate-ci-gate-unbound-hint
 repos: [greengate]
 adrs: []
@@ -19,7 +19,9 @@ A copied `sign evidence` step that omits `GATE:` stops with a message naming the
 
 ## Verification
 
-`cargo test -p greengate --test it ci_snippets` passes, the new test included.
+- Input: `cargo test -p greengate --test it ci_snippets`. Expected: the new test passes. Actual: `the_sign_evidence_block_stops_with_a_hint_when_gate_is_unset ... ok`, `test result: ok. 29 passed; 0 failed`.
+- The old body, run the same way, stops at `GATE: unbound variable`, which the test's last assertion refuses (by reading, not run).
+- `pre-commit-ci-snippets` passed on the eight templates at commit.
 
 ## Code review
 
@@ -28,3 +30,7 @@ Declared code review for greengate: none — a one-line shell guard and a test.
 ## Non-goals
 
 No check that reports the omission before the step runs.
+
+## Implementation review
+
+- implementation-review: approve-with-changes; the one finding (Verification lacked observations) fixed above; hand checks done: the ci-snippets gate passed, the bash call matches ci_templates.rs:106.
