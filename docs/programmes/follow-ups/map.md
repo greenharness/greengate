@@ -30,6 +30,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f33 release version drift](f33-release-guard-version-drift.md): `scripts/check-release-versions.py` exits 1 when `Cargo.toml` and `greenharness.toml` versions differ; `make lint` and CI's `rust` job run it and its drifted-fixture test. The `## v<version>` CHANGELOG heading stays with the release guard (it does not exist before the release is cut). greengate#747, merged 2026-12-16.
 - [f71 bare early return](f71-bare-early-return-skip-unseen.md): a bare early `return` in a Rust or Go test stays with review; `ban_terms` does not refuse it, since it reads blanked text and cannot tell a guard clause from a silent skip. No code change; `docs/test-skips.md` gives the reason beside its "not seen" note. greengate#766, merged 2026-12-19.
 - [f72 holds-until clause](f72-spawn-budget-holds-until.md): the `27 -> 29` comment in `crates/greengate/tests/it/spawn_budget.rs` carries a `holds-until:` clause (terms sharing a language share one `git diff -G` prefilter; the budget then returns to 27), in ADR-0020's form; the value stays 29. greengate#772, merged 2026-12-19.
+- [f75 Forgejo templates canary](f75-forgejo-templates-canary-run.md): the canary cannot run on this Forgejo: its runners serve `:host` labels only, none named `docker`, so a `runs-on: docker` job waits and no image was run. No code change. greengate#800, merged 2026-12-21.
 
 ## Handoff
 
@@ -89,6 +90,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-19: f70 closed (greengate#768, merged 2026-12-19; released in 6.22.0): a detached `slot run` worker ends on a stalled line or at 3600 s. Filed f73 from its Resolution (count the detached rows by `end` a week after the release, due 2026-12-26).
 
+2026-12-21: f75 closed (greengate#800, merged 2026-12-21; no code change: the Forgejo fleet's runners serve `:host` labels only, so the canary never started). Filed from its leftovers: f78 (afk, check whether `golang:latest`, `python:3.12` and `rust:latest` carry Node 24) and f79 (grilling, how the templates are exercised on this fleet: a `docker` runner or host-mode templates).
+
 ## Not yet specified
 
 (none)
@@ -97,6 +100,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 - Moving the test helpers of relais, homelab bootstrap and the other repositories to `docs/test-skips.md` (f69's Resolution): that is work in other repositories, gated on the next greengate release carrying f69. Filed per repository then, not from this map.
 - Moving the `relais.toml` files of greenbelay, relais and greengate back to `cargo-test`: work in other repositories, gated on a greengate release carrying f58. Filed per repository then, not from this map.
+- Adding a `docker` label or a job-container runner to the homelab Forgejo fleet (`kubernetes/homelab/apps/forgejo-runners/`, f75's Resolution): the runner config lives in the homelab repository, outside greengate. f79 decides whether greengate needs it at all; the homelab change is filed there if so.
 - The `tag-release` skill's step 5 (`npm view <pkg>@<version>`) retrying for up to 5 minutes, every 10 s, a timeout meaning "not yet published" (f60's Resolution): the file is `~/.claude/skills/tag-release/SKILL.md`, a user-global file that no repository versions, so no greengate PR can change it. The person makes that one-line edit.
 - The `worktree-sweep` skill's "merged and released" verdict ignoring a ticket's live claim (f62's Resolution): the file is `~/.claude/skills/worktree-sweep/` (`SKILL.md`, `sweep.py`), a user-global skill that no repository versions. It now has a live-claim check (its `SKILL.md` was last modified 2026-12-12), so no greengate PR can change it, and no owning-repository ticket exists to file. The t42 removal itself was not reproduced; that is the person's to confirm.
 
