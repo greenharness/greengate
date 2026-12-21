@@ -1,0 +1,16 @@
+greengate-provenance-v1
+commit ac4056a5d3b5f58f1e12061a976e0cbad988ffbd
+tree b4203144555b0b4ad068f120d995ac8c148eb8bd
+canon ae544045758db61e165b8b62a14d58289384efaa
+patch 15524de993bca92ebda87531b7535fd63af16094
+plan docs/plans/2026-12-21-forgejo-templates-node24-container.md b718fa9244efed5784d5f8b1fc86f9927906b24aa3c8d41416645c46a113d131
+review by-patch 5cf58eb3ff38f54e3a64c8214cfced280fb78f5b8ad460e867bc56d863b39a65
+preview not-required
+producer greenbelay 6.35.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABA/Jr6GcdIDKui9E+2+9gkyBur4bDmylM+dk1Ki0ql/J
+mNIsd0yddP5E7GhEXYUGTDR2yL1SH0iPhBXYxBqiVOAw==
+-----END SSH SIGNATURE-----
