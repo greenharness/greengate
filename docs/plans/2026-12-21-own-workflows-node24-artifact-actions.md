@@ -39,21 +39,24 @@ greengate's own `.github/workflows` still run `upload-artifact`, `download-artif
 
 ## Verification
 
-- `grep -rnE 'uses: actions/(upload|download)-artifact|upload-pages-artifact|deploy-pages|attest-build-provenance' .github/workflows`: 13 lines, each `@<40 hex> # v<x.y.z>`, none `@v3`/`@v4`.
+- `grep -rnE 'uses: actions/(upload-artifact|download-artifact|upload-pages-artifact|deploy-pages|attest-build-provenance)@' .github/workflows`: 13 lines, each `@<40 hex> # v<x.y.z>`, none `@v3`/`@v4`.
 - Each sha equals `git ls-remote <repo> <tag>^{}` (the tag ref when lightweight).
 - No upload step relies on hidden files (`.coverage` and the like) without `include-hidden-files`; each download's `name`/`pattern`/`path` inputs exist in v8, and `pattern` without `merge-multiple` still gives one directory per artifact, as `scripts/ci-attest-sign-plan.sh` requires.
-- The CI attest job downloads with `continue-on-error`, so it is checked by content: the PR run's `attest-result-*` directories equal the gate count, not only a green job.
-- `release.yaml` does not run on the PR: a `workflow_dispatch` with `dry_run=true` on the branch passes (download, attest-build-provenance, upload), and ticket f76 reads the next release run's annotations.
+- CI evidence, recorded in the PR body (not here): the PR run's `attest-result-*` directories equal the gate count; a `workflow_dispatch` dry run of `release.yaml` on the branch (it covers download and upload; `attest-build-provenance` is skipped under `dry_run`).
 
 Observed before the push (2026-12-21):
 
 - grep: 13 lines, 13 match `@<40 hex> # v<x.y.z>`; 0 `@v3`/`@v4` left on the five actions.
 - `git ls-remote <repo> <tag>^{}` equals each pin (upload-artifact v7.0.2, download-artifact v8.0.2, upload-pages-artifact v5.0.1, deploy-pages v5.0.1, attest-build-provenance v4.2.2); the three directly-run actions read `using: node24`, the two composites wrap `upload-artifact` v7.0.1 and `attest` v4.2.1 (`node24`).
 - No `include-hidden-files` or dotfile upload in the workflows. The CI attest download uses `pattern` with no `merge-multiple`; the release download uses `merge-multiple: true` as before.
-- `release.yaml`'s `attest-build-provenance` step is skipped when `dry_run` is true (line 428), so a dispatch dry run covers download and upload only; the attest step is checked by the next real release run (ticket f76), remedy a revert of this PR. The first main run of `docs.yaml` covers the pages pair after merge.
+- `release.yaml`'s `attest-build-provenance` step is skipped when `dry_run` is true (line 428); the next release run's annotations are ticket f76's.
 
 ## Code review
 
-- greengate: none — (version pins in workflow files; no runtime code; release.yaml is covered by the dry run above)
+- greengate: none — (version pins in workflow files; no runtime code; release.yaml's run is ticket f76's and the PR's dry-run record)
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes; the unobserved dry-run and post-merge rows moved to the PR body, the grep pattern anchored (13 lines); all fixed.
 
 <!-- panel: repos=greengate reviewers=backend,platform body-sha=c08d1f48edb6 -->
