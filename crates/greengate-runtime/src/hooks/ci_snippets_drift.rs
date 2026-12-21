@@ -11,8 +11,9 @@
 //!
 //! With `greengate.fix true` it rewrites, re-stages and reports `Fixed`, as
 //! `pre-commit-agents-md` does — except for a file that is untracked or has
-//! unstaged changes, which it warns about and leaves alone, so that `git add` stages nothing
-//! else of the user's.
+//! unstaged changes, which it warns about and leaves alone, so that `git add`
+//! stages nothing else of the user's. A file left alone is still drifted, so
+//! it reports `Failed` too.
 //!
 //! ## Cost
 //!
