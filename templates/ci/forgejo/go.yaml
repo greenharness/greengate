@@ -22,7 +22,7 @@ jobs:
         GOTOOLCHAIN: auto
     timeout-minutes: 20
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # amont.attest: when every pre-push block gate passed locally, amont
       # left a SIGNED note (refs/notes/greensummit) on the tree it tested.
       # This step verifies that note and reports which gates it covers, so the
@@ -70,7 +70,7 @@ jobs:
     permissions:
       contents: write # refs/notes/greensummit
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: sign
         uses: https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
         with:
@@ -116,7 +116,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: main's signed note for this tree
         shell: bash
         run: |
@@ -236,6 +236,6 @@ jobs:
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: govulncheck ./...

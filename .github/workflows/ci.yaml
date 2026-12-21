@@ -60,7 +60,7 @@ jobs:
     name: excerpt fixtures match amont-agent's
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The quiet excerpt is duplicated in greenbelay (a shared crate for one
       # function would couple more than it saves), so the two copies are held
@@ -97,7 +97,7 @@ jobs:
     name: architecture decisions resolve
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The local gate reports a GAP rather than blocking when the binary is
       # absent, which is correct — a command that never ran has judged nothing.
@@ -176,11 +176,11 @@ jobs:
       load_matrix: ${{ steps.plan.outputs.load_matrix }}
       load_any: ${{ steps.plan.outputs.load_any }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The pull request's base must be reachable to say what it changed.
           fetch-depth: 0
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -237,7 +237,7 @@ jobs:
     if: ${{ needs.verify.outputs.deps_covered != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Supply chain: this binary runs on every commit with the developer's
       # credentials, so every transitive crate is code running in that
       # position. A dependency reaches the commit path through
@@ -277,8 +277,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -350,7 +350,7 @@ jobs:
       # Keep in step with [workspace.package] rust-version in Cargo.toml.
       MSRV: "1.74.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$MSRV" --profile minimal --no-self-update
       - name: cargo +MSRV check (greengate, greengate-runtime)
         run: |
@@ -410,8 +410,8 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -506,7 +506,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: The shims parse as POSIX sh
         run: |
@@ -562,8 +562,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -795,7 +795,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.verify.outputs.test_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # WHAT IS INSTALLED HERE, AND WHY EACH ONE.
       #
@@ -1248,7 +1248,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.verify.outputs.load_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Git identity for the throwaway test repos
         run: |
           git config --global user.email ci@example.com
@@ -1289,7 +1289,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Outside the checkout: the signer refuses a dirty tree.
       - uses: actions/download-artifact@v4
         continue-on-error: true
