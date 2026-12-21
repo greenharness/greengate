@@ -207,8 +207,14 @@ fn a_trigger_skip_disables_its_stage_and_says_so() {
     r.stage("a.txt", "x\n");
     r.git(&["config", "--add", "hook.skip", "pre-commit"]);
     let run = r.hook("pre-commit", &[]);
+    // Counted from the registry, so a new built-in changes this by itself.
+    let want = format!(
+        "{} checks skipped",
+        greengate_runtime::registry::stage_checks(greengate_runtime::check::Stage::PreCommit)
+            .count()
+    );
     assert!(
-        run.says("28 checks skipped"),
+        run.says(&want),
         "a trigger disables its stage: {}",
         run.stdout
     );

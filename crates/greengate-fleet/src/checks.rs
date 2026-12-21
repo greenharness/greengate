@@ -286,10 +286,10 @@ mod tests {
 
     #[test]
     fn the_table_covers_every_check() {
-        assert_eq!(all_checks().len(), 40);
+        assert_eq!(all_checks().len(), registry::CHECKS.len());
         let mut names: Vec<&str> = all_checks();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 40, "duplicate check name");
+        assert_eq!(names.len(), registry::CHECKS.len(), "duplicate check name");
     }
 }
