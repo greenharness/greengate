@@ -42,7 +42,7 @@ greengate's release run 49108352346 warns that `actions/checkout@v4` and
 
 ## Phases
 
-- [x] Phase 1 — `templates/ci/github/js.yaml`, `templates/ci/github/go.yaml`, `templates/ci/github/rust.yaml`, `templates/ci/github/python.yaml`, `templates/ci/forgejo/js.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/forgejo/python.yaml`
+- [x] Phase 1 — `templates/ci/github/js.yaml`, `templates/ci/github/go.yaml`, `templates/ci/github/rust.yaml`, `templates/ci/github/python.yaml`, `templates/ci/forgejo/js.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/forgejo/python.yaml`, `.github/workflows/ci.yaml`, `.github/workflows/docs.yaml`, `.github/workflows/mutants.yaml`, `.github/workflows/release.yaml`, `changes/templates-node24-action-majors.md`
 
 ## Verification
 
@@ -51,7 +51,7 @@ Observed before the push:
 - `git ls-remote --tags` on 2026-12-21: `actions/checkout` v7.0.1 → `3d3c42e5…`, `actions/cache` v6.1.0 → `55cc8345…`, `actions/setup-node` v7.2.0 → `8fccf151…`, `actions/setup-go` v7.1.0 → `d8cbb804…`, `actions/setup-python` v7.1.0 → `6d4fd22b…` (GitHub); checkout and cache give the same shas on `code.forgejo.org`. Each new tag's `action.yml` reads `using: node24`; setup-go and setup-python v5.6.0 read `node20`.
 - Templates, per action (uses lines / lines on the new sha): checkout 34/34, cache 4/4, setup-node 2/2, setup-go 2/2, setup-python 2/2; the five old shas: 0 left.
 - `cargo test -p greengate --test it ci_templates`: ok (17 s, 207 s on the first run).
-- greengate's own workflows move to the floating `actions/checkout@v7`, `cache@v6`, `setup-node@v7`: their run is the release run the ticket names. Their `upload-artifact`, `download-artifact`, `upload-pages-artifact`, `deploy-pages` and `attest-build-provenance` stay at their majors (artifact actions need a paired bump); filed as a follow-up.
+- greengate's own workflows move to the floating `actions/checkout@v7`, `cache@v6`, `setup-node@v7`: their run is the release run the ticket names. Their `upload-artifact`, `download-artifact`, `upload-pages-artifact`, `deploy-pages` and `attest-build-provenance` stay at their majors (artifact actions need a paired bump); the fold files that follow-up, and the release run still warns about them until then.
 - Forgejo's runner was not run from this session; its Node 24 need is named in the PR. Rollback: `git revert` of the template commit; the Forgejo and GitHub templates can be reverted apart. The first cache run after the bump may be cold.
 - The `with:` keys the templates pass to each action (`ref`, `path`, `key`, `node-version`, `go-version-file`, `python-version`) exist in the new `action.yml` inputs.
 
@@ -63,4 +63,4 @@ Observed before the push:
 
 - implementation-review (opus): approve-with-changes; blocking (release run on greengate's own workflows) and high (setup-go, setup-python) fixed in this branch, medium findings fixed (phase ticked, observed results recorded).
 
-<!-- panel: repos=greengate reviewers=backend,platform body-sha=ab637b2d7f02 -->
+<!-- panel: repos=greengate reviewers=backend,platform body-sha=8d7fc311f693 -->
