@@ -1,1 +1,0 @@
-The tag audit run from a subdirectory of the checkout now sees the repository's root lockfiles: `git ls-files` listed only the current directory, so `audit-js` found nothing there and a `v*` tag with shipped vulnerabilities passed silently (patch).

@@ -8,12 +8,36 @@ missing here.
 
 ## Unreleased
 
+## v6.24.0
+
 The CI templates no longer float the tools they install: `govulncheck` is
 installed at `v1.11.0`, and Node is `26` (`node-version` and the Forgejo
 `node:26` image). The GitHub Go template reads the Go version from
 `go.mod` (`go-version-file`); the Forgejo one keeps `golang:latest` as a
 launcher, declared a float in a comment. A copy made
 before keeps what it has; copy the new lines to take the pins.
+
+`pre-push-pull-rebase`'s advisory for a default branch that moved ahead now names `git rebase <remote>/<default>`, then `greengate land --force`, one per line, instead of `git merge <remote>/<default>`, matching `land`'s own `behind-base` refusal (patch).
+
+A push that only deletes a `v*` tag is no release: `pre-push-audit-*` runs the branch audit (findings warn), so no release judgement rests on `.greengate-audit-waivers` and the push cannot be refused for what the working tree holds (patch).
+
+A `v*` tag push audits the tagged commit only: when the checkout's `HEAD` is not the tagged commit (or the tags name different commits), the audit refuses and says to push from a checkout at the tag, instead of pairing this checkout's lockfile findings with the tag's waivers (patch).
+
+A refusal for a push of a `v*` tag beside a tag whose object is not in this repository names only the commits that exist, never the all-zero placeholder (patch).
+
+The tag audit run from a subdirectory of the checkout now sees the repository's root lockfiles: `git ls-files` listed only the current directory, so `audit-js` found nothing there and a `v*` tag with shipped vulnerabilities passed silently (patch).
+
+A release whose tagged commit's `.greengate-audit-waivers` cannot be read now says the read failed, with git's reason, and no longer says the file is missing or to commit it; the release is still refused (patch).
+
+A `v*` tag in a `maintenance` repository no longer re-runs the suite in the CI templates: the JS templates' `sign` and `evidence` jobs now run in both modes, and the Rust, Go and Python templates gain a `sign` job (gate `ci-main-<lang>`) and an `evidence` job that waits up to 45 minutes for main's signed note and refuses a tree main never signed. Existing consumers need the `ATTEST_SIGNING_KEY` secret and a `ci@main` line in `allowed_signers` (see docs/ci.md); `greengate ci-snippets` knows two new blocks, `main note` and `main verified`; to go back, revert your copy of the templates (minor).
+
+The CI templates pin `actions/checkout` v7.0.1, `actions/cache` v6.1.0, `actions/setup-node` v7.2.0, `actions/setup-go` and `actions/setup-python` v7.1.0, which run on Node 24 (patch).
+
+`greengate ship` merges a green pull request that lost a race with a sibling merge: on a Forgejo 409 or 405 "try again later" (GitHub: 405 "Base branch was modified"), or a re-read that shows it not mergeable while the forge re-tests it, it re-reads and asks again, up to 3 rounds 5 s then 7.5 s apart, each request pinned to the judged head and read back. Exit 12 after it means three refusals in a row (patch).
+
+`pre-commit-ci-snippets` now honours a `severity pre-commit-ci-snippets block` line: a drifted copy it does not rewrite (fixing off, or a file with unstaged changes or untracked) is reported as a failure, so `block` refuses the commit. At the default `warn` the commit still goes through, and its summary now adds `1 check(s) reported a problem but are set to warn: pre-commit-ci-snippets`. Until now the check always warned, so a raised severity had no effect (patch).
+
+The Rust, Go and Python CI templates now mark their `sign evidence` block, so `greengate ci-snippets` checks a copy of it; the block reads its gate from a `GATE` env var set on the step (`ci-main-js`, `ci-main-rust`, `ci-main-go`, `ci-main-python`) instead of naming `ci-main-js`. A copy of the old JS block differs once: run `greengate ci-snippets` to rewrite it and add `GATE: ci-main-js` to the step `env:`; to go back, revert your copy of the templates (patch).
 
 ## v6.23.0
 
