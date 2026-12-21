@@ -35,3 +35,4 @@ No check that reports the omission before the step runs.
 
 - implementation-review: approve-with-changes; the one finding (Verification lacked observations) fixed above; hand checks done: the ci-snippets gate passed, the bash call matches ci_templates.rs:106.
 - Windows CI failed the new test (the runner's `bash` gave empty stderr); the test is `#[cfg(unix)]`, as its siblings in `ci_templates.rs` are.
+- Delta: approve-with-changes; the one low finding (Unix-only not in the plan) is answered by the Verification line on Windows CI; the code comment is `deliberate: wording, after the Delta`.
