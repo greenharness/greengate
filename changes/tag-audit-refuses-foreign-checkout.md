@@ -1,1 +1,0 @@
-A `v*` tag push audits the tagged commit only: when the checkout's `HEAD` is not the tagged commit (or the tags name different commits), the audit refuses and says to push from a checkout at the tag, instead of pairing this checkout's lockfile findings with the tag's waivers (patch).

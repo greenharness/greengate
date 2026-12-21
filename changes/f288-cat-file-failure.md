@@ -1,1 +1,0 @@
-A release whose tagged commit's `.greengate-audit-waivers` cannot be read now says the read failed, with git's reason, and no longer says the file is missing or to commit it; the release is still refused (patch).
