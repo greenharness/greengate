@@ -14,6 +14,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 ## Decisions so far
 
+2026-12-21: filed f80 (afk, a copied `sign evidence` step without `GATE:` fails with an unbound variable, not a pointed hint) and f81 (afk, run the full greengate workspace test suite after the marked-block change; f346's run did not finish), leftovers of decisions f346 (greengate#805, merged 88d156c).
+
 - [f01 lock-route polish](f01-lock-route-polish.md): the production export is asked lazily, once per lock directory and only on findings; every lock-route warning names its Next step. greengate#501, unreleased.
 - [f03 unchecked cache masks an upgrade](f03-unchecked-cache-masks-upgrade.md): an `unchecked` record carries the version that wrote it and answers only to that version; clean and findings records still answer across versions. Unreleased.
 - [f04 lock-route names](f04-lock-route-names.md): the registry parameter stays `ctx` in all 15 checks (one name for one type); the test scratch directories are `scratch_dir`.
