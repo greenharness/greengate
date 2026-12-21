@@ -34,6 +34,7 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 - [f72 holds-until clause](f72-spawn-budget-holds-until.md): the `27 -> 29` comment in `crates/greengate/tests/it/spawn_budget.rs` carries a `holds-until:` clause (terms sharing a language share one `git diff -G` prefilter; the budget then returns to 27), in ADR-0020's form; the value stays 29. greengate#772, merged 2026-12-19.
 - [f75 Forgejo templates canary](f75-forgejo-templates-canary-run.md): the canary cannot run on this Forgejo: its runners serve `:host` labels only, none named `docker`, so a `runs-on: docker` job waits and no image was run. No code change. greengate#800, merged 2026-12-21.
 - [f77 ship lost race](f77-ship-lost-race-merges-green-pr.md): `ship` now asks again, up to 3 merge rounds, on a Forgejo 409/405 "try again later" or a GitHub 405 "Base branch was modified", each pinned and read back (greengate ADR-0030, replacing ADR-0023's one-request rule); a green PR that loses the race merges with no new push. Documented in `docs/ship.md`. greengate#803, merged 2026-12-21.
+- [f78 Forgejo images and Node 24](f78-forgejo-images-node24.md): none of `golang:latest`, `python:3.12` and `rust:latest` carries Node (layers read with `skopeo` on 2026-12-21), so `checkout` and `cache` would fail with `node: not found` in the 12 go, python and rust jobs. No code change. greengate#802, merged 2026-12-21.
 
 ## Handoff
 
@@ -95,6 +96,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-21: f75 closed (greengate#800, merged 2026-12-21; no code change: the Forgejo fleet's runners serve `:host` labels only, so the canary never started). Filed from its leftovers: f78 (afk, check whether `golang:latest`, `python:3.12` and `rust:latest` carry Node 24) and f79 (grilling, how the templates are exercised on this fleet: a `docker` runner or host-mode templates).
 
+2026-12-21: f78 closed (greengate#802, merged 2026-12-21; no code change: the three template images carry no Node). Filed f82 from its leftovers (afk: give the go, python and rust jobs a Node 24 in the container; f79's host-mode choice keeps it, since the published templates keep `container:`).
+
 ## Not yet specified
 
 (none)
@@ -111,4 +114,4 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-21: filed f77 (afk, does `greengate ship` merge a green PR that loses a race with a sibling merge), a leftover of homelab t162.
 
-2026-12-21: f77 closed (greengate#803, merged 2026-12-21). Filed from its leftovers: f80 (afk, does `ship`'s opening read wait for a Forgejo PR still being re-tested).
+2026-12-21: f77 closed (greengate#803, merged 2026-12-21). Filed from its leftovers: f83 (renumbered from f80, which f346's fold also took; afk, does `ship`'s opening read wait for a Forgejo PR still being re-tested).
