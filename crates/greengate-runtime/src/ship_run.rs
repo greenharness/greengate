@@ -392,7 +392,7 @@ fn one_line(detail: &str) -> String {
 }
 
 /// What the merge rounds have asked of the forge so far.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Prior {
     /// No merge request yet: a signal still ends 130/143, nothing merged.
     NoRequest,
@@ -486,10 +486,9 @@ fn reread_before_merge(
     }
 }
 
-/// One merge request pinned to the judged head, read back at once. `Ok` is
-/// a refusal a sibling merge explains, read back open, with a round left after
-/// `round`:
-/// the rounds go on. `Err` ends the flow with the request's verdict.
+/// One merge request pinned to the judged head, read back at once. `Ok` is a
+/// refusal a sibling merge explains, read back open, with a round left after
+/// `round`: the rounds go on. `Err` ends the flow with the request's verdict.
 fn request_merge(
     gateway: &dyn Gateway,
     head: &str,
@@ -1918,6 +1917,7 @@ fn rerun_line(pr: u64, wait: Option<u64>) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::VecDeque;
 
     struct Script {
         views: RefCell<Vec<Result<PrView, String>>>,
@@ -1925,7 +1925,7 @@ mod tests {
         notes: RefCell<Vec<String>>,
         reply: MergeReply,
         /// Replies given before `reply`, one per merge request.
-        replies: RefCell<std::collections::VecDeque<MergeReply>>,
+        replies: RefCell<VecDeque<MergeReply>>,
         merges: RefCell<u32>,
         clock: RefCell<Duration>,
         pauses: RefCell<Vec<Duration>>,
@@ -1947,7 +1947,7 @@ mod tests {
                 rounds: RefCell::new(rounds),
                 notes: RefCell::new(Vec::new()),
                 reply: MergeReply::Accepted,
-                replies: RefCell::new(std::collections::VecDeque::new()),
+                replies: RefCell::new(VecDeque::new()),
                 merges: RefCell::new(0),
                 clock: RefCell::new(Duration::ZERO),
                 pauses: RefCell::new(Vec::new()),
