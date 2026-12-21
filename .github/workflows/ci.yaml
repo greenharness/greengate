@@ -264,7 +264,7 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ci-deps
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-deps
           path: ${{ runner.temp }}/attest-result-ci-deps.json
@@ -320,7 +320,7 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ci-rust
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-rust
           path: ${{ runner.temp }}/attest-result-ci-rust.json
@@ -379,7 +379,7 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ci-msrv
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-msrv
           path: ${{ runner.temp }}/attest-result-ci-msrv.json
@@ -591,7 +591,7 @@ jobs:
         if: ${{ steps.cargotest.outcome == 'success' }}
         run: ./scripts/ci-attest-result.sh ci-windows-test
       - if: ${{ steps.cargotest.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-windows-test
           path: ${{ runner.temp }}/attest-result-ci-windows-test.json
@@ -1227,7 +1227,7 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ${{ matrix.gate }}
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-${{ matrix.gate }}
           path: ${{ runner.temp }}/attest-result-${{ matrix.gate }}.json
@@ -1260,7 +1260,7 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ${{ matrix.gate }}
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-${{ matrix.gate }}
           path: ${{ runner.temp }}/attest-result-${{ matrix.gate }}.json
@@ -1291,7 +1291,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Outside the checkout: the signer refuses a dirty tree.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           pattern: attest-result-*
