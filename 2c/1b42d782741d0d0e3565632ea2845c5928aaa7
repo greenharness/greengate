@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 65e053791a2c3aef16e192e4dac6c23ec166d15b
+tree 2c1b42d782741d0d0e3565632ea2845c5928aaa7
+canon b7dc7e3b12dcd8eabbaa5571372787eb30b0b411
+patch ddfeb46fd264a7094ea92075262e826e1892b9e4
+plan docs/plans/2026-12-21-ship-retries-a-lost-merge-race.md e3f44155075895396a4799036511004d627fe2899cf31a0461077bb74e980105
+review reviewed 8a37672a8338f0c11eaa240311c8994b9333ab5eac8361be738bf52e0b1bc87c
+code-review backend reviewed 8a37672a8338f0c11eaa240311c8994b9333ab5eac8361be738bf52e0b1bc87c
+code-review lang:rust reviewed 8a37672a8338f0c11eaa240311c8994b9333ab5eac8361be738bf52e0b1bc87c
+preview not-required
+producer greenbelay 6.35.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAsfCfZIqL/M8/Bcqj3ZTcvV4TIuEzUfon9vlChzGe0W
+lMzDlXJMLUhbChdTZsLSoFCvyb3eNqyz0vL4zljf3fAw==
+-----END SSH SIGNATURE-----
