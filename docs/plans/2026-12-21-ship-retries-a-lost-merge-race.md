@@ -98,8 +98,23 @@ From the follow-ups map (Destination: each noticed piece of work is closed by a 
 - The existing `a_rejected_merge_*`, moved-head and signal tests still pass unchanged.
 - `make lint` passes (clippy, fmt, release-version check).
 
+## Verification results (2026-12-21)
+
+- `cargo test -p greengate-runtime --lib ship_run` → expected the new tests pass → 62 passed, 0 failed (12 new, the existing `a_rejected_merge_*`, moved-head and signal tests unchanged and passing).
+  - `Raced` then `Accepted`, views open ×4 then merged → exit 0, 2 requests, note `merge lost a race with another merge (1/3); retrying in 4s` (jitter 0 in the script).
+  - `Raced` ×3 → exit 12 `rejected`, 3 requests, pauses 4 s then 6 s, why starts `the forge refused the merge 3 times with a retryable answer (HTTP 409 or 405): PushRejected`, next `greengate ship`.
+  - `Raced` read back merged at the judged head → 0; at another head → 12 `foreign-merge`; unreadable → 12 `rejected`, not 13.
+  - `Raced` with a signal on the request → 12 `rejected`, why starts `signal 15 received after`; a signal in the pause before any request → 143, 0 requests.
+  - Not mergeable then mergeable → 0, 1 request; not mergeable ×3 → 12 `conflicting`, 0 requests; `Raced` then not mergeable → 12 `conflicting`, 1 request.
+  - Clock at 520 s, `Raced` → 75 `pending`, 1 request, no pause taken.
+  - A 200-character multibyte multi-line body → one line, 120 characters plus `...`.
+  - Classification: Forgejo 409 and 405 "Please try again later" → `Raced`; 405 "User not allowed" and "Work in progress" → `Rejected`; 403 "try again later" → `Rejected`; GitHub 405 "Base branch was modified" (with and without a JSON stdout) and 409 → `Raced`; 405 "not mergeable" → `Rejected`.
+- Piloted through the built binary, `cargo test -p greengate --test it ship::` → 31 passed. The new `a_forgejo_merge_that_lost_a_race_is_asked_again_and_merges_with_no_push` drives a fake `curl` that answers the first merge 409 (`PushRejected ... incorrect old value provided`, curl exit 22). It exits 0, prints `merged #7 0123456`, stderr carries the race note, and makes 2 merge requests, both with `head_commit_id` the judged head. No push happens between them.
+- `make lint` → clean after boxing `reread_before_merge`'s `Err` (`clippy::result_large_err`).
+- Not run: a live race of two green PRs on git.daddyshome.fr (a non-goal; the fake-curl run stands in for it).
+
 ## Phases
 
-- [ ] Phase 1: greengate ADR-0030 replaces ADR-0023's `cli.ship-verb` ("one forge API request" becomes at most 3 requests, each pinned to the judged head and each read back; a later one only after a refusal the forge explains as a sibling merge or a re-test, never after an unknown outcome), `adr/0030-ship-retries-a-lost-merge-race.md` and `adr/HEADS.md` through `greentopo heads --write`; `docs/ship.md`'s single-request wording follows. `Raced`, the merge rounds, the rounds in their own function (`merge_rounds`), tests (the test `Script` takes a queue of merge replies, the last repeating), docs, changelog fragment: `crates/greengate-runtime/src/ship_run.rs`, `docs/ship.md`, `changes/ship-merge-race.md`.
+- [x] Phase 1: greengate ADR-0030 replaces ADR-0023's `cli.ship-verb` ("one forge API request" becomes at most 3 requests, each pinned to the judged head and each read back; a later one only after a refusal the forge explains as a sibling merge or a re-test, never after an unknown outcome), `adr/0030-ship-retries-a-lost-merge-race.md` and `adr/HEADS.md` through `greentopo heads --write`; `docs/ship.md`'s single-request wording follows. `Raced`, the merge rounds, the rounds in their own function (`merge_rounds`), tests (the test `Script` takes a queue of merge replies, the last repeating), docs, changelog fragment: `crates/greengate-runtime/src/ship_run.rs`, `docs/ship.md`, `changes/ship-merge-race.md`.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=4ecd20c35f74 -->
