@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f77-ship-lost-race-merges-green-pr
 repos: [greengate]
 adrs: [ADR-0023, ADR-0026]
@@ -118,6 +118,12 @@ From the follow-ups map (Destination: each noticed piece of work is closed by a 
 
 - 2026-12-21: the branch's first commit refreshes the vendored decisions pack (`.adr/packs/decisions.pack`, `adr/HEADS.md`: ADR-0121 replaces ADR-0109 for `code.size-signals`), as worktree-task's start step requires before the plan commit; it is not part of Phase 1.
 - 2026-12-21, implementation review: `Prior` (no request / refused) replaces the paired `raced` and `requests` fields; a failed re-read after a refused request ends 12 `rejected`, not 11; a `Raced` reply read back moved, closed or unreadable ends as a plain refusal; `lost_race` names both forges in each arm.
+
+## Implementation review
+
+- implementation-review (opus): approve after a Delta and a confirming Delta; fixed: `lost_race` names both forges (blocking), plan wording ×2, the pack refresh recorded (86k+42k+46k, 107+81+13 s).
+- backend (sonnet): approve after the Delta; fixed: a `Raced` read back moved/closed/unreadable ends as a plain refusal, round-3 `conflicting` names the race (53k+22k, 34+11 s).
+- lang:rust (sonnet): approve after a confirming Delta; fixed: `Prior` enum, 12 not 11 after a refused request, no `unreachable!`, `request_merge`, `VecDeque`, doc comment, `Clone` dropped (52k+22k+24k, 27+14+5 s).
 
 ## Phases
 
