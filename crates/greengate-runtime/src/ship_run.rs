@@ -487,14 +487,15 @@ fn reread_before_merge(
 }
 
 /// One merge request pinned to the judged head, read back at once. `Ok` is
-/// a refusal a sibling merge explains, read back open, with a round left:
+/// a refusal a sibling merge explains, read back open, with a round left after
+/// `round`:
 /// the rounds go on. `Err` ends the flow with the request's verdict.
 fn request_merge(
     gateway: &dyn Gateway,
     head: &str,
     checks: &[Settled],
     prior: &Prior,
-    last_round: bool,
+    round: u32,
 ) -> Result<Prior, Box<Flow>> {
     if *prior == Prior::NoRequest {
         if let Some(stopped) = interrupted(gateway, head, checks) {
@@ -526,7 +527,7 @@ fn request_merge(
     let view = gateway.view();
     let read_open = matches!(&view, Ok(pr) if pr.state == PrState::Open && pr.head_sha == head);
     match reply {
-        MergeReply::Raced(detail) if read_open && !last_round => {
+        MergeReply::Raced(detail) if read_open && round < MERGE_ROUNDS => {
             Ok(Prior::Refused { detail, requests })
         }
         reply => {
@@ -556,7 +557,6 @@ fn merge_rounds(
     let mut prior = Prior::NoRequest;
     let mut round = 1;
     loop {
-        let last_round = round == MERGE_ROUNDS;
         let pr = match reread_before_merge(gateway, head, checks, first_interval, &prior) {
             Ok(pr) => pr,
             Err(stopped) => return *stopped,
@@ -579,7 +579,7 @@ fn merge_rounds(
             );
         }
         let retry = if pr.conflicting {
-            if last_round {
+            if round == MERGE_ROUNDS {
                 return prior.ended(
                     "conflicting",
                     head,
@@ -589,7 +589,7 @@ fn merge_rounds(
             }
             format!("not mergeable ({round}/{MERGE_ROUNDS}), forge may be re-testing")
         } else {
-            prior = match request_merge(gateway, head, checks, &prior, last_round) {
+            prior = match request_merge(gateway, head, checks, &prior, round) {
                 Ok(refused) => refused,
                 Err(done) => return *done,
             };
