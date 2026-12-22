@@ -74,7 +74,7 @@ $ curl -fsSL https://raw.githubusercontent.com/greenharness/greengate/main/templ
 | `pre-commit-ruff` / `pre-commit-pyright` | `ruff check .` / `pyright --warnings` |
 | `pre-push-pytest` | `pytest` |
 | `pre-push-audit-python` | `pip-audit -r requirements.txt` |
-| `pre-commit-gofmt` / `pre-commit-go-vet` | `test -z "$(gofmt -l .)"` / `go vet ./...` |
+| `pre-commit-gofmt` / `pre-commit-go-vet` | `out=$(gofmt -l .) && test -z "$out"` / `go vet ./...` |
 | `pre-push-go-test` | `go test ./...` |
 | `pre-push-audit-go` | `govulncheck ./...` |
 | `ban-terms`, `secrets`, `large-files`, `merge-conflict`, commit/branch conventions, `pull-rebase` | **deliberately local-only** — see above |
