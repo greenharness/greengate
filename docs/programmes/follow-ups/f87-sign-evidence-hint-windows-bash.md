@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -23,3 +23,18 @@ Run the `sign evidence` block with `GATE` unset under a Windows runner's Git Bas
 ## Done when
 
 `the_sign_evidence_block_stops_with_a_hint_when_gate_is_unset` passes on the Windows CI runner without `#[cfg(unix)]`, or the ticket's gist names the observed Git Bash stderr and why the gate stays.
+
+## Resolution
+
+gist: the `GATE` guard was a bash syntax error with `GATE` set and garbled with it unset; reworded without the apostrophe, and its tests run on Windows under Git Bash.
+
+The hint as f80 wrote it did not work anywhere. The apostrophe in `in this step's env`, inside `"${GATE:?…}"`, opens a quote: with `GATE` set the block stopped with `syntax error near unexpected token ';;'` (exit 2, macOS bash 3.2.57 and 5.3.20), and with `GATE` unset the message ran on into the script. No tag contains that commit, so no release shipped it.
+
+Observed on a Windows runner (actions run 51046096308, a temporary probe branch), Git Bash 5.3.20, `GATE` unset:
+
+- f80's body: `/usr/bin/bash: line 3: GATE: set GATE: ci-main-<family> (rust, go, python or js) in this steps env}"`, followed by the script.
+- The body before f80: `/usr/bin/bash: line 5: GATE: unbound variable`.
+
+f80's test saw an empty stderr there because `Command::new("bash")` started `C:\Windows\System32\bash.exe`, the WSL launcher, which writes "no installed distributions" to stdout.
+
+The guard now says `in the env of this step`, in the embedded snippet and the eight templates. The test lost its `#[cfg(unix)]`, runs Git's `bin/bash.exe` on Windows, and a second test runs the block with `GATE` set. The pull request's `windows` job is the run that proves both there.
