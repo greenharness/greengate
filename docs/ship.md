@@ -11,7 +11,7 @@ accepted); without it, `ship` finds the open pull request whose head branch is
 the current branch. `--wait` is the deadline in seconds for the checks to
 settle (default 540; `--wait 0` reads the checks once; above 570 is a usage
 error, since the Bash tool ends a call at 600 s). Give the call a timeout of at
-least the cap plus 45 s. The verb keeps the wait contract of decisions
+least the cap plus 45 s, or 600 s if that is less: the verb ends by 595 s. The verb keeps the wait contract of decisions
 ADR-0114 (greengate ADR-0026): it polls at 5 s, growing by 1.5 to 30 s with 20 %
 jitter, and never detaches, in the foreground or under `run_in_background`.
 

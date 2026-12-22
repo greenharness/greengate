@@ -579,12 +579,7 @@ fn merge_rounds(
         }
         let retry = if pr.conflicting {
             if round == MERGE_ROUNDS {
-                return prior.ended(
-                    "conflicting",
-                    head,
-                    checks,
-                    &format!("the pull request still reads as not mergeable after {MERGE_ROUNDS} reads: a merge conflict, or the forge is still re-testing it"),
-                );
+                return prior.ended("conflicting", head, checks, &still_unmergeable_why());
             }
             format!("not mergeable ({round}/{MERGE_ROUNDS}), forge may be re-testing")
         } else {
@@ -646,7 +641,10 @@ fn note_merging_off(gateway: &dyn Gateway) {
 
 /// The opening read, repeated while it says [`may_be_retesting`], at most
 /// [`MERGE_ROUNDS`] reads in all. A failed re-read counts and keeps the view
-/// before it. `Err` ends the flow: a signal, or the last read failed.
+/// before it. `Err` ends the flow: a signal, the last read failed, or every
+/// read showed it not mergeable.
+// holds-until: a re-test outlasts these ~12.5 s on a live Forgejo; then wait
+// against `--wait` instead.
 fn settle_opening_view(
     gateway: &dyn Gateway,
     mut view: PrView,
@@ -685,6 +683,13 @@ fn settle_opening_view(
                 last_error = Some(e);
             }
         }
+        // A signal during the read. A read that settled the question still
+        // counts: a merged pull request ends 0.
+        if last_error.is_some() || may_be_retesting(&view) {
+            if let Some(stopped) = interrupted(gateway, &view.head_sha, &[]) {
+                return Err(Box::new(stopped));
+            }
+        }
     }
     match last_error {
         Some(e) => Err(Box::new(ended(
@@ -695,8 +700,23 @@ fn settle_opening_view(
             format!("cannot re-read the pull request: {e}"),
             vec![gateway.rerun_command()],
         ))),
+        None if may_be_retesting(&view) => Err(Box::new(ended(
+            EXIT_REFUSED,
+            "conflicting",
+            &view.head_sha,
+            &[],
+            still_unmergeable_why(),
+            vec![
+                gateway.rerun_command(),
+                "if it is a real conflict, rebase onto the base and push first".to_string(),
+            ],
+        ))),
         None => Ok(view),
     }
+}
+
+fn still_unmergeable_why() -> String {
+    format!("the pull request still reads as not mergeable after {MERGE_ROUNDS} reads: a merge conflict, or the forge is still re-testing it")
 }
 
 /// With no checks reported, a conflicting pull request will never get any:
@@ -778,19 +798,6 @@ fn run_flow(
                 &[],
                 "the pull request is closed without a merge",
                 vec![],
-            )
-        }
-        PrState::Open if may_be_retesting(&initial_view) => {
-            return ended(
-                EXIT_REFUSED,
-                "conflicting",
-                &head,
-                &[],
-                format!("the pull request still reads as not mergeable after {MERGE_ROUNDS} reads: a merge conflict, or the forge is still re-testing it"),
-                vec![
-                    gateway.rerun_command(),
-                    "if it is a real conflict, rebase onto the base and push first".to_string(),
-                ],
             )
         }
         PrState::Open if initial_view.conflicting => {
@@ -2070,6 +2077,9 @@ mod tests {
         signal: RefCell<Option<i32>>,
         signal_on_merge: Option<i32>,
         signal_on_pause: Option<i32>,
+        /// Raised during the view call of this number, from 1.
+        signal_on_view: Option<(u32, i32)>,
+        viewed: RefCell<u32>,
         merge_allowed: bool,
         /// What each view and merge call adds to the fake clock.
         call_cost: Duration,
@@ -2098,6 +2108,8 @@ mod tests {
                 signal: RefCell::new(None),
                 signal_on_merge: None,
                 signal_on_pause: None,
+                signal_on_view: None,
+                viewed: RefCell::new(0),
                 merge_allowed: true,
                 call_cost: Duration::ZERO,
                 jitter: 0.0,
@@ -2111,6 +2123,12 @@ mod tests {
     impl Gateway for Script {
         fn view(&self) -> Result<PrView, String> {
             *self.clock.borrow_mut() += self.call_cost;
+            *self.viewed.borrow_mut() += 1;
+            if let Some((call, signal_number)) = self.signal_on_view {
+                if *self.viewed.borrow() == call {
+                    *self.signal.borrow_mut() = Some(signal_number);
+                }
+            }
             let mut views = self.views.borrow_mut();
             if views.len() > 1 {
                 views.remove(0)
@@ -2928,6 +2946,23 @@ mod tests {
         script.signal_on_pause = Some(SIGTERM);
         assert_eq!(run_script(&script, 3600).exit, 143);
         assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_signal_during_the_last_first_read_ends_143_not_11_or_12() {
+        for last in [unmergeable(SHA), Err("killed".into())] {
+            let mut script = Script::new(green(), vec![unmergeable(SHA), unmergeable(SHA), last]);
+            script.signal_on_view = Some((3, SIGTERM));
+            assert_eq!(run_script(&script, 3600).exit, 143);
+            assert_eq!(*script.merges.borrow(), 0);
+        }
+    }
+
+    #[test]
+    fn a_signal_during_a_read_that_shows_merged_still_ends_0() {
+        let mut script = Script::new(green(), vec![unmergeable(SHA), merged_at(SHA)]);
+        script.signal_on_view = Some((2, SIGTERM));
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
     }
 
     #[test]
