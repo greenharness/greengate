@@ -805,6 +805,40 @@ fn field(step: &str, key: &str) -> String {
         .to_string()
 }
 
+/// The platform a single-platform gate is declared on.
+fn platform_of(gate: &str) -> &'static str {
+    if gate == "ci-windows-test" {
+        "x86_64-windows"
+    } else {
+        "x86_64-linux"
+    }
+}
+
+/// The text of the job of `workflow` whose check-run name is `name`: the
+/// job's `name:`, or its key when it has none.
+fn job_named(workflow: &str, name: &str) -> String {
+    let mut jobs: Vec<String> = Vec::new();
+    for line in workflow.split_once("\njobs:\n").unwrap().1.lines() {
+        let key = line
+            .strip_prefix("  ")
+            .is_some_and(|rest| !rest.starts_with([' ', '#']) && rest.ends_with(':'));
+        if key {
+            jobs.push(String::new());
+        }
+        if let Some(job) = jobs.last_mut() {
+            job.push_str(line);
+            job.push('\n');
+        }
+    }
+    jobs.into_iter()
+        .find(|job| {
+            let declared = job.lines().find_map(|l| l.strip_prefix("    name: "));
+            let key = job.lines().next().map(|l| l.trim().trim_end_matches(':'));
+            declared.or(key) == Some(name)
+        })
+        .unwrap_or_else(|| panic!("no job named {name}"))
+}
+
 /// Every gate `verify` asks to reuse is one a leg records, with the same
 /// command and platform: the command's hash is what the reader compares.
 #[test]
@@ -830,26 +864,32 @@ fn every_reuse_step_matches_what_a_leg_records() {
         ] {
             assert!(step.contains(want), "missing {want:?} in {step}");
         }
+        // The record must be in the job the read asks by its check-run name.
         let job = field(step, "job");
-        let (name, matrix) = match job.split_once(" (") {
-            Some((name, _)) if name == "hooks" || name == "load" => (name, true),
-            _ => (job.as_str(), false),
+        let (name, command_gate, platform) = match job.split_once(" (") {
+            Some((leg @ ("hooks" | "load"), os)) => {
+                let platform = if os.starts_with("macos") {
+                    "aarch64-macos"
+                } else {
+                    "x86_64-linux"
+                };
+                (
+                    format!("{leg} (${{{{ matrix.os }}}})"),
+                    "${{ matrix.gate }}".to_string(),
+                    platform,
+                )
+            }
+            _ => (job.clone(), gate.to_string(), platform_of(gate)),
         };
-        assert!(
-            workflow.contains(&format!("name: {name}")),
-            "no job named {name}"
-        );
-        let wanted = if matrix {
-            format!("${{{{ matrix.gate }}}}={command}")
-        } else {
-            format!("{gate}={command}")
-        };
-        let (_, record) = records
-            .iter()
-            .find(|(_, record)| field(record, "gates") == wanted)
-            .unwrap_or_else(|| panic!("no record step with gates {wanted}"));
-        if !matrix {
-            assert_eq!(field(record, "platform"), field(step, "platform"), "{gate}");
+        assert_eq!(field(step, "platform"), platform, "{gate}");
+        let wanted = format!("{command_gate}={command}");
+        let job_text = job_named(&workflow, &name);
+        let (_, record) = reuse_steps(&job_text)
+            .into_iter()
+            .find(|(records, record)| *records && field(record, "gates") == wanted)
+            .unwrap_or_else(|| panic!("job {name} records no gates {wanted}"));
+        if command_gate == gate {
+            assert_eq!(field(&record, "platform"), platform, "{gate}");
         }
     }
     let (_, windows) = records
