@@ -176,6 +176,10 @@ jobs:
     permissions:
       contents: read
       statuses: write # greensummit/main-tests, rnd only
+      # What the reuse step reads: the merged pull request and its check runs.
+      actions: read
+      checks: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # amont.attest: when every pre-push block gate passed locally, amont
@@ -202,16 +206,46 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      # The gate a pull request records and main asks for: the job's check
+      # commands, and the tool versions that ran them, so another version
+      # hashes differently and runs. Keep the commands in step with the steps
+      # below. The workflow path is read, so a renamed copy still matches.
+      - id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A tool you pruned may go from this list too; a version that cannot
+          # be read only changes the line, which runs the checks.
+          versions=$({ node --version; npm --version; } 2>/dev/null | tr '\n' ' ' || true)
+          echo "line=ci-main-js=npx --no-install eslint --max-warnings 0 . && npm run typecheck --if-present && npm run test:unit --if-present && npm run test --if-present # $versions" >> "$GITHUB_OUTPUT"
+          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          echo "workflow=${workflow%@*}" >> "$GITHUB_OUTPUT"
+      # main only: the merged pull request's run of this job passed this very
+      # tree (ADR-0110), so its checks below do not run again and `sign` signs
+      # them. Fail-open: any error or a timeout leaves `reused` empty and they
+      # run. Stop it, after a red main on a reused gate, with the repository
+      # variable CI_PR_PROOF_REUSE=off
+      # (https://greenharness.github.io/greengate/ci.html#reusing-a-pull-requests-run).
+      - id: reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.mode.outputs.mode == 'maintenance' && vars.CI_PR_PROOF_REUSE != 'off' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: ${{ steps.gate.outputs.workflow }}
+          job: ${{ github.job }}
+          gates: ${{ steps.gate.outputs.line }}
       - run: npx --no-install eslint --max-warnings 0 . # pre-commit-lint-js — delete if no eslint config
+        if: ${{ steps.reuse.outputs.reused != 'true' }}
       # pre-push-run-tests-js runs whichever gate scripts the package defines,
       # cheapest first; --if-present mirrors "only what the repo declares".
       # In `rnd` the push gate dropped it, so nothing covers these here.
       - run: npm run typecheck --if-present
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test:unit --if-present
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test --if-present
-        if: ${{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       # rnd main: the same suite, with a JSON report the labelling step reads,
       # run even when a step above failed so the status names the red tests.
       # Shown for vitest: adapt this line to the runner the package uses
@@ -334,6 +368,12 @@ jobs:
             2*) ;;
             *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
+      # Last: what main may reuse. Only on success, only on a pull request.
+      - if: ${{ github.event_name == 'pull_request' && needs.mode.outputs.mode == 'maintenance' }}
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          mode: record
+          gates: ${{ steps.gate.outputs.line }}
 
   # main only, in either mode: sign the gate `ci-main-js` ("main's `js` job
   # passed on this tree") as a greensummit note, which is what a release
