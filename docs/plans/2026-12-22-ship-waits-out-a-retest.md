@@ -96,7 +96,7 @@ judged, or to GitHub's `DIRTY` handling.
 | unit: signal in the first-read pause | exit 143, no merge request | passed: exit 143 |
 | unit: `--wait 0`, not mergeable then clear, green | exit 0, one merge request | passed |
 | unit: first-read pause, then checks | `waiting on` shows `--wait` minus elapsed | passed: 530 s given and printed |
-| `greengate` and `greengate-runtime` tests, clippy | pass | passed: `ship::` unit and end-to-end tests, clippy `-D warnings` |
+| `ship::` unit and end-to-end tests, clippy | pass | passed: `ship::` unit and end-to-end tests, clippy `-D warnings` |
 | unit: signal during a first read | exit 143; a read showing merged exits 0 | passed |
 | unit: merging off; both retry budgets | note first; 20 s and 30 s of pauses | passed |
 
