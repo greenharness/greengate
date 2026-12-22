@@ -40,7 +40,11 @@ fn run(name: &str, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, Str
         .env_remove("EVENT")
         .env_remove("LINUX")
         .env_remove("MACOS")
-        .env_remove("WINDOWS");
+        .env_remove("WINDOWS")
+        .env_remove("REUSED_LINUX")
+        .env_remove("REUSED_MACOS")
+        .env_remove("REUSED_WINDOWS")
+        .env_remove("REUSE_SWITCH");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -648,4 +652,219 @@ fn only_the_gate_s_own_platform_counts() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("ci-hooks-macos@aarch64-macos"), "{out}");
     assert!(!out.contains("x86_64-windows"), "{out}");
+}
+
+// A push to main reuses the pull request's run (decisions ADR-0110).
+
+#[test]
+fn a_reused_gate_skips_its_job_and_leg_and_names_the_run() {
+    if missing("jq") {
+        return;
+    }
+    let (outputs, said) = verify(&[
+        ("EVENT", "push"),
+        ("REUSED_LINUX", "ci-rust   ci-hooks-ubuntu"),
+        ("REUSED_MACOS", "ci-hooks-macos"),
+        ("REUSED_WINDOWS", "ci-windows-test"),
+        ("WHY_CI_RUST", "reused rust from run 42"),
+        ("WHY_CI_MSRV", "ran: no merged pull request for abc"),
+    ]);
+    assert_eq!(value(&outputs, "rust_covered"), "true");
+    assert_eq!(value(&outputs, "msrv_covered"), "false");
+    assert_eq!(value(&outputs, "windows_test_run"), "false");
+    assert_eq!(value(&outputs, "test_any"), "false");
+    assert_eq!(value(&outputs, "reused_linux"), "ci-rust ci-hooks-ubuntu");
+    assert_eq!(value(&outputs, "reused_macos"), "ci-hooks-macos");
+    assert_eq!(value(&outputs, "reused_windows"), "ci-windows-test");
+    for want in [
+        "ci-rust: skipped, reused rust from run 42 (ADR-0110)\n",
+        "ci-msrv: running, no valid signature; not reused: no merged pull request for abc\n",
+        "ci-deps: running, no valid signature; not reused: the reuse step gave no answer\n",
+    ] {
+        assert!(said.contains(want), "missing {want:?} in {said}");
+    }
+}
+
+#[test]
+fn a_signature_wins_over_a_reuse() {
+    if missing("jq") {
+        return;
+    }
+    let (outputs, said) = verify(&[
+        ("EVENT", "push"),
+        ("LINUX", r#"["ci-rust"]"#),
+        ("REUSED_LINUX", "ci-rust"),
+    ]);
+    assert_eq!(value(&outputs, "reused_linux"), "");
+    assert!(
+        said.contains("ci-rust: skipped, a signature covers"),
+        "{said}"
+    );
+}
+
+#[test]
+fn only_a_push_reuses_anything() {
+    if missing("jq") {
+        return;
+    }
+    for event in ["schedule", "pull_request"] {
+        let (outputs, said) = verify(&[
+            ("EVENT", event),
+            ("PLATFORM_CODE", "true"),
+            ("REUSED_LINUX", "ci-rust"),
+        ]);
+        assert_eq!(value(&outputs, "rust_covered"), "false", "{event}");
+        assert_eq!(value(&outputs, "reused_linux"), "", "{event}");
+        assert!(!said.contains("not reused"), "{said}");
+    }
+}
+
+#[test]
+fn the_off_switch_is_said_on_a_running_gate_in_any_case() {
+    if missing("jq") {
+        return;
+    }
+    for switch in ["off", "OFF"] {
+        let (_, said) = verify(&[("EVENT", "push"), ("REUSE_SWITCH", switch)]);
+        assert!(
+            said.contains("ci-rust: running, no valid signature; not reused: reuse is off"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_reused_gate_is_signed_once_and_only_on_its_platform() {
+    if missing("jq") {
+        return;
+    }
+    let (repo, tree) = repo_with_commit();
+    result(&repo, "ci-rust", "x86_64-linux", &tree, "success");
+    let dir = results_dir(&repo);
+    let (code, outputs, said) = run(
+        "ci-attest-sign-plan.sh",
+        &repo.path(""),
+        &[dir.to_str().unwrap()],
+        &[
+            ("REUSED_LINUX", "ci-rust ci-msrv ci-hooks-macos nonsense *"),
+            ("REUSED_WINDOWS", "ci-windows-test"),
+        ],
+    );
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(value(&outputs, "linux"), "ci-rust ci-msrv");
+    assert_eq!(value(&outputs, "macos"), "");
+    assert_eq!(value(&outputs, "windows"), "ci-windows-test");
+    let _ = std::fs::remove_dir_all(dir); // best-effort cleanup
+}
+
+#[test]
+fn reused_gates_are_signed_with_no_results_directory() {
+    if missing("jq") {
+        return;
+    }
+    let (repo, _) = repo_with_commit();
+    let (code, outputs, said) = run(
+        "ci-attest-sign-plan.sh",
+        &repo.path(""),
+        &["/nonexistent-attest-results"],
+        &[("REUSED_MACOS", "ci-load-macos")],
+    );
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(value(&outputs, "macos"), "ci-load-macos");
+}
+
+/// The text of each step of `workflow` that uses the reuse sub-action, with
+/// whether it records.
+fn reuse_steps(workflow: &str) -> Vec<(bool, String)> {
+    let mut steps: Vec<String> = Vec::new();
+    let mut inside = false;
+    for line in workflow.lines() {
+        if line.starts_with("      - ") {
+            steps.push(String::new());
+            inside = true;
+        } else if !line.starts_with("       ") {
+            inside = false;
+        }
+        if inside {
+            let step = steps.last_mut().unwrap();
+            step.push_str(line);
+            step.push('\n');
+        }
+    }
+    steps
+        .into_iter()
+        .filter(|step| step.contains("greensummit/reuse@"))
+        .map(|step| (step.contains("mode: record"), step))
+        .collect()
+}
+
+fn field(step: &str, key: &str) -> String {
+    step.lines()
+        .find_map(|line| line.trim().strip_prefix(&format!("{key}: ")))
+        .unwrap_or_else(|| panic!("no {key} in:\n{step}"))
+        .to_string()
+}
+
+/// Every gate `verify` asks to reuse is one a leg records, with the same
+/// command and platform: the command's hash is what the reader compares.
+#[test]
+fn every_reuse_step_matches_what_a_leg_records() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yaml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let (records, reads): (Vec<_>, Vec<_>) = reuse_steps(&workflow)
+        .into_iter()
+        .partition(|(records, _)| *records);
+    assert_eq!(reads.len(), 8);
+    assert_eq!(records.len(), 6, "matrix jobs record through one step each");
+    for (_, step) in &reads {
+        let gate_line = field(step, "gates");
+        let (gate, command) = gate_line.split_once('=').unwrap();
+        for want in [
+            "vars.CI_PR_PROOF_REUSE != 'off'",
+            "github.event_name == 'push'",
+            "timeout-minutes: 1",
+            "continue-on-error: true",
+            "workflow: .github/workflows/ci.yaml",
+        ] {
+            assert!(step.contains(want), "missing {want:?} in {step}");
+        }
+        let job = field(step, "job");
+        let (name, matrix) = match job.split_once(" (") {
+            Some((name, _)) if name == "hooks" || name == "load" => (name, true),
+            _ => (job.as_str(), false),
+        };
+        assert!(
+            workflow.contains(&format!("name: {name}")),
+            "no job named {name}"
+        );
+        let wanted = if matrix {
+            format!("${{{{ matrix.gate }}}}={command}")
+        } else {
+            format!("{gate}={command}")
+        };
+        let (_, record) = records
+            .iter()
+            .find(|(_, record)| field(record, "gates") == wanted)
+            .unwrap_or_else(|| panic!("no record step with gates {wanted}"));
+        if !matrix {
+            assert_eq!(field(record, "platform"), field(step, "platform"), "{gate}");
+        }
+    }
+    let (_, windows) = records
+        .iter()
+        .find(|(_, record)| field(record, "gates").starts_with("ci-windows-test="))
+        .unwrap();
+    assert!(
+        windows.contains("if: ${{ steps.cargotest.outcome == 'success' }}"),
+        "{windows}"
+    );
+    for want in [
+        "!contains(github.event.pull_request.labels.*.name, 'no-pr-sign')",
+        "    timeout-minutes: 30\n",
+        "    permissions:\n      contents: read\n      actions: read\n      checks: read\n      pull-requests: read\n",
+    ] {
+        assert!(workflow.contains(want), "missing {want:?}");
+    }
 }

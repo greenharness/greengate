@@ -541,8 +541,8 @@ holds the key:
 A pull request's passing leg proves the tree it checked out. When the push to
 `main` checks out that same tree, the leg need not run again (decisions
 ADR-0110), even where no signature was made: `sign` waits for every leg, so a
-pull request merged while one hung, a fork's, or one labelled `no-pr-sign`
-leaves none. greensummit's
+pull request merged while one hung, or one labelled `no-pr-sign`, leaves
+none. greensummit's
 [`reuse/`](https://github.com/greenharness/greensummit/tree/main/reuse)
 sub-action does both halves:
 
@@ -581,11 +581,10 @@ gh variable set CI_PR_PROOF_REUSE --body off --repo <owner>/<repo>
 Then:
 
 - hold releases until a push run on `main` shows that gate running and
-  passing. A signature covers declared inputs, so a fix that changes none of
-  them leaves the old note in force: remove it from the tree that signed it
-  (`git fetch origin +refs/notes/greensummit:refs/notes/greensummit`,
-  `git notes --ref greensummit remove <tree>`, `git push origin
-  refs/notes/greensummit`);
+  passing. The signature made from the reuse outlives the switch and covers
+  every tree with the same inputs, so the fix must change one the gate reads;
+  when the cause was outside the repository (a runner image, a service),
+  change the workflow file, which every gate reads;
 - file a ticket to revisit ADR-0110;
 - once the cause is fixed, `gh variable delete CI_PR_PROOF_REUSE --repo
   <owner>/<repo>`.

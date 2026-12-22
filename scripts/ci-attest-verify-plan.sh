@@ -100,13 +100,16 @@ why() {
 # not_reused <gate>: on a push, why the gate runs although main could reuse.
 not_reused() {
   [ "$event" = push ] || return 0
-  if [ "${REUSE_SWITCH:-}" = off ]; then
-    printf '; not reused: reuse is off (CI_PR_PROOF_REUSE=off)'
-    return 0
-  fi
-  r=$(why "$1")
-  r=${r#ran: }
-  printf '; not reused: %s' "${r:-the reuse step gave no answer}"
+  # Any case: GitHub's `!=` in the step's `if` ignores it.
+  case ${REUSE_SWITCH:-} in
+    [Oo][Ff][Ff])
+      printf '; not reused: reuse is off (CI_PR_PROOF_REUSE=off)'
+      return 0
+      ;;
+  esac
+  reason=$(why "$1")
+  reason=${reason#ran: }
+  printf '; not reused: %s' "${reason:-the reuse step gave no answer}"
 }
 
 # report <gate> <covered?> <platform-array> [deferrable] [reused?]: the log line a
@@ -115,8 +118,8 @@ report() {
   if [ "$2" = true ]; then
     say "$1: skipped, a signature covers this tree's declared inputs (ADR-0024)"
   elif [ "${5:-}" = true ]; then
-    r=$(why "$1")
-    say "$1: skipped, ${r:-reused from the merged pull request} (ADR-0110)"
+    reason=$(why "$1")
+    say "$1: skipped, ${reason:-reused from the merged pull request} (ADR-0110)"
   elif [ "${4:-}" = deferrable ] && [ "$deferred" = true ]; then
     say "$1: deferred to the push to main, which proves it for this tree before any release (label full-ci runs it here)"
   elif [ "$event" = schedule ]; then
@@ -148,17 +151,17 @@ load_mac=$(flag "$macos" ci-load-macos)
 reuse_of() {
   if [ "$2" != true ] && reused "$1" "$3"; then echo true; else echo false; fi
 }
-rl=${REUSED_LINUX:-}
-rm=${REUSED_MACOS:-}
-rw=${REUSED_WINDOWS:-}
-rust_r=$(reuse_of "$rl" "$rust" ci-rust)
-msrv_r=$(reuse_of "$rl" "$msrv" ci-msrv)
-deps_r=$(reuse_of "$rl" "$deps" ci-deps)
-win_r=$(reuse_of "$rw" "$win" ci-windows-test)
-ubuntu_r=$(reuse_of "$rl" "$ubuntu" ci-hooks-ubuntu)
-mac_r=$(reuse_of "$rm" "$mac" ci-hooks-macos)
-load_ubuntu_r=$(reuse_of "$rl" "$load_ubuntu" ci-load-ubuntu)
-load_mac_r=$(reuse_of "$rm" "$load_mac" ci-load-macos)
+reused_in_linux=${REUSED_LINUX:-}
+reused_in_macos=${REUSED_MACOS:-}
+reused_in_windows=${REUSED_WINDOWS:-}
+rust_r=$(reuse_of "$reused_in_linux" "$rust" ci-rust)
+msrv_r=$(reuse_of "$reused_in_linux" "$msrv" ci-msrv)
+deps_r=$(reuse_of "$reused_in_linux" "$deps" ci-deps)
+win_r=$(reuse_of "$reused_in_windows" "$win" ci-windows-test)
+ubuntu_r=$(reuse_of "$reused_in_linux" "$ubuntu" ci-hooks-ubuntu)
+mac_r=$(reuse_of "$reused_in_macos" "$mac" ci-hooks-macos)
+load_ubuntu_r=$(reuse_of "$reused_in_linux" "$load_ubuntu" ci-load-ubuntu)
+load_mac_r=$(reuse_of "$reused_in_macos" "$load_mac" ci-load-macos)
 
 report ci-rust "$rust" "$linux" "" "$rust_r"
 report ci-msrv "$msrv" "$linux" "" "$msrv_r"

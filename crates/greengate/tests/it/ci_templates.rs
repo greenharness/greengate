@@ -182,8 +182,9 @@ fn the_templates_mark_exactly_the_known_names() {
     assert_eq!(known.len(), 8);
     // The js templates carry every block but the two `main` ones; the rust, go and python templates
     // carry the three language-neutral ones (`sign evidence` names its gate
-    // through `$GATE`). The rest belong to the js `mode` job and its rnd
-    // release, which those families do not have (2026-12-21, f346).
+    // through `$GATE`), and GitHub's also `project mode`. The rest belong to
+    // the js `mode` job and its rnd release, which those families do not have
+    // (2026-12-21, f346).
     let neutral: std::collections::BTreeSet<String> =
         ["main note", "main verified", "sign evidence"]
             .iter()
@@ -1676,7 +1677,7 @@ fn every_template_tool_is_pinned_or_read_from_the_repository() {
     );
 }
 
-// ---- reuse of a pull request's run (decisions ADR-0110) ---------------------
+// A push to main reuses the pull request's run (decisions ADR-0110).
 
 /// The `run: |` script of the step `- id: <id>` in `text`, dedented.
 fn step_script(text: &str, id: &str) -> String {
@@ -1700,13 +1701,13 @@ fn suite_job(text: &str, job: &str) -> String {
 }
 
 fn github_suite_jobs() -> [(&'static str, String); 4] {
-    ["rust", "go", "python", "js"].map(|l| {
-        let text = if l == "js" {
+    ["rust", "go", "python", "js"].map(|lang| {
+        let text = if lang == "js" {
             template("github")
         } else {
-            lang_template("github", l)
+            lang_template("github", lang)
         };
-        (l, suite_job(&text.replace("\r\n", "\n"), l))
+        (lang, suite_job(&text.replace("\r\n", "\n"), lang))
     })
 }
 
@@ -1726,7 +1727,7 @@ fn every_github_template_reuses_in_maintenance_and_records_last() {
             assert!(job.contains(&want), "{lang}: missing {want:?}");
         }
         let record = format!(
-            "      - if: ${{{{ github.event_name == 'pull_request' && {mode} == 'maintenance' }}}}\n        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0\n        with:\n          mode: record\n          gates: ${{{{ steps.gate.outputs.line }}}}"
+            "      - if: ${{{{ github.event_name == 'pull_request' && {mode} == 'maintenance' }}}}\n        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0\n        continue-on-error: true\n        with:\n          mode: record\n          gates: ${{{{ steps.gate.outputs.line }}}}"
         );
         assert!(
             job.trim_end().ends_with(&record),
@@ -1748,8 +1749,8 @@ fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
         let after = &job[job.find("      - id: reuse\n").unwrap()..];
         let lines: Vec<&str> = after.lines().collect();
         let mut checks = 0;
-        for (i, l) in lines.iter().enumerate() {
-            let Some(run) = l.strip_prefix("      - run: ") else {
+        for (i, step_line) in lines.iter().enumerate() {
+            let Some(run) = step_line.strip_prefix("      - run: ") else {
                 continue;
             };
             checks += 1;
@@ -1771,22 +1772,19 @@ fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
 #[cfg(unix)]
 #[test]
 fn the_gate_step_names_the_tool_versions_and_the_renamed_workflow() {
-    use std::os::unix::fs::PermissionsExt;
-    let text = lang_template("github", "go");
-    let script = step_script(&text, "gate");
+    let script = step_script(&lang_template("github", "go"), "gate");
     let dir = scratch("gate-step");
-    let line_for = |version: &str| {
-        let go = dir.join("go");
-        std::fs::write(&go, format!("#!/bin/sh\necho go version {version}\n")).unwrap();
-        std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // `go` as a shell function: a stub file executed right after it is
+    // written can be busy under a parallel test's fork.
+    let line_for = |go: &str, run_id: &str| {
         let out = dir.join("out");
         std::fs::write(&out, "").unwrap();
         let status = std::process::Command::new("bash")
             .arg("-c")
-            .arg(&script)
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .arg(format!("go() {{ {go}; }}\n{script}"))
             .env("GITHUB_OUTPUT", &out)
             .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_RUN_ID", run_id)
             .env(
                 "GITHUB_WORKFLOW_REF",
                 "o/r/.github/workflows/renamed.yml@refs/heads/main",
@@ -1796,11 +1794,14 @@ fn the_gate_step_names_the_tool_versions_and_the_renamed_workflow() {
         assert!(status.success());
         std::fs::read_to_string(&out).unwrap()
     };
-    let one = line_for("go1.25.1");
+    let one = line_for("echo go version go1.25.1", "1");
     assert!(
         one.contains("workflow=.github/workflows/renamed.yml\n"),
         "{one}"
     );
     assert!(one.contains("# go version go1.25.1"), "{one}");
-    assert_ne!(one, line_for("go1.25.2"));
+    assert_ne!(one, line_for("echo go version go1.25.2", "1"));
+    // A version nobody could read matches no other run.
+    assert_ne!(line_for("return 1", "1"), line_for("return 1", "2"));
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
 }

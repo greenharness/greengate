@@ -94,9 +94,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # A tool you pruned may go from this list too; a version that cannot
-          # be read only changes the line, which runs the checks.
-          versions=$({ python --version; pytest --version; ruff --version; pyright --version | tail -n 1; } 2>/dev/null | tr '\n' ' ' || true)
+          # A version that cannot be read names this run, which no other run
+          # matches, so the checks run: drop a tool you pruned from this list.
+          versions=$({ python --version && pytest --version && ruff --version && pyright --version | tail -n 1; } 2>/dev/null | tr '\n' ' ') ||
+            versions="unread in run $GITHUB_RUN_ID"
           echo "line=ci-main-python=ruff check . && pyright --warnings && pytest # $versions" >> "$GITHUB_OUTPUT"
           workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
           echo "workflow=${workflow%@*}" >> "$GITHUB_OUTPUT"
@@ -124,6 +125,7 @@ jobs:
       # Last: what main may reuse. Only on success, only on a pull request.
       - if: ${{ github.event_name == 'pull_request' && steps.mode.outputs.mode == 'maintenance' }}
         uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           gates: ${{ steps.gate.outputs.line }}

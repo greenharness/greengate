@@ -41,7 +41,8 @@ on:
 # for a signature that is missing: `sign` waits for every leg, a record does
 # not. To stop it, after a red main on a reused gate:
 # `gh variable set CI_PR_PROOF_REUSE --body off` (docs/ci.md). The label
-# `no-pr-sign` leaves a pull request unsigned: it only removes trust.
+# `no-pr-sign` leaves a pull request unsigned: it only removes trust. Set it
+# when opening: removing it later signs nothing until the next push.
 # Trust: whoever can push a branch here can edit this file and the signers,
 # exactly as with write access; a fork PR verifies but cannot sign.
 
@@ -389,6 +390,7 @@ jobs:
       # Last: the record `verify` reads on main (ADR-0110). Only on success, so
       # a failed gate is never recorded.
       - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           platform: x86_64-linux
@@ -452,6 +454,7 @@ jobs:
       # Last: the record `verify` reads on main (ADR-0110). Only on success, so
       # a failed gate is never recorded.
       - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           platform: x86_64-linux
@@ -518,6 +521,7 @@ jobs:
       # Last: the record `verify` reads on main (ADR-0110). Only on success, so
       # a failed gate is never recorded.
       - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           platform: x86_64-linux
@@ -919,6 +923,7 @@ jobs:
       # ran and passed here, and every later step did too.
       - if: ${{ steps.cargotest.outcome == 'success' }}
         uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           platform: x86_64-windows
@@ -1382,6 +1387,7 @@ jobs:
       # Last: the record `verify` reads on main (ADR-0110). Only on success, so
       # a failed gate is never recorded.
       - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           platform: ${{ runner.os == 'macOS' && 'aarch64-macos' || 'x86_64-linux' }}
@@ -1422,6 +1428,7 @@ jobs:
       # Last: the record `verify` reads on main (ADR-0110). Only on success, so
       # a failed gate is never recorded.
       - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
         with:
           mode: record
           platform: ${{ runner.os == 'macOS' && 'aarch64-macos' || 'x86_64-linux' }}
