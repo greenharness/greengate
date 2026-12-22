@@ -12,6 +12,7 @@ plan-id: p-01MAESETJCHXNGA86FD5NQG21Q
 
 👉 **Decide:** none — approve if resetting SIGHUP and SIGINT per test child is the right seam.
 📍 greengate · 1 phase · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet), codex.
+📄 Full reviews: `2026-12-22-slot-run-tests-own-signals.reviews.md`.
 **Changed by review:** the ticket records six verdicts; a regression test for the reset; a non-interactive `nohup` check.
 **Verdicts:** round 1: 4 approve-with-changes; round 2: 4 approve; codex approve-with-changes; 2 carried; words 503 → 756 (×1.50, verdict recording and regression test).
 
@@ -70,12 +71,16 @@ No user-visible change. `cargo test` gives the same `slot_run` result whether it
 - `a_nohup_run_outlives_its_parent` and `an_ignored_sigint_stays_ignored_for_the_command` pass in all three.
 - Under 200 `yes` processes, `cargo test -p greengate --test it -- slot_run::` run 10 times: expected 36 passed each time; record the load and the actual counts. This checks for no regression under load; it does not prove the 30 s bound fixes f81's failure, which was not reproduced.
 
-## Full reviews (reference)
+## Verification results
 
-- backend: round 1 approve-with-changes (ticket verdicts, inferred load verdict, loaded run, nohup command), 41k, 63 s; round 2 approve, 34k, 114 s.
-- lang:rust: round 1 approve-with-changes (regression test, extern placement), 38k, 91 s; round 2 approve, 49k, 22 s.
-- unix: round 1 approve-with-changes (nohup command, SIGINT `&` limit), 41k, 80 s; round 2 approve, 28k, 39 s. Carried: the re-run test passes `current_exe()` as the `sh` `$0` operand.
-- tui: round 1 approve-with-changes (nohup log), 18k, 15 s; round 2 approve, 15k, 6 s.
-- codex: approve-with-changes. Carried: the queued-signal test holds the slot with `hold_the_slot` (released after the assertions), not `sleep 6`.
+- `trap '' HUP INT`: expected 36 passed, got 36 passed (5 failed of 35 before).
+- Plain, and `sh -c 'nohup … & wait $!'`: 36 passed each; the nohup and ignored-SIGINT tests passed in all three.
+- `pre_exec` removed: the new test failed with `HUP: survived`; restored, it passed.
+- Under 200 `yes` processes: 10 runs, 36 passed each, load 130 to 713.
+- `cargo fmt --check` and `cargo clippy -p greengate --all-targets`: exit 0.
+
+## Decision log
+
+- relais could not price its worker model (`native_unpriced`), so the change was made by hand.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=6273091f6d80 -->
