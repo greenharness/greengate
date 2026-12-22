@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f341-greengate-ci-and-templates-reuse
 repos: [greengate]
 adrs: [ADR-0110, ADR-0080]
@@ -85,8 +85,8 @@ greengate `ci.yaml`:
 - `ci-attest-verify-plan.sh` takes `REUSED_LINUX`, `REUSED_MACOS`,
   `REUSED_WINDOWS` (space-separated names, whole-word match) and one
   `WHY_<GATE>` summary each (gate upper-cased, `-` as `_`: `WHY_CI_RUST`, read
-  as `${WHY_CI_RUST:-}`; the `ran: ` prefix stripped, and no `not reused:`
-  suffix when empty). A reused gate does not run:
+  as `${WHY_CI_RUST:-}`; the `ran: ` prefix stripped, and `the reuse step
+  gave no answer` when empty). A reused gate does not run:
   `<gate>: skipped, reused <leg> from run <id> (ADR-0110)`; otherwise
   `<gate>: running, no valid signature; not reused: <reason>`. `schedule`
   reuses nothing.
@@ -140,22 +140,33 @@ Pin: `greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # 
 verify and sign stay at v2.0.0.
 
 ## Phases
-- [ ] Phase 1 — greengate CI: `.github/workflows/ci.yaml`, `scripts/ci-attest-verify-plan.sh`, `scripts/ci-attest-sign-plan.sh`, `crates/greengate/tests/it/ci_attest_scripts.rs`
-- [ ] Phase 2 — templates and docs: `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/github/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md` (summary lines, event table, stop and undo), a fragment under `changes/`
+- [x] Phase 1 — greengate CI: `.github/workflows/ci.yaml`, `scripts/ci-attest-verify-plan.sh`, `scripts/ci-attest-sign-plan.sh`, `crates/greengate/tests/it/ci_attest_scripts.rs`
+- [x] Phase 2 — templates and docs: `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/github/js.yaml`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md` (summary lines, event table, stop and undo), a fragment under `changes/`
 
 ## Verification
-- `cargo test -p greengate --test it ci_`, new cases: a reused gate skips its
-  job and leg; `schedule` ignores reuse; a reused gate is signed only on its
-  platform; each `record`/`reuse` pair names the same job, platform and
-  command; `verify` has the read permissions; `sign` honours the label; each
-  template records and reuses, maintenance and variable guarded, both reading
-  the version step's output with no literal `$(` in `gates:`; that step, run
-  with a stubbed tool at two versions, gives two gate lines; the marker
-  set is per forge and the mode snippet copies are identical.
-- `actionlint`: no new finding.
-- The pull request, labelled `no-pr-sign`, shows one `greensummit-leg`
-  annotation per leg it ran and signs nothing.
-- After the merge, main prints `reused <leg> from run <id>`, skips that leg,
-  and its `sign` job signs the gate. Run ids go in the ticket's Resolution.
+Observed before the push:
+- `cargo test -p greengate --test it ci_` → pass, with the new cases: a reused
+  gate skips its job and leg and names the run; a signature wins; only a push
+  reuses; the off switch in any case; a reused gate is signed once, only on
+  its platform, also with no results directory; each read's job holds the
+  matching record; `verify` read permissions and job timeout; `sign` honours
+  the label; each template records and reuses in `maintenance`, skips and
+  names every check, and its gate step tells two tool versions, a renamed
+  workflow and an unreadable version apart.
+- `actionlint .github/workflows/ci.yaml` → clean; on the GitHub templates →
+  the same 16 shellcheck notes `HEAD` had before this branch, no new one.
+- `make test` → no failure in the part that ran; the session's background
+  limit stopped it mid-suite. The pull request's CI runs it whole.
+
+The annotations on the pull request and the reused leg on main are observed
+after the push; they are recorded in the ticket
+`decisions:follow-ups/f341-greengate-ci-and-templates-reuse`.
+
+## Implementation review
+- implementation-review (opus): approve-with-changes, delta and confirming delta too; findings fixed. 149k 174 s, 71k 59 s, 29k 22 s.
+- implementation-review, deliberate: a matrix record's platform expression is not asserted (low test gap, after the last delta).
+- platform (sonnet): approve-with-changes, then approve; rollback runbook and `unlabeled` note fixed. 81k 197 s.
+- unix (sonnet): approve-with-changes, then approve; sign-plan messages kept on stdout, deliberate. 73k 114 s.
+- lang:rust (sonnet): approve-with-changes, then approve; all three fixed. 69k 79 s.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,platform,unix,tui,codex body-sha=34f0ac059a62 -->
