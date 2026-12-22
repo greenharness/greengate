@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f87-sign-evidence-hint-windows-bash
 repos: [greengate]
 adrs: []
@@ -55,9 +55,9 @@ With `GATE` set, the block reports the signature or fails on a missing one, as b
 
 ## Phases
 
-- [ ] Phase 1 — reword the guard to `in the env of this step` (no apostrophe) in `crates/greengate-runtime/templates/ci-snippets/sign-evidence.txt`, `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/github/js.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/forgejo/js.yaml`.
-- [ ] Phase 2 — in `crates/greengate/tests/it/ci_snippets.rs`: drop `#[cfg(unix)]`; on Windows run Git's `bin/bash.exe`, found upward from `git --exec-path`, never the bare name (first ancestor holding `bin/bash.exe`; panic naming the exec path if none, no skip, no fallback); keep the unset-`GATE` test and require a one-line stderr and an empty stdout; add a test that runs the block with `GATE` set, in a temp `Repo` with one commit as `current_dir`, `GIT_*` stripped with `Repo::strip_git_env_impl`: `STATUS=pushed` (exit 0, stdout the whole `ci-main-rust signed by ci@main for tree <short HEAD^{tree}>: pushed` line, the hash read through `Repo::git`, empty stderr) and `STATUS=failed` (exit 1, `::error::` on stdout, the `next:` hint on stderr).
-- [ ] Phase 3 — release note fragment `changes/f87-sign-evidence-guard.md`; ticket Resolution in `docs/programmes/follow-ups/f87-sign-evidence-hint-windows-bash.md`.
+- [x] Phase 1 — reword the guard to `in the env of this step` (no apostrophe) in `crates/greengate-runtime/templates/ci-snippets/sign-evidence.txt`, `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/github/js.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/forgejo/js.yaml`.
+- [x] Phase 2 — in `crates/greengate/tests/it/ci_snippets.rs`: drop `#[cfg(unix)]`; on Windows run Git's `bin/bash.exe`, found upward from `git --exec-path`, never the bare name (first ancestor holding `bin/bash.exe`; panic naming the exec path if none, no skip, no fallback); keep the unset-`GATE` test and require a one-line stderr and an empty stdout; add a test that runs the block with `GATE` set, in a temp `Repo` with one commit as `current_dir`, `GIT_*` stripped with `Repo::strip_git_env_impl`: `STATUS=pushed` (exit 0, stdout the whole `ci-main-rust signed by ci@main for tree <short HEAD^{tree}>: pushed` line, the hash read through `Repo::git`, empty stderr) and `STATUS=failed` (exit 1, `::error::` on stdout, the `next:` hint on stderr).
+- [x] Phase 3 — release note fragment `changes/f87-sign-evidence-guard.md`; ticket Resolution in `docs/programmes/follow-ups/f87-sign-evidence-hint-windows-bash.md`.
 
 ## Decision log
 
@@ -67,9 +67,15 @@ With `GATE` set, the block reports the signature or fails on a missing one, as b
 
 ## Verification
 
-- Phases 1 and 2: the two tests on `origin/main`'s body must fail, and pass on the new body, under `/bin/bash` 3.2: `PATH=/bin:$PATH cargo test -p greengate --test it the_sign_evidence_block` (the tests find `bash` through `PATH`).
-- Phase 1: `every_embedded_snippet_equals_the_block_in_both_templates` passes, so all eight copies carry the new line.
-- Phase 2 on Windows: the PR's `windows` job lists both tests as `ok`.
+- Phases 1 and 2, `PATH=/bin:$PATH cargo test -p greengate --test it the_sign_evidence_block` under bash 3.2. Expected: both `..._gate_is_*` tests fail on the old body and pass on the new. Actual: old body, `1 passed; 2 failed`; new body, `3 passed; 0 failed`.
+- Phase 1, `every_embedded_snippet_equals_the_block_in_both_templates` and `every_copy_of_the_snippets_is_identical`. Expected: pass. Actual: both `ok`.
+- Windows: the `windows` job on the PR is a merge condition, in the PR body.
+
+## Implementation review
+
+- implementation-review: approve-with-changes; `r` renamed, wording fixed; Delta approve-with-changes, both left items are this commit; 100k+31k tokens, 64 s.
+- unix: approve; 48k tokens, 27 s.
+- lang:rust: approve-with-changes, `git --exec-path` status checked; Delta approve; 54k+14k tokens, 45 s.
 
 ## Full reviews (reference)
 
