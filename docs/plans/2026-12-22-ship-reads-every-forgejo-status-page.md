@@ -17,7 +17,7 @@ status it can read, on any page, is pending.
 
 - `forge::forgejo_status_argv` takes a page and asks `?page=N&limit=50`.
 - `CliGateway::forgejo_checks` reads pages until one adds nothing new (or 40
-  pages, then an error), and judges the union.
+  pages, or one call deadline for the whole read, then an error), and judges the union.
 - Test: a fake `curl` whose page 2 holds a pending aggregate; `ship` makes no
   merge call.
 - Verify: `cargo test -p greengate-runtime -p greengate`.

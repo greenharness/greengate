@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -23,3 +23,9 @@ A test with a fake `curl` whose combined status has more contexts than one page 
 ## Done when
 
 `ship` does not request a merge while any required context, or any context it can read, is pending, and exits 12 only on a real refusal.
+
+## Resolution
+
+gist: `ship` read only the first page of Forgejo's combined status (default 30), so a required aggregate posted on a later page was never seen; it now reads every page.
+
+Cause: `commits/{sha}/status` pages, and `ship` asked for it with no `page`. It counted 30 of 46 contexts, and the pending `CI green` aggregate sat past page 1. Fix: `forgejo_status_argv` asks `?page=N&limit=50`; `CliGateway::forgejo_checks` reads pages until one adds nothing new (cap 40 pages, and one call deadline shared by the whole read, so the verb's 600 s budget holds). A pending status on any page now makes `ship` wait (exit 75). Tests: a fake `curl` with a pending aggregate on page 2 (no merge call, exit 75, context named) and one whose pages never end (exit 1, no merge). A required context that has not posted at all (absent from every page) stays invisible to `ship`; Forgejo then refuses and `ship` exits 12.

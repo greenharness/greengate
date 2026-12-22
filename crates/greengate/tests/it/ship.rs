@@ -913,7 +913,12 @@ fn a_forgejo_head_whose_status_pages_never_end_is_unreadable_and_never_merges() 
     command.env("HOME", &home);
     let output = command.output().expect("run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("read failed"), "{stderr}");
+    assert!(
+        fixture.calls().iter().any(|c| c.contains("page=2")),
+        "{:?}",
+        fixture.calls()
+    );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
