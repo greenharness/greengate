@@ -24,3 +24,9 @@ The full `cargo test -p greengate-runtime -p greengate` output on origin/main, w
 ## Done when
 
 The full package run's result is recorded with its counts, and the real-head check is either passed with its page evidence or recorded as not possible, with the reason.
+
+## Handoff
+
+held: the Forgejo client certificate `~/.config/mtls/daddyshome-client.crt` expired on 2026-12-22 16:22:40 GMT, so `ship` stops at `certificate expired` before it reads a status page; renewing it needs the person's Authelia login.
+
+2026-12-23: the commands are in homelab follow-ups t182-renew-daddyshome-client-certificate (`hitl`), and doing it lifts this hold. The full-package half is done: on origin/main 211076035, 2309 passed, 3 failed and 10 ignored. All 34 `ship::` tests passed. The 3 `slot_run::` failures come from the `--detach` launcher's `GREENGATE_SLOT_DETACHED` (f95). The counts, the choice of a head above 50 contexts and the next steps are on the branch `prog/follow-ups/f91-ship-paging-full-verification` (`33d8289ce`). To continue, from the greengate checkout: `relais programme relaunch follow-ups f91-ship-paging-full-verification`.
