@@ -182,8 +182,9 @@ fn the_templates_mark_exactly_the_known_names() {
     assert_eq!(known.len(), 8);
     // The js templates carry every block but the two `main` ones; the rust, go and python templates
     // carry the three language-neutral ones (`sign evidence` names its gate
-    // through `$GATE`). The rest belong to the js `mode` job and its rnd
-    // release, which those families do not have (2026-12-21, f346).
+    // through `$GATE`), and GitHub's also `project mode`. The rest belong to
+    // the js `mode` job and its rnd release, which those families do not have
+    // (2026-12-21, f346).
     let neutral: std::collections::BTreeSet<String> =
         ["main note", "main verified", "sign evidence"]
             .iter()
@@ -196,10 +197,16 @@ fn the_templates_mark_exactly_the_known_names() {
         .collect();
     for (forge, _) in FORGES {
         assert_eq!(marker_names(&template(forge)), js, "{forge}/js.yaml");
+        // GitHub's also read the mode: they reuse a pull request's run in
+        // `maintenance` alone (ADR-0110), which Forgejo does not offer yet.
+        let mut wanted = neutral.clone();
+        if forge == "github" {
+            wanted.insert("project mode".to_string());
+        }
         for lang in ["rust", "go", "python"] {
             assert_eq!(
                 marker_names(&lang_template(forge, lang)),
-                neutral,
+                wanted,
                 "{forge}/{lang}.yaml"
             );
         }
@@ -222,6 +229,12 @@ fn every_embedded_snippet_equals_the_block_in_both_templates() {
                             (snippet.name == "sign evidence")
                                 .then(|| (format!("{forge}/js.yaml"), template(forge))),
                         )
+                        .collect()
+                } else if snippet.name == "project mode" && forge == "github" {
+                    ["rust", "go", "python"]
+                        .iter()
+                        .map(|l| (format!("{forge}/{l}.yaml"), lang_template(forge, l)))
+                        .chain([(format!("{forge}/js.yaml"), template(forge))])
                         .collect()
                 } else {
                     vec![(format!("{forge}/js.yaml"), template(forge))]
@@ -1662,4 +1675,133 @@ fn every_template_tool_is_pinned_or_read_from_the_repository() {
          read go from go.mod, or put `# float: <reason>` on the line before",
         offenders.join("\n")
     );
+}
+
+// A push to main reuses the pull request's run (decisions ADR-0110).
+
+/// The `run: |` script of the step `- id: <id>` in `text`, dedented.
+fn step_script(text: &str, id: &str) -> String {
+    let from = text
+        .find(&format!("      - id: {id}\n"))
+        .unwrap_or_else(|| panic!("no step {id}"));
+    let body = &text[from..];
+    let body = &body[body.find("        run: |\n").unwrap() + "        run: |\n".len()..];
+    body.lines()
+        .take_while(|l| l.is_empty() || l.starts_with("          "))
+        .map(|l| l.strip_prefix("          ").unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The suite job of a GitHub template: from its key to the `sign` job's comment.
+fn suite_job(text: &str, job: &str) -> String {
+    let from = text.find(&format!("\n  {job}:\n")).unwrap();
+    let rest = &text[from..];
+    rest[..rest.find("\n  # main only").unwrap()].to_string()
+}
+
+fn github_suite_jobs() -> [(&'static str, String); 4] {
+    ["rust", "go", "python", "js"].map(|lang| {
+        let text = if lang == "js" {
+            template("github")
+        } else {
+            lang_template("github", lang)
+        };
+        (lang, suite_job(&text.replace("\r\n", "\n"), lang))
+    })
+}
+
+#[test]
+fn every_github_template_reuses_in_maintenance_and_records_last() {
+    for (lang, job) in github_suite_jobs() {
+        let mode = if lang == "js" {
+            "needs.mode.outputs.mode"
+        } else {
+            "steps.mode.outputs.mode"
+        };
+        for want in [
+            "      actions: read\n      checks: read\n      pull-requests: read\n".to_string(),
+            format!("if: ${{{{ github.event_name == 'push' && github.ref == 'refs/heads/main' && {mode} == 'maintenance' && vars.CI_PR_PROOF_REUSE != 'off' }}}}\n        timeout-minutes: 2\n        continue-on-error: true\n"),
+            "          workflow: ${{ steps.gate.outputs.workflow }}\n          job: ${{ github.job }}\n          gates: ${{ steps.gate.outputs.line }}\n".to_string(),
+        ] {
+            assert!(job.contains(&want), "{lang}: missing {want:?}");
+        }
+        let record = format!(
+            "      - if: ${{{{ github.event_name == 'pull_request' && {mode} == 'maintenance' }}}}\n        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0\n        continue-on-error: true\n        with:\n          mode: record\n          gates: ${{{{ steps.gate.outputs.line }}}}"
+        );
+        assert!(
+            job.trim_end().ends_with(&record),
+            "{lang}: record is not the job's last step"
+        );
+    }
+}
+
+/// A check step the reuse does not guard runs twice; one that the gate line
+/// does not name is skipped on a record that never ran it.
+#[test]
+fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
+    for (lang, job) in github_suite_jobs() {
+        let line = step_script(&format!("{job}\n"), "gate");
+        let line = line.split("line=ci-main-").nth(1).unwrap();
+        let line = line.split(" # $versions").next().unwrap();
+        let (gate, commands) = line.split_once('=').unwrap();
+        assert_eq!(gate, lang);
+        let after = &job[job.find("      - id: reuse\n").unwrap()..];
+        let lines: Vec<&str> = after.lines().collect();
+        let mut checks = 0;
+        for (i, step_line) in lines.iter().enumerate() {
+            let Some(run) = step_line.strip_prefix("      - run: ") else {
+                continue;
+            };
+            checks += 1;
+            assert!(
+                lines[i + 1].contains("steps.reuse.outputs.reused != 'true'"),
+                "{lang}: {run} runs although reused"
+            );
+            let run = run.split(" # ").next().unwrap().trim_end();
+            let run = match run {
+                "test -z \"$(gofmt -l .)\"" => "gofmt -l .",
+                other => other,
+            };
+            assert!(commands.contains(run), "{lang}: {run} is not in {commands}");
+        }
+        assert_eq!(checks, commands.split(" && ").count(), "{lang}: {commands}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_gate_step_names_the_tool_versions_and_the_renamed_workflow() {
+    let script = step_script(&lang_template("github", "go"), "gate");
+    let dir = scratch("gate-step");
+    // `go` as a shell function: a stub file executed right after it is
+    // written can be busy under a parallel test's fork.
+    let line_for = |go: &str, run_id: &str| {
+        let out = dir.join("out");
+        std::fs::write(&out, "").unwrap();
+        let status = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!("go() {{ {go}; }}\n{script}"))
+            .env("GITHUB_OUTPUT", &out)
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_RUN_ID", run_id)
+            .env(
+                "GITHUB_WORKFLOW_REF",
+                "o/r/.github/workflows/renamed.yml@refs/heads/main",
+            )
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let one = line_for("echo go version go1.25.1", "1");
+    assert!(
+        one.contains("workflow=.github/workflows/renamed.yml\n"),
+        "{one}"
+    );
+    assert!(one.contains("# go version go1.25.1"), "{one}");
+    assert_ne!(one, line_for("echo go version go1.25.2", "1"));
+    // A version nobody could read matches no other run.
+    assert_ne!(line_for("return 1", "1"), line_for("return 1", "2"));
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
 }

@@ -33,6 +33,16 @@ on:
 # tree it is itself standing on. `make attest-inputs` (run in `verify`, never
 # skipped) proves the declaration covers every tracked file, because an
 # undeclared new file changes no fingerprint and would otherwise skip silently.
+#
+# WHAT A PULL REQUEST ALREADY RAN (decisions ADR-0110). Each leg ends by
+# recording the gate it passed (`reuse/` `mode: record`). On the push to main
+# `verify` reads that record for every gate no signature covers, so a leg that
+# passed on the same tree does not run again and `sign` signs it. The fallback
+# for a signature that is missing: `sign` waits for every leg, a record does
+# not. To stop it, after a red main on a reused gate:
+# `gh variable set CI_PR_PROOF_REUSE --body off` (docs/ci.md). The label
+# `no-pr-sign` leaves a pull request unsigned: it only removes trust. Set it
+# when opening: removing it later signs nothing until the next push.
 # Trust: whoever can push a branch here can edit this file and the signers,
 # exactly as with write access; a fork PR verifies but cannot sign.
 
@@ -164,8 +174,19 @@ jobs:
   verify:
     name: attestations
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Above the sum of the eight `reuse` steps' timeouts: a forge API that
+    # hangs must cost the reuse, never the legs.
+    timeout-minutes: 30
+    # What `reuse` reads: the merged pull request and its check runs.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
+      reused_linux: ${{ steps.plan.outputs.reused_linux }}
+      reused_macos: ${{ steps.plan.outputs.reused_macos }}
+      reused_windows: ${{ steps.plan.outputs.reused_windows }}
       rust_covered: ${{ steps.plan.outputs.rust_covered }}
       msrv_covered: ${{ steps.plan.outputs.msrv_covered }}
       deps_covered: ${{ steps.plan.outputs.deps_covered }}
@@ -221,9 +242,106 @@ jobs:
           out=$(./scripts/ci-platform-touched.sh "$BASE")
           printf '%s\n' "$out"
           echo "touched=$(printf '%s\n' "$out" | tail -n 1)" >> "$GITHUB_OUTPUT"
+      # What the merged pull request already passed on this very tree, read for
+      # each gate no signature covers (ADR-0110). Push to main only. Fail-open:
+      # a step that errors or times out leaves its outputs empty, and the leg
+      # runs. The `job` is the leg's check-run name and the `gates` line is the
+      # one the leg records, byte for byte (a test holds both).
+      - id: reuse_rust
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-rust') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: rust
+          platform: x86_64-linux
+          gates: ci-rust=make lint
+      - id: reuse_msrv
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-msrv') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: msrv (the commit path builds on 1.74)
+          platform: x86_64-linux
+          gates: ci-msrv=cargo +1.74.0 check -p greengate -p greengate-runtime
+      - id: reuse_deps
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-deps') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: hook binary has no external dependencies
+          platform: x86_64-linux
+          gates: ci-deps=./scripts/check-no-deps.sh
+      - id: reuse_windows
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.windows.outputs.gates || '[]'), 'ci-windows-test') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: windows
+          platform: x86_64-windows
+          gates: ci-windows-test=cargo test -- --show-output
+      - id: reuse_hooks_ubuntu
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-hooks-ubuntu') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: hooks (ubuntu-latest)
+          platform: x86_64-linux
+          gates: ci-hooks-ubuntu=make test
+      - id: reuse_hooks_macos
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.macos.outputs.gates || '[]'), 'ci-hooks-macos') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: hooks (macos-latest)
+          platform: aarch64-macos
+          gates: ci-hooks-macos=make test
+      - id: reuse_load_ubuntu
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-load-ubuntu') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: load (ubuntu-latest)
+          platform: x86_64-linux
+          gates: ci-load-ubuntu=make test-load
+      - id: reuse_load_macos
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.macos.outputs.gates || '[]'), 'ci-load-macos') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: load (macos-latest)
+          platform: aarch64-macos
+          gates: ci-load-macos=make test-load
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
+          REUSE_SWITCH: ${{ vars.CI_PR_PROOF_REUSE }}
+          REUSED_LINUX: ${{ steps.reuse_rust.outputs.gates }} ${{ steps.reuse_msrv.outputs.gates }} ${{ steps.reuse_deps.outputs.gates }} ${{ steps.reuse_hooks_ubuntu.outputs.gates }} ${{ steps.reuse_load_ubuntu.outputs.gates }}
+          REUSED_MACOS: ${{ steps.reuse_hooks_macos.outputs.gates }} ${{ steps.reuse_load_macos.outputs.gates }}
+          REUSED_WINDOWS: ${{ steps.reuse_windows.outputs.gates }}
+          WHY_CI_RUST: ${{ steps.reuse_rust.outputs.summary }}
+          WHY_CI_MSRV: ${{ steps.reuse_msrv.outputs.summary }}
+          WHY_CI_DEPS: ${{ steps.reuse_deps.outputs.summary }}
+          WHY_CI_WINDOWS_TEST: ${{ steps.reuse_windows.outputs.summary }}
+          WHY_CI_HOOKS_UBUNTU: ${{ steps.reuse_hooks_ubuntu.outputs.summary }}
+          WHY_CI_HOOKS_MACOS: ${{ steps.reuse_hooks_macos.outputs.summary }}
+          WHY_CI_LOAD_UBUNTU: ${{ steps.reuse_load_ubuntu.outputs.summary }}
+          WHY_CI_LOAD_MACOS: ${{ steps.reuse_load_macos.outputs.summary }}
           LINUX: ${{ steps.linux.outputs.gates }}
           MACOS: ${{ steps.macos.outputs.gates }}
           WINDOWS: ${{ steps.windows.outputs.gates }}
@@ -269,6 +387,14 @@ jobs:
           name: attest-result-ci-deps
           path: ${{ runner.temp }}/attest-result-ci-deps.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-linux
+          gates: ci-deps=./scripts/check-no-deps.sh
 
   rust:
     name: rust
@@ -325,6 +451,14 @@ jobs:
           name: attest-result-ci-rust
           path: ${{ runner.temp }}/attest-result-ci-rust.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-linux
+          gates: ci-rust=make lint
 
 
   # The floor `rust-version` claims, compiled against.
@@ -384,6 +518,14 @@ jobs:
           name: attest-result-ci-msrv
           path: ${{ runner.temp }}/attest-result-ci-msrv.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-linux
+          gates: ci-msrv=cargo +1.74.0 check -p greengate -p greengate-runtime
 
 
   # The workspace's one dependency tree, watched.
@@ -776,6 +918,16 @@ jobs:
           git rev-parse --verify HEAD > /dev/null 2>&1 \
             || { echo "::error::commit did not happen"; exit 1; }
           echo "windows unbaked-shim OK"
+
+      # Last: the record `verify` reads on main (ADR-0110). Only when the suite
+      # ran and passed here, and every later step did too.
+      - if: ${{ steps.cargotest.outcome == 'success' }}
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-windows
+          gates: ci-windows-test=cargo test -- --show-output
 
   test:
     name: hooks (${{ matrix.os }})
@@ -1232,6 +1384,14 @@ jobs:
           name: attest-result-${{ matrix.gate }}
           path: ${{ runner.temp }}/attest-result-${{ matrix.gate }}.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: ${{ runner.os == 'macOS' && 'aarch64-macos' || 'x86_64-linux' }}
+          gates: ${{ matrix.gate }}=make test
 
   # The real-clock load scenarios no commit runs (ADR-0009, "leaning on CI"),
   # on both platforms the CPU sampler supports, as gates of their own
@@ -1265,6 +1425,14 @@ jobs:
           name: attest-result-${{ matrix.gate }}
           path: ${{ runner.temp }}/attest-result-${{ matrix.gate }}.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: ${{ runner.os == 'macOS' && 'aarch64-macos' || 'x86_64-linux' }}
+          gates: ${{ matrix.gate }}=make test-load
 
   # The one job that holds the key. It never runs the test suite: it reads result
   # files, signs the ones that name THIS tree on the platform declared for the
@@ -1273,7 +1441,9 @@ jobs:
   # the scripts it runs come from the ref under test, and any job running that
   # code could upload an artifact under any name. Against a hostile pull
   # request the guarantee is the trust of write access (see the header comment).
-  # Never for a fork (no secret, read-only token) and never on `schedule`.
+  # Never for a fork (no secret, read-only token), never on `schedule`, and
+  # never for a pull request labelled `no-pr-sign`. A gate `verify` reused on
+  # main (ADR-0110) is signed here as if its leg had run.
   # `if: always()` so a job that failed does not stop the others' passes being
   # recorded; a failed job uploaded nothing, so nothing of its is signed.
   sign:
@@ -1283,7 +1453,8 @@ jobs:
       ${{ always() && needs.verify.result == 'success' &&
       (github.event_name == 'push' ||
       (github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository)) }}
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.labels.*.name, 'no-pr-sign'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1297,6 +1468,10 @@ jobs:
           pattern: attest-result-*
           path: ${{ runner.temp }}/attest-results
       - id: plan
+        env:
+          REUSED_LINUX: ${{ needs.verify.outputs.reused_linux }}
+          REUSED_MACOS: ${{ needs.verify.outputs.reused_macos }}
+          REUSED_WINDOWS: ${{ needs.verify.outputs.reused_windows }}
         run: ./scripts/ci-attest-sign-plan.sh "$RUNNER_TEMP/attest-results"
       # One block per platform: a payload names one, and the signer defaults to
       # its own runner's. The platform below is the one the plan validated.

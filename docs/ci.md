@@ -250,7 +250,8 @@ modes, so the release path above is not `rnd`'s alone:
   waits up to 45 minutes for that note and ships only when greensummit
   verifies it. `maintenance` posts no `greensummit/main-tests` and the
   evidence job does not read it: the signed note is the evidence.
-- **Rust, Go and Python.** These templates read no mode and need none. Main's
+- **Rust, Go and Python.** A release reads no mode and needs none (the
+  GitHub templates read it only to reuse a pull request's run). Main's
   push signs `ci-main-rust`, `ci-main-go` or `ci-main-python` after the suite
   job passed; a `v*` tag skips the suite and runs `evidence`, which waits up
   to 45 minutes for the note on the tagged tree and refuses when there is
@@ -524,14 +525,72 @@ holds the key:
    passed writes a result file (gate, platform, tree) and uploads it.
    The load scenarios (`make test-load`) are the `load` job, gates
    `ci-load-ubuntu` and `ci-load-macos`.
-3. **`sign`** is the only job with the key. It signs a result only when it
+3. **`sign`** is the only job with the key. It signs the gates `verify` reused
+   from a pull request (below), and a result only when it
    succeeded, names the tree `sign` itself is standing on, and names the
    platform the workflow declares for that gate (`scripts/ci-attest-sign-plan.sh`),
    one block per platform. It runs on `push` and on same-repository pull
-   requests, never for a fork (no secret) and never on `schedule`. A branch
+   requests, never for a fork (no secret), never for a pull request labelled
+   `no-pr-sign`, and never on `schedule`. A branch
    push runs through `pull_request`, so that is where a branch's signatures are
    made; the merge to `main` finds them again because the declared inputs are
    unchanged.
+
+### Reusing a pull request's run
+
+A pull request's passing leg proves the tree it checked out. When the push to
+`main` checks out that same tree, the leg need not run again (decisions
+ADR-0110), even where no signature was made: `sign` waits for every leg, so a
+pull request merged while one hung, or one labelled `no-pr-sign`, leaves
+none. greensummit's
+[`reuse/`](https://github.com/greenharness/greensummit/tree/main/reuse)
+sub-action does both halves:
+
+- the leg's **last step** records the gate it passed, with a hash of its
+  command (`mode: record`, on success only);
+- **on a push to `main`**, the same gate is asked back from the merged pull
+  request's run of the same job. A signature is asked first.
+
+The run says which happened, one line per gate:
+
+```text
+ci-rust: skipped, reused rust from run 50828000093 (ADR-0110)
+ci-msrv: running, no valid signature; not reused: no merged pull request …
+```
+
+In greengate's `ci.yaml`, `verify` does the asking and `sign` signs the reused
+gates. In the GitHub templates the suite job asks for itself, its check steps
+are skipped, and `sign` signs `ci-main-<lang>` as if they had run. Both reuse
+in `maintenance` only. A template's gate line is the job's check commands
+followed by the tool versions, so another version runs the checks: keep it in
+step with the steps when you edit them. The job needs `actions: read`,
+`checks: read` and `pull-requests: read`. A read that fails, or times out,
+runs the checks. GitHub only: Forgejo has no check run to read.
+
+greengate's own legs compare the command, not the version of each linter
+installed on the runner, as a signature does not either.
+
+**Stopping it.** A red `main` on a gate that an earlier run reused on that
+tree means the reuse missed a failure. Whoever handles the red run turns it
+off the same day, with no commit:
+
+```sh
+gh variable set CI_PR_PROOF_REUSE --body off --repo <owner>/<repo>
+```
+
+Then:
+
+- hold releases until a push run on `main` shows that gate running and
+  passing. The signature made from the reuse outlives the switch and covers
+  every tree with the same inputs, so the fix must change one the gate reads;
+  when the cause was outside the repository (a runner image, a service),
+  change the workflow file, which every gate reads;
+- file a ticket to revisit ADR-0110;
+- once the cause is fixed, `gh variable delete CI_PR_PROOF_REUSE --repo
+  <owner>/<repo>`.
+
+greengate's weekly `schedule` run reuses nothing. The templates have no such
+run: a miss there is seen when a later change fails on the same behaviour.
 
 ### Which event proves what
 
@@ -541,7 +600,7 @@ a bad release (decisions plan 2026-10-17-amont-ci-proves-platforms-once):
 | event | runs |
 |---|---|
 | pull request | Linux: `rust`, `msrv`, `deps`, `hooks (ubuntu)` |
-| push to `main` | what the pull request deferred: `hooks (macos)`, the Windows `cargo test`, both `load` legs, each skipped where a signature covers the tree |
+| push to `main` | what the pull request deferred: `hooks (macos)`, the Windows `cargo test`, both `load` legs, each skipped where a signature covers the tree; a leg the pull request did pass on this tree is skipped by reuse |
 | tag | nothing new: the release waits until every gate is attested for the tagged tree |
 
 A pull request runs macOS, Windows and `load` too when it changes something
