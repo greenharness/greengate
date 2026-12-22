@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f86-slot-run-fails-under-workspace-load
 repos: [greengate]
 adrs: []
@@ -11,7 +11,7 @@ plan-id: p-01MAESETJCHXNGA86FD5NQG21Q
 ## Review panel
 
 👉 **Decide:** none — approve if resetting SIGHUP and SIGINT per test child is the right seam.
-📍 greengate · 1 phase · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet), codex.
+📍 greengate · 1 phase · done, one PR. Panel: backend, lang:rust, tui, unix (sonnet), codex.
 📄 Full reviews: `2026-12-22-slot-run-tests-own-signals.reviews.md`.
 **Changed by review:** the ticket records six verdicts; a regression test for the reset; a non-interactive `nohup` check.
 **Verdicts:** round 1: 4 approve-with-changes; round 2: 4 approve; codex approve-with-changes; 2 carried; words 503 → 756 (×1.50, verdict recording and regression test).
@@ -78,9 +78,18 @@ No user-visible change. `cargo test` gives the same `slot_run` result whether it
 - `pre_exec` removed: the new test failed with `HUP: survived`; restored, it passed.
 - Under 200 `yes` processes: 10 runs, 36 passed each, load 130 to 713.
 - `cargo fmt --check` and `cargo clippy -p greengate --all-targets`: exit 0.
+- The `nohup` command's exit status was 0.
+- Wait limit: 5 full `it` runs, 1056 of 1056 passed each, load 35 to 360; the slowest of 155 `within_30s` waits took 1.6 s, so 30 s is over twice it.
+
+## Implementation review
+
+- implementation-review: approve-with-changes; 30 s measured, inferred cause worded as such, log, exit status, status: all fixed; 91k, 73 s.
+- code-review lang:rust: approve, no findings; 52k, 31 s.
+- code-review unix: approve, no findings; 49k, 46 s.
 
 ## Decision log
 
+- Added from codex review: the queued-signal test holds the slot with `hold_the_slot`, not `sleep 6`, so the holder outlasts the waiter on a slow host.
 - relais could not price its worker model (`native_unpriced`), so the change was made by hand.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=6273091f6d80 -->

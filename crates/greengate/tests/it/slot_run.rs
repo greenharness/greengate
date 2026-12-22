@@ -1091,7 +1091,9 @@ fn alive(pid: &str) -> bool {
 }
 
 /// Poll `ready` until it holds, within 30 s, the bound [`until_held`] gives the
-/// same states: a loaded host can take past 10 s to admit a run (f86).
+/// same states. The slowest wait of 5 full-suite runs at load up to 360 took
+/// 1.6 s. One earlier run at load 350 still passed 10 s here (f86, cause
+/// inferred as load, not reproduced).
 fn within_30s(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !ready() {

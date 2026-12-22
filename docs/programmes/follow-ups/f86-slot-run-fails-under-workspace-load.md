@@ -26,7 +26,7 @@ Each of the six has a recorded verdict. Flakes are fixed by a test-side bound, o
 
 ## Resolution
 
-gist: no product fault: five of the six failed because f81 ran the suite under `nohup … &`, which hands the tests an ignored SIGHUP and SIGINT; the sixth hit a 10 s wait under load. Both are fixed in the tests.
+gist: no product fault: five of the six failed because f81 ran the suite under `nohup … &`, which hands the tests an ignored SIGHUP and SIGINT; the sixth passed a 10 s wait, load inferred and not reproduced. All six are fixed or bounded in the tests.
 
 f81 started the run as `(nohup cargo test --workspace --no-fail-fast > /tmp/f81-test.log 2>&1; …) &` (its session transcript). `slot run` turns its parent watch off when SIGHUP is ignored and leaves an ignored SIGINT ignored, both by design. The messages below are from `/tmp/f81-test.log`, which a reboot empties, so they are quoted here. The queue line the question reports is one assertion's output (the queued-signal test), not all six.
 
@@ -41,4 +41,4 @@ f81 started the run as `(nohup cargo test --workspace --no-fail-fast > /tmp/f81-
 
 With the two signals ignored, `slot_run::` failed 5 of 35; without, it passed 35 of 35 at load 640 and the whole `it` binary passed 1054 of 1054 at load 600.
 
-The fix, test-only (`crates/greengate/tests/it/slot_run.rs`): each child gets SIGHUP and SIGINT at their default, with `a_configured_child_gets_default_signals` to hold that; the 10 s helper now waits 30 s, the bound `until_held` already gives; and the queued-signal test holds the slot until released instead of for `sleep 6`. Plan: `docs/plans/2026-12-22-slot-run-tests-own-signals.md`.
+The fix, test-only (`crates/greengate/tests/it/slot_run.rs`): each child gets SIGHUP and SIGINT at their default, with `a_configured_child_gets_default_signals` to hold that; the 10 s helper now waits 30 s, the bound `until_held` already gives (the slowest of 155 such waits over 5 full-suite runs, 1056 of 1056 passing at load up to 360, took 1.6 s); and the queued-signal test holds the slot until released instead of for `sleep 6`. Plan: `docs/plans/2026-12-22-slot-run-tests-own-signals.md`.
