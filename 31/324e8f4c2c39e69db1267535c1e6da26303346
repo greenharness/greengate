@@ -1,0 +1,17 @@
+greensummit-v2
+tree 841b2bc2ee02e5f03e46b1439cda68029f738a80
+gates ci-deps ci-hooks-ubuntu ci-msrv ci-rust
+platform x86_64-linux
+input ci-rust a1c2826e99d5fe86be9886017aed05dd3f90f29d
+input ci-msrv a1c2826e99d5fe86be9886017aed05dd3f90f29d
+input ci-deps a1c2826e99d5fe86be9886017aed05dd3f90f29d
+input ci-hooks-ubuntu a1c2826e99d5fe86be9886017aed05dd3f90f29d
+canon be7b51233fb5f3e085295d618b40b6e7700059c2
+greengate attest-sign-linux
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgUpKx1QTdCdwZEjcw/MK/JGWqft
+YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
+LWVkMjU1MTkAAABAHIeE5ZGFeoSVePiMYU7S4MOumc26NhHA6exj/+ST86Zddt0oxspKAe
+mo94KH40o2axZHv7qpvUhiqEX6p7ajDQ==
+-----END SSH SIGNATURE-----
