@@ -26,7 +26,7 @@ Run the `sign evidence` block with `GATE` unset under a Windows runner's Git Bas
 
 ## Resolution
 
-gist: the `GATE` guard was a bash syntax error on every run, set or unset; reworded without the apostrophe, and its tests run on Windows under Git Bash.
+gist: the `GATE` guard was a bash syntax error with `GATE` set and garbled with it unset; reworded without the apostrophe, and its tests run on Windows under Git Bash.
 
 The hint as f80 wrote it did not work anywhere. The apostrophe in `in this step's env`, inside `"${GATE:?…}"`, opens a quote: with `GATE` set the block stopped with `syntax error near unexpected token ';;'` (exit 2, macOS bash 3.2.57 and 5.3.20), and with `GATE` unset the message ran on into the script. No tag contains that commit, so no release shipped it.
 

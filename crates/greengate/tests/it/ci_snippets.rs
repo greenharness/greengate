@@ -365,6 +365,11 @@ fn bash() -> std::process::Command {
         .arg("--exec-path")
         .output()
         .expect("run git");
+    assert!(
+        out.status.success(),
+        "git --exec-path: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let exec = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let found = std::path::Path::new(&exec)
         .ancestors()
@@ -374,13 +379,13 @@ fn bash() -> std::process::Command {
     std::process::Command::new(found)
 }
 
-/// The `sign evidence` block, run in `r` as its CI step runs it.
-fn sign_evidence(r: &Repo, status: &str, gate: Option<&str>) -> std::process::Output {
+/// The `sign evidence` block, run in `repo` as its CI step runs it.
+fn sign_evidence(repo: &Repo, status: &str, gate: Option<&str>) -> std::process::Output {
     let body = snippet("sign evidence").replace("{forge_dir}", ".github");
     let mut cmd = bash();
     Repo::strip_git_env_impl(&mut cmd);
     cmd.args(["-c", &format!("set -euo pipefail\nSTATUS={status}\n{body}")])
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .env_remove("GATE");
     if let Some(gate) = gate {
         cmd.env("GATE", gate);
@@ -402,13 +407,13 @@ fn the_sign_evidence_block_stops_with_a_hint_when_gate_is_unset() {
 
 #[test]
 fn the_sign_evidence_block_reports_the_signature_when_gate_is_set() {
-    let r = Repo::new();
-    r.stage("README", "x\n");
-    r.commit("fixture");
-    let tree = r.git(&["rev-parse", "--short=7", "HEAD^{tree}"]).stdout;
+    let repo = Repo::new();
+    repo.stage("README", "x\n");
+    repo.commit("fixture");
+    let tree = repo.git(&["rev-parse", "--short=7", "HEAD^{tree}"]).stdout;
     let tree = String::from_utf8_lossy(&tree);
 
-    let out = sign_evidence(&r, "pushed", Some("ci-main-rust"));
+    let out = sign_evidence(&repo, "pushed", Some("ci-main-rust"));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(
@@ -420,7 +425,7 @@ fn the_sign_evidence_block_reports_the_signature_when_gate_is_set() {
     );
     assert_eq!(stderr, "");
 
-    let out = sign_evidence(&r, "failed", Some("ci-main-rust"));
+    let out = sign_evidence(&repo, "failed", Some("ci-main-rust"));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
