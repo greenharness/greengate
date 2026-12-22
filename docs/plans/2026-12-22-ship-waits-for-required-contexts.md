@@ -120,6 +120,12 @@ What a person reads (progress lines only count, so):
   parses, and each entry matches a status of a merged head (read-only).
 - Phase 1: `cargo test -p greengate-runtime -p greengate`.
 
+## Implementation review
+
+- Held handoff (no code): implementation-review, lang:rust, unix approve; backend approve-with-changes.
+- deliberate: wording; the Resolution also names the Non-goals exit 12 (protection changed or retargeted mid-wait).
+- deliberate: wording; disk is enough when the Phase 1 `cargo test` run completes.
+
 ## Full reviews (reference)
 
 Round 1: backend, lang:rust, unix, tui: approve-with-changes (47k, 50k, 57k, 35k
