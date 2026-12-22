@@ -1,0 +1,20 @@
+greengate-provenance-v1
+commit 4299594b028822a297c453a6e70708c969de59b1
+tree 48052cf8ac1d1bd31e4e91830b467944d9160cbe
+canon cdfb85fd5b18dee27b4c018ae0722e6557429afb
+patch 93cb96c5fec8b7f2ea35621cea43352687bfc725
+plan docs/plans/2026-12-22-gofmt-check-fails-without-gofmt.md 5510932c19c83aba80ab55c6885c06f5123da46b9b11cae1bf8600cf085b40e9
+review reviewed 22db6c544b598215c6524a83ef17e0c82640778daed9c5b55378e911ce746a67
+code-review backend reviewed 22db6c544b598215c6524a83ef17e0c82640778daed9c5b55378e911ce746a67
+code-review lang:rust reviewed 22db6c544b598215c6524a83ef17e0c82640778daed9c5b55378e911ce746a67
+code-review platform reviewed 22db6c544b598215c6524a83ef17e0c82640778daed9c5b55378e911ce746a67
+code-review unix reviewed 22db6c544b598215c6524a83ef17e0c82640778daed9c5b55378e911ce746a67
+preview not-required
+producer greenbelay 6.35.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAJjrp0EATg2ieAROIfPDyX6Gmv/2S//4dFYfmHkWHGv
+5ATiGoVnu2nO03Sb57u0sjmFhTlt41OJ4GMdbQ6gGQCg==
+-----END SSH SIGNATURE-----
