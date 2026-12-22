@@ -10,6 +10,11 @@
 # written by a job that ran the pull request's code: nothing here executes
 # them, and a field that does not match is a gate that is not signed.
 #
+# REUSED_LINUX, REUSED_MACOS and REUSED_WINDOWS (space-separated) are the
+# gates main reused from the merged pull request's run (decisions ADR-0110):
+# each is signed beside the results, only on the platform declared for it
+# here, once, with or without a results directory.
+#
 # Writes `linux`, `macos` and `windows` (space-separated gate lists, one sign
 # call per platform) to $GITHUB_OUTPUT, stdout when it is unset. Exit 0 always
 # once it could read git: nothing to sign is not an error.
@@ -70,6 +75,26 @@ if [ -d "$dir" ]; then
     fi
   done
 fi
+
+# reused <platform> <gates>: add each gate declared on that platform.
+reused() {
+  for gate in $2; do
+    if ! want=$(expected "$gate") || [ "$want" != "$1" ]; then
+      echo "ci-attest-sign-plan: $gate: reused, but not a gate of $1, not signed"
+      continue
+    fi
+    case $1 in
+      x86_64-linux) case "$linux " in *" $gate "*) continue ;; esac; linux="$linux $gate" ;;
+      aarch64-macos) case "$macos " in *" $gate "*) continue ;; esac; macos="$macos $gate" ;;
+      x86_64-windows) case "$windows " in *" $gate "*) continue ;; esac; windows="$windows $gate" ;;
+    esac
+    echo "ci-attest-sign-plan: $gate: reused from the pull request's run, signing for $1"
+  done
+}
+set -f # the lists are split on blanks, never globbed
+reused x86_64-linux "${REUSED_LINUX:-}"
+reused aarch64-macos "${REUSED_MACOS:-}"
+reused x86_64-windows "${REUSED_WINDOWS:-}"
 
 {
   echo "linux=${linux# }"
