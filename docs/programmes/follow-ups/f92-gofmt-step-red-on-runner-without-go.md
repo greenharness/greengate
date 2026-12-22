@@ -23,7 +23,7 @@ One run in a private scratch repository under `fredericrous`, holding a copy of 
 
 ## Handoff
 
-2026-12-22: held, nothing ran on Forgejo. The mTLS client certificate
+held: 2026-12-22, nothing ran on Forgejo. The mTLS client certificate
 `~/.config/mtls/daddyshome-client.crt` expired on 2026-12-22 16:22:40 GMT, and
 git.daddyshome.fr refuses every API call and push with
 `sslv3 alert certificate expired` (curl reports `HTTP 000`). Renewing it needs
