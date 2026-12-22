@@ -86,6 +86,7 @@ No user-visible change. `cargo test` gives the same `slot_run` result whether it
 - implementation-review: approve-with-changes; 30 s measured, inferred cause worded as such, log, exit status, status: all fixed; 91k, 73 s.
 - code-review lang:rust: approve, no findings; 52k, 31 s.
 - code-review unix: approve, no findings; 49k, 46 s.
+- Delta: approve; one optional comment wording, deliberate: wording, after the Delta; 42k, 27 s.
 
 ## Decision log
 
