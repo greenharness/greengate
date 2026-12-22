@@ -11,7 +11,7 @@ accepted); without it, `ship` finds the open pull request whose head branch is
 the current branch. `--wait` is the deadline in seconds for the checks to
 settle (default 540; `--wait 0` reads the checks once; above 570 is a usage
 error, since the Bash tool ends a call at 600 s). Give the call a timeout of at
-least the cap plus 30 s. The verb keeps the wait contract of decisions
+least the cap plus 45 s, or 600 s if that is less: the verb ends by 595 s. The verb keeps the wait contract of decisions
 ADR-0114 (greengate ADR-0026): it polls at 5 s, growing by 1.5 to 30 s with 20 %
 jitter, and never detaches, in the foreground or under `run_in_background`.
 
@@ -61,6 +61,26 @@ conflict, or a forge still re-testing it). Run `greengate ship` again, or
 rebase first when it is a real conflict. A pause that would end past the
 verb's deadline ends exit 75 instead, with nothing merged. The rule is
 greengate ADR-0030.
+
+The first read of the pull request waits the same way. A pull request that
+reads open and not mergeable before any check is judged may only be under
+Forgejo's re-test, so `ship` reads it up to 3 times, about 5 s then 7.5 s
+apart, before it says so:
+
+```
+greengate: ship: not mergeable (1/3), forge may be re-testing; retrying in 5s
+```
+
+So a green pull request whose re-test ends inside that window of about 12.5 s
+merges with no new push. A longer re-test still ends exit 12 `conflicting`,
+and so does a real conflict, about 12.5 s later than it would without the
+re-reads: run `greengate ship` again, or rebase and push first when it is a
+real conflict. A GitHub pull request that reads both `CONFLICTING` and `DIRTY`
+ends at once. When the last of the re-reads fails, the run ends exit 11. These
+pauses and the merge rounds are counted apart, so together they can pause for
+25 s, 30 s at most, inside the verb's deadline; `--wait 0` pauses too. With no
+check reported at all, a pull request that reads not mergeable during the wait
+still ends at the first such read.
 
 ## Exit codes
 

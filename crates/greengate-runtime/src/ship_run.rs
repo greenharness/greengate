@@ -579,12 +579,7 @@ fn merge_rounds(
         }
         let retry = if pr.conflicting {
             if round == MERGE_ROUNDS {
-                return prior.ended(
-                    "conflicting",
-                    head,
-                    checks,
-                    &format!("the pull request still reads as not mergeable after {MERGE_ROUNDS} reads: a merge conflict, or the forge is still re-testing it"),
-                );
+                return prior.ended("conflicting", head, checks, &still_unmergeable_why());
             }
             format!("not mergeable ({round}/{MERGE_ROUNDS}), forge may be re-testing")
         } else {
@@ -616,17 +611,112 @@ fn merge_rounds(
 }
 
 fn announce(gateway: &dyn Gateway, head: &str, count: Option<usize>, wait: Duration) {
+    // What is left of `--wait`: the reads before this line may have paused.
+    let left = wait.saturating_sub(gateway.elapsed());
     let check_count = count.map_or_else(|| "?".to_string(), |total| total.to_string());
     gateway.note(&format!(
         "waiting on {check_count} checks for {}, deadline {} ({}s left)",
         short_sha(head),
-        gateway.clock_deadline(wait),
-        wait.as_secs()
+        gateway.clock_deadline(left),
+        left.as_secs()
     ));
     gateway.note(&format!(
         "next: if this call is cut off, re-run: {}",
         gateway.rerun_command()
     ));
+}
+
+/// Open and not mergeable without GitHub's `DIRTY`, which names a real
+/// conflict. Forgejo answers this while it re-tests a pull request whose base
+/// moved.
+fn may_be_retesting(view: &PrView) -> bool {
+    view.state == PrState::Open && view.conflicting && view.merge_state != MergeState::Conflicted
+}
+
+fn note_merging_off(gateway: &dyn Gateway) {
+    gateway.note(&format!(
+        "merging on Forgejo is off ({FORGEJO_MERGE_KEY}): the checks are read and judged, nothing is merged"
+    ));
+}
+
+/// The opening read, repeated while it says [`may_be_retesting`], at most
+/// [`MERGE_ROUNDS`] reads in all. A failed re-read counts and keeps the view
+/// before it. `Err` ends the flow: a signal, the last read failed, or every
+/// read showed it not mergeable.
+// holds-until: a re-test outlasts these ~12.5 s on a live Forgejo; then wait
+// against `--wait` instead.
+fn settle_opening_view(
+    gateway: &dyn Gateway,
+    mut view: PrView,
+    first_interval: Duration,
+) -> Result<PrView, Box<Flow>> {
+    let mut interval = first_interval;
+    let mut reads = 1;
+    let mut last_error = None;
+    while may_be_retesting(&view) && reads < MERGE_ROUNDS {
+        if let Some(stopped) = interrupted(gateway, &view.head_sha, &[]) {
+            return Err(Box::new(stopped));
+        }
+        if reads == 1 && !gateway.merge_enabled() {
+            note_merging_off(gateway);
+        }
+        let pause = jittered(interval, gateway.jitter());
+        interval = interval.mul_f64(1.5);
+        gateway.note(&format!(
+            "not mergeable ({reads}/{MERGE_ROUNDS}), forge may be re-testing; retrying in {}s",
+            (pause.as_millis() + 500) / 1000
+        ));
+        gateway.pause(pause);
+        if let Some(stopped) = interrupted(gateway, &view.head_sha, &[]) {
+            return Err(Box::new(stopped));
+        }
+        reads += 1;
+        match gateway.view() {
+            Ok(next) => {
+                view = next;
+                last_error = None;
+            }
+            Err(e) => {
+                gateway.note(&format!(
+                    "pull request read failed ({reads}/{MERGE_ROUNDS}): {e}"
+                ));
+                last_error = Some(e);
+            }
+        }
+        // A signal during the read. A read that settled the question still
+        // counts: a merged pull request ends 0.
+        if last_error.is_some() || may_be_retesting(&view) {
+            if let Some(stopped) = interrupted(gateway, &view.head_sha, &[]) {
+                return Err(Box::new(stopped));
+            }
+        }
+    }
+    match last_error {
+        Some(e) => Err(Box::new(ended(
+            EXIT_BLOCKED,
+            "unreadable",
+            &view.head_sha,
+            &[],
+            format!("cannot re-read the pull request: {e}"),
+            vec![gateway.rerun_command()],
+        ))),
+        None if may_be_retesting(&view) => Err(Box::new(ended(
+            EXIT_REFUSED,
+            "conflicting",
+            &view.head_sha,
+            &[],
+            still_unmergeable_why(),
+            vec![
+                gateway.rerun_command(),
+                "if it is a real conflict, rebase onto the base and push first".to_string(),
+            ],
+        ))),
+        None => Ok(view),
+    }
+}
+
+fn still_unmergeable_why() -> String {
+    format!("the pull request still reads as not mergeable after {MERGE_ROUNDS} reads: a merge conflict, or the forge is still re-testing it")
 }
 
 /// With no checks reported, a conflicting pull request will never get any:
@@ -692,6 +782,11 @@ fn run_flow(
             )
         }
     };
+    let paused = may_be_retesting(&initial_view);
+    let initial_view = match settle_opening_view(gateway, initial_view, first_interval) {
+        Ok(view) => view,
+        Err(stopped) => return *stopped,
+    };
     let head = initial_view.head_sha.clone();
     match initial_view.state {
         PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
@@ -718,12 +813,11 @@ fn run_flow(
         PrState::Open => {}
     }
 
-    if !gateway.merge_enabled() {
-        // Said first, so a caller who only wants the verdict learns now that no
-        // merge will follow, instead of after the whole wait.
-        gateway.note(&format!(
-            "merging on Forgejo is off ({FORGEJO_MERGE_KEY}): the checks are read and judged, nothing is merged"
-        ));
+    // Said first, so a caller who only wants the verdict learns now that no
+    // merge will follow, instead of after the whole wait. The opening re-reads
+    // already said it before their first pause.
+    if !paused && !gateway.merge_enabled() {
+        note_merging_off(gateway);
     }
     let mut announced = false;
     let mut reread_spent = false;
@@ -1983,9 +2077,18 @@ mod tests {
         signal: RefCell<Option<i32>>,
         signal_on_merge: Option<i32>,
         signal_on_pause: Option<i32>,
+        /// Raised during the view call of this number, from 1.
+        signal_on_view: Option<(u32, i32)>,
+        viewed: RefCell<u32>,
         merge_allowed: bool,
         /// What each view and merge call adds to the fake clock.
         call_cost: Duration,
+        jitter: f64,
+        /// The head asked about by each check read and each merge request.
+        checked: RefCell<Vec<String>>,
+        merged_heads: RefCell<Vec<String>>,
+        /// What each `waiting on` line was given as the time left.
+        deadlines: RefCell<Vec<Duration>>,
     }
 
     impl Script {
@@ -2005,8 +2108,14 @@ mod tests {
                 signal: RefCell::new(None),
                 signal_on_merge: None,
                 signal_on_pause: None,
+                signal_on_view: None,
+                viewed: RefCell::new(0),
                 merge_allowed: true,
                 call_cost: Duration::ZERO,
+                jitter: 0.0,
+                checked: RefCell::new(Vec::new()),
+                merged_heads: RefCell::new(Vec::new()),
+                deadlines: RefCell::new(Vec::new()),
             }
         }
     }
@@ -2014,6 +2123,12 @@ mod tests {
     impl Gateway for Script {
         fn view(&self) -> Result<PrView, String> {
             *self.clock.borrow_mut() += self.call_cost;
+            *self.viewed.borrow_mut() += 1;
+            if let Some((call, signal_number)) = self.signal_on_view {
+                if *self.viewed.borrow() == call {
+                    *self.signal.borrow_mut() = Some(signal_number);
+                }
+            }
             let mut views = self.views.borrow_mut();
             if views.len() > 1 {
                 views.remove(0)
@@ -2021,7 +2136,8 @@ mod tests {
                 views[0].clone()
             }
         }
-        fn checks(&self, _: &str) -> Result<Vec<Report>, String> {
+        fn checks(&self, sha: &str) -> Result<Vec<Report>, String> {
+            self.checked.borrow_mut().push(sha.into());
             let mut rounds = self.rounds.borrow_mut();
             if rounds.len() > 1 {
                 rounds.remove(0)
@@ -2032,7 +2148,8 @@ mod tests {
         fn merge_enabled(&self) -> bool {
             self.merge_allowed
         }
-        fn merge(&self, _: &str) -> MergeReply {
+        fn merge(&self, sha: &str) -> MergeReply {
+            self.merged_heads.borrow_mut().push(sha.into());
             *self.merges.borrow_mut() += 1;
             *self.clock.borrow_mut() += self.call_cost;
             if let Some(signal_number) = self.signal_on_merge {
@@ -2054,9 +2171,10 @@ mod tests {
             }
         }
         fn jitter(&self) -> f64 {
-            0.0
+            self.jitter
         }
-        fn clock_deadline(&self, _: Duration) -> String {
+        fn clock_deadline(&self, left: Duration) -> String {
+            self.deadlines.borrow_mut().push(left);
             "12:00:00+00:00".to_string()
         }
         fn rerun_command(&self) -> String {
@@ -2698,6 +2816,225 @@ mod tests {
             .contains("or the forge is still re-testing it"));
         assert_eq!(verdict.next, vec!["greengate ship".to_string()]);
         assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    fn dirty(sha: &str) -> Result<PrView, String> {
+        unmergeable(sha).map(|view| PrView {
+            merge_state: MergeState::Conflicted,
+            ..view
+        })
+    }
+
+    fn note_at(script: &Script, needle: &str) -> Option<usize> {
+        script
+            .notes
+            .borrow()
+            .iter()
+            .position(|note| note.contains(needle))
+    }
+
+    #[test]
+    fn a_first_read_not_mergeable_three_times_ends_12_with_both_next_lines() {
+        let script = Script::new(green(), vec![unmergeable(SHA)]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_REFUSED, "conflicting")
+        );
+        assert!(verdict.why.unwrap().contains("still re-testing it"));
+        assert_eq!(
+            verdict.next,
+            vec![
+                "greengate ship 7".to_string(),
+                "if it is a real conflict, rebase onto the base and push first".to_string(),
+            ]
+        );
+        assert_eq!(
+            *script.pauses.borrow(),
+            vec![Duration::from_secs(4), Duration::from_secs(6)]
+        );
+        assert!(script.checked.borrow().is_empty());
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_first_read_conflicting_and_dirty_ends_12_without_a_pause() {
+        let script = Script::new(green(), vec![dirty(SHA)]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_REFUSED, "conflicting")
+        );
+        assert!(script.pauses.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_new_head_on_a_re_read_is_the_one_checked_and_merged() {
+        let script = Script::new(
+            green(),
+            vec![
+                unmergeable(SHA),
+                open(OTHER_SHA),
+                open(OTHER_SHA),
+                merged_at(OTHER_SHA),
+            ],
+        );
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(*script.checked.borrow(), vec![OTHER_SHA.to_string()]);
+        assert_eq!(*script.merged_heads.borrow(), vec![OTHER_SHA.to_string()]);
+    }
+
+    #[test]
+    fn a_red_new_head_on_a_re_read_exits_10() {
+        let script = Script::new(
+            vec![Ok(vec![check("build", Outcome::Red)])],
+            vec![unmergeable(SHA), open(OTHER_SHA)],
+        );
+        assert_eq!(run_script(&script, 3600).exit, EXIT_RED);
+        assert_eq!(*script.checked.borrow(), vec![OTHER_SHA.to_string()]);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_re_read_showing_merged_or_closed_ends_without_reading_checks() {
+        let script = Script::new(green(), vec![unmergeable(SHA), merged_at(SHA)]);
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert!(script.checked.borrow().is_empty());
+        let closed = unmergeable(SHA).map(|view| PrView {
+            state: PrState::ClosedUnmerged,
+            ..view
+        });
+        let script = Script::new(green(), vec![unmergeable(SHA), closed]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "closed"));
+        assert!(script.checked.borrow().is_empty());
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn one_failed_re_read_is_noted_and_the_next_one_merges() {
+        let script = Script::new(
+            green(),
+            vec![
+                unmergeable(SHA),
+                Err("down".into()),
+                open(SHA),
+                open(SHA),
+                merged_at(SHA),
+            ],
+        );
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert!(note_at(&script, "pull request read failed (2/3): down").is_some());
+    }
+
+    #[test]
+    fn a_failed_last_re_read_ends_11_with_the_rerun_line() {
+        let script = Script::new(green(), vec![unmergeable(SHA), Err("down".into())]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
+        assert_eq!(
+            verdict.why.unwrap(),
+            "cannot re-read the pull request: down"
+        );
+        assert_eq!(verdict.next, vec!["greengate ship 7".to_string()]);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_signal_in_the_first_read_pause_ends_143() {
+        let mut script = Script::new(green(), vec![unmergeable(SHA)]);
+        script.signal_on_pause = Some(SIGTERM);
+        assert_eq!(run_script(&script, 3600).exit, 143);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_signal_during_the_last_first_read_ends_143_not_11_or_12() {
+        for last in [unmergeable(SHA), Err("killed".into())] {
+            let mut script = Script::new(green(), vec![unmergeable(SHA), unmergeable(SHA), last]);
+            script.signal_on_view = Some((3, SIGTERM));
+            assert_eq!(run_script(&script, 3600).exit, 143);
+            assert_eq!(*script.merges.borrow(), 0);
+        }
+    }
+
+    #[test]
+    fn a_signal_during_a_read_that_shows_merged_still_ends_0() {
+        let mut script = Script::new(green(), vec![unmergeable(SHA), merged_at(SHA)]);
+        script.signal_on_view = Some((2, SIGTERM));
+        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+    }
+
+    #[test]
+    fn wait_zero_still_reads_a_re_tested_pull_request_again() {
+        let script = Script::new(
+            green(),
+            vec![unmergeable(SHA), open(SHA), open(SHA), merged_at(SHA)],
+        );
+        assert_eq!(run_script(&script, 0).exit, EXIT_MERGED);
+        assert_eq!(*script.merges.borrow(), 1);
+        assert_eq!(*script.deadlines.borrow(), vec![Duration::ZERO]);
+    }
+
+    #[test]
+    fn the_waiting_line_gives_the_time_left_after_the_first_read_pauses() {
+        let script = Script::new(
+            green(),
+            vec![
+                unmergeable(SHA),
+                unmergeable(SHA),
+                open(SHA),
+                open(SHA),
+                merged_at(SHA),
+            ],
+        );
+        assert_eq!(run_script(&script, 540).exit, EXIT_MERGED);
+        assert_eq!(*script.deadlines.borrow(), vec![Duration::from_secs(530)]);
+        assert!(note_at(&script, "(530s left)").is_some());
+    }
+
+    #[test]
+    fn merging_off_is_said_once_before_the_first_retry() {
+        let mut script = Script::new(green(), vec![unmergeable(SHA), open(SHA)]);
+        script.merge_allowed = false;
+        run_script(&script, 3600);
+        let off = note_at(&script, "merging on Forgejo is off").unwrap();
+        assert!(off < note_at(&script, "retrying in").unwrap());
+        let said = script
+            .notes
+            .borrow()
+            .iter()
+            .filter(|note| note.contains("merging on Forgejo is off ("))
+            .count();
+        assert_eq!(said, 1);
+    }
+
+    #[test]
+    fn the_first_reads_and_the_merge_rounds_have_separate_budgets() {
+        for (jitter, total) in [(0.0, 20), (1.0, 30)] {
+            let mut script = Script::new(
+                green(),
+                vec![
+                    unmergeable(SHA),
+                    unmergeable(SHA),
+                    open(SHA),
+                    open(SHA),
+                    open(SHA),
+                    open(SHA),
+                    open(SHA),
+                    open(SHA),
+                    merged_at(SHA),
+                ],
+            );
+            script.jitter = jitter;
+            script.replies.borrow_mut().push_back(raced());
+            script.replies.borrow_mut().push_back(raced());
+            assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+            assert_eq!(*script.merged_heads.borrow(), vec![SHA.to_string(); 3]);
+            let pauses = script.pauses.borrow();
+            assert_eq!(pauses.len(), 4);
+            assert_eq!(pauses.iter().sum::<Duration>(), Duration::from_secs(total));
+        }
     }
 
     #[test]
