@@ -277,7 +277,7 @@ jobs:
           platform: x86_64-linux
           gates: ci-deps=./scripts/check-no-deps.sh
       - id: reuse_windows
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.windows.outputs.gates || '[]'), 'ci-windows-test') && !contains(fromJSON(steps.windows.outputs.gates || '[]'), 'pre-push-cargo-test') }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.windows.outputs.gates || '[]'), 'ci-windows-test') }}
         timeout-minutes: 1
         continue-on-error: true
         uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
