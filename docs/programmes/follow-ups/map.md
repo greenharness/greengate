@@ -118,3 +118,5 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 2026-12-21: filed f77 (afk, does `greengate ship` merge a green PR that loses a race with a sibling merge), a leftover of homelab t162.
 
 2026-12-21: f77 closed (greengate#803, merged 2026-12-21). Filed from its leftovers: f83 (renumbered from f80, which f346's fold also took; afk, does `ship`'s opening read wait for a Forgejo PR still being re-tested).
+
+2026-12-22: filed f85 (afk, `ship` requests a Forgejo merge while the required `CI green` aggregate is still pending, and counts 30 checks of 46), from homelab's agents-many-nodes Handoff (homelab PR 2402).
