@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f88-gofmt-check-passes-without-go
 repos: [greengate]
 adrs: []
@@ -77,8 +77,13 @@ the missing case defines no function and sets `PATH=/nonexistent` inside the scr
 | check | observed |
 |---|---|
 | new test on the old line | red: forgejo, `gofmt` missing, exit 0 |
-| new test on the new line | covered by the `ci_templates` run |
-| `cargo test -p greengate --test it ci_templates` | green |
-| host `gofmt`, `bash -e` and `sh -e` | formatted 0, unformatted 1, unparsable 2; off `PATH` 127 (`bash`) |
+| new test on the new line | both forges: missing 127, cannot parse 2, lists a file 1, clean 0 |
+| `cargo test -p greengate --test it ci_templates` | 23 passed, 0 failed |
+| host `gofmt`, `bash -e` and `sh -e` | formatted 0, unformatted 1, unparsable 2; off `PATH` 127 (`bash` and `sh`) |
+
+## Implementation review
+
+- implementation-review: approve-with-changes; Outcome rows, status and `sh` run fixed here; 84k, 40 s.
+- backend, platform, unix, lang:rust: approve, no findings; 65k, 57k, 46k, 42k; 81 s at most.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,platform,tui,unix body-sha=8717719e1bf8 -->
