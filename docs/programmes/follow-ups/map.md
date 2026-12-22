@@ -120,3 +120,5 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 2026-12-21: f77 closed (greengate#803, merged 2026-12-21). Filed from its leftovers: f83 (renumbered from f80, which f346's fold also took; afk, does `ship`'s opening read wait for a Forgejo PR still being re-tested).
 
 2026-12-22: filed f85 (afk, `ship` requests a Forgejo merge while the required `CI green` aggregate is still pending, and counts 30 checks of 46), from homelab's agents-many-nodes Handoff (homelab PR 2402).
+
+2026-12-22: f81 closed (greengate#815, merged 2026-12-21; docs only: the full workspace run on `3c8e0e7d2` failed 6 `slot_run::` tests at load ~350, all passing alone at 35/35; nothing points at f346's marked-block change). Filed f86 from its leftovers (afk: reproduce the six under induced load and give each a verdict, flake of f08/f09/f15's kind or a slot-queue defect).
