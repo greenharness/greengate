@@ -34,13 +34,46 @@ fn amont(slots: &Path, args: &[&str]) -> Command {
 
 /// The environment every run here shares, for the binary and for a `sh`
 /// parent that starts it (each is sandboxed by its caller).
+///
+/// The child also gets SIGHUP and SIGINT at their default. `nohup` ignores the
+/// first and a background job of a non-interactive shell the second, both are
+/// inherited, and `slot run` honours both (no parent watch, no SIGINT stop), so
+/// without this the launcher of `cargo test` changes what the tests see (f86).
 fn configure(cmd: &mut Command, slots: &Path) {
+    default_signals(cmd);
     cmd.current_dir(crate::common::sandbox().join("cwd"))
         .env_remove("GREENHARNESS_HOST_SLOT")
         .env("GREENHARNESS_SLOT_DIR", slots)
         .env("GREENGATE_HOST_SLOTS", "1")
         // Pinned so every width and cap here is the same on any host.
         .env("GREENGATE_HOST_CORES", cores().to_string());
+}
+
+/// Put SIGHUP and SIGINT back to their default in the child, whatever this
+/// process inherited. A test that wants one ignored says `trap ''` in its own
+/// `sh`, which runs after. `sh` ignores SIGINT again for a `&` job (POSIX XCU
+/// 2.11), so no test may send SIGINT to a run started by [`start_parent_with`].
+fn default_signals(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIG_DFL: usize = 0;
+    const SIG_ERR: usize = usize::MAX;
+    // SAFETY: between fork and exec the closure only calls `signal`, which is
+    // async-signal-safe, and reads `errno`; it allocates nothing.
+    unsafe {
+        cmd.pre_exec(|| {
+            for sig in [SIGHUP, SIGINT] {
+                if signal(sig, SIG_DFL) == SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
 }
 
 fn spawn(slots: &Path, args: &[&str]) -> Child {
@@ -1057,11 +1090,14 @@ fn alive(pid: &str) -> bool {
         .success()
 }
 
-/// Poll `ready` until it holds, within 10 s.
-fn within_10s(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// Poll `ready` until it holds, within 30 s, the bound [`until_held`] gives the
+/// same states. The slowest wait of 5 full-suite runs at load up to 360 took
+/// 1.6 s. One earlier run at load 350 still passed 10 s here (f86, cause
+/// inferred as load, not reproduced).
+fn within_30s(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !ready() {
-        assert!(Instant::now() < deadline, "not within 10 s: {what}");
+        assert!(Instant::now() < deadline, "not within 30 s: {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -1186,23 +1222,23 @@ fn held_under_parent_with(
     let release = slots.join("release-command");
     let parent = start_parent_with(slots, prefix, command_prefix, &pid_file, &release);
     reaper.add(&parent.run_pid);
-    within_10s("the slot is held", || {
+    within_30s("the slot is held", || {
         slots_json(slots).contains("\"held\":1")
     });
-    within_10s("the command wrote its pid", || pid_in(&pid_file).is_some());
+    within_30s("the command wrote its pid", || pid_in(&pid_file).is_some());
     let command_pid = pid_in(&pid_file).expect("pid");
     reaper.add(&command_pid);
     (parent, command_pid, release)
 }
 
 fn held_run_is_gone(slots: &Path, run_pid: &str, command_pid: &str) {
-    within_10s("the run and its command are gone", || {
+    within_30s("the run and its command are gone", || {
         !alive(run_pid) && !alive(command_pid)
     });
-    within_10s("the slot is free", || {
+    within_30s("the slot is free", || {
         slots_json(slots).contains("\"held\":0")
     });
-    within_10s("one released row", || journal_rows(slots, "released") == 1);
+    within_30s("one released row", || journal_rows(slots, "released") == 1);
     assert_eq!(journal_rows(slots, "released"), 1);
 }
 
@@ -1231,11 +1267,11 @@ fn a_waiting_run_leaves_the_line_with_its_parent() {
     reaper.add(&parent.run_pid);
     until_waiting(&slots, 1);
     parent.kill();
-    within_10s("the waiter left the line", || {
+    within_30s("the waiter left the line", || {
         slots_json(&slots).contains("\"waiting\":0")
     });
-    within_10s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
-    within_10s("the run exited", || !alive(&parent.run_pid));
+    within_30s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
+    within_30s("the run exited", || !alive(&parent.run_pid));
     assert_eq!(journal_rows(&slots, "orphaned"), 1);
     assert!(!marker.exists(), "the orphaned waiter ran its command");
     std::fs::write(&release_holder, "").expect("release the holder");
@@ -1278,11 +1314,11 @@ fn a_signalled_run_stops_its_command_and_frees_its_place() {
     reaper.add(&waiting.run_pid);
     until_waiting(&slots, 1);
     signal("-TERM", &waiting.run_pid);
-    within_10s("the waiter left the line", || {
+    within_30s("the waiter left the line", || {
         slots_json(&slots).contains("\"waiting\":0")
     });
-    within_10s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
-    within_10s("the run exited", || !alive(&waiting.run_pid));
+    within_30s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
+    within_30s("the run exited", || !alive(&waiting.run_pid));
     assert!(!marker.exists(), "the signalled waiter ran its command");
     std::fs::write(&release_holder, "").expect("release the holder");
     let holder = holder.wait_with_output().expect("holder");
@@ -1323,8 +1359,8 @@ fn a_nohup_run_outlives_its_parent() {
     }
     assert!(alive(&parent.run_pid) && alive(&command_pid));
     std::fs::write(&release, "").expect("release the command");
-    within_10s("the run ended", || !alive(&parent.run_pid));
-    within_10s("the slot is free", || {
+    within_30s("the run ended", || !alive(&parent.run_pid));
+    within_30s("the slot is free", || {
         slots_json(&slots).contains("\"held\":0")
     });
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
@@ -1720,8 +1756,10 @@ fn a_commands_own_75_prints_no_rerun_line() {
 fn a_signal_while_queued_exits_130_or_143_with_the_rerun_line() {
     for (name, code, state) in [("-INT", 130, "stopped"), ("-TERM", 143, "stopped")] {
         let slots = slot_dir("queued-signal");
-        let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "6"]);
-        until_held(&slots);
+        // Held until released, never for a guessed time: the holder must
+        // outlast the waiter however slow the host is (f86).
+        let release_holder = slots.join("release-holder");
+        let (holder, _release) = hold_the_slot(&slots, &release_holder);
         let waiter = spawn(&slots, &["slot", "run", "--json", "--", "true"]);
         until_waiting(&slots, 1);
         signal(name, &waiter.id().to_string());
@@ -1742,8 +1780,9 @@ fn a_signal_while_queued_exits_130_or_143_with_the_rerun_line() {
             slots_json(&slots).contains("\"held\":1"),
             "the holder keeps its slot"
         );
-        let _ = holder.kill(); // best-effort: stop the holder
-        let _ = holder.wait(); // best-effort: reap the holder
+        std::fs::write(&release_holder, "").expect("release the holder");
+        let holder = holder.wait_with_output().expect("holder");
+        assert_eq!(holder.status.code(), Some(0), "{}", text(&holder));
         let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
     }
 }
@@ -1758,7 +1797,7 @@ fn sigint_after_admission_is_not_a_stopped_wait() {
     let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
     let run = spawn(&slots, &["slot", "run", "--", "sh", "-c", &script]);
     until_held(&slots);
-    within_10s("the command wrote its pid", || pid_in(&pid_file).is_some());
+    within_30s("the command wrote its pid", || pid_in(&pid_file).is_some());
     signal("-INT", &run.id().to_string());
     let out = run.wait_with_output().expect("run");
     assert_eq!(out.status.signal(), Some(2), "{}", text(&out));
@@ -1789,4 +1828,40 @@ fn an_ignored_sigint_stays_ignored_for_the_command() {
     let out = cmd.arg("-c").arg(script).output().expect("sh");
     assert!(text(&out).contains("survived"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// [`configure`] gives a child its default signals even when this process
+/// ignores them. The test re-runs itself under `trap '' HUP INT`, so it fails
+/// without the reset however `cargo test` was started.
+#[test]
+fn a_configured_child_gets_default_signals() {
+    use std::os::unix::process::ExitStatusExt;
+    const NAME: &str = "slot_run::a_configured_child_gets_default_signals";
+    const INNER: &str = "GREENGATE_TEST_IGNORED_SIGNALS";
+    if std::env::var_os(INNER).is_some() {
+        let slots = slot_dir("default-signals");
+        for (name, number) in [("HUP", 1), ("INT", 2)] {
+            let mut cmd = Command::new("sh");
+            crate::common::sandbox_env(&mut cmd);
+            configure(&mut cmd, &slots);
+            let out = cmd
+                .args(["-c", &format!("kill -{name} $$; echo survived")])
+                .output()
+                .expect("sh");
+            assert_eq!(out.status.signal(), Some(number), "{name}: {}", text(&out));
+        }
+        let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+        return;
+    }
+    let out = Command::new("sh")
+        .args(["-c", "trap '' HUP INT; exec \"$0\" --exact \"$1\""])
+        .arg(std::env::current_exe().expect("this test binary"))
+        .arg(NAME)
+        .env(INNER, "1")
+        .output()
+        .expect("sh");
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    // A filter that matches nothing also exits 0.
+    assert!(said.contains("1 passed"), "{said}");
 }
