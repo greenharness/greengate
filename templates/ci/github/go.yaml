@@ -115,7 +115,7 @@ jobs:
           workflow: ${{ steps.gate.outputs.workflow }}
           job: ${{ github.job }}
           gates: ${{ steps.gate.outputs.line }}
-      - run: test -z "$(gofmt -l .)" # pre-commit-gofmt
+      - run: out=$(gofmt -l .) && test -z "$out" # pre-commit-gofmt
         if: ${{ steps.reuse.outputs.reused != 'true' }}
       - run: go vet ./... # pre-commit-go-vet
         if: ${{ steps.reuse.outputs.reused != 'true' }}

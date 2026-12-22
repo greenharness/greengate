@@ -1760,7 +1760,7 @@ fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
             );
             let run = run.split(" # ").next().unwrap().trim_end();
             let run = match run {
-                "test -z \"$(gofmt -l .)\"" => "gofmt -l .",
+                "out=$(gofmt -l .) && test -z \"$out\"" => "gofmt -l .",
                 other => other,
             };
             assert!(commands.contains(run), "{lang}: {run} is not in {commands}");
@@ -1804,4 +1804,38 @@ fn the_gate_step_names_the_tool_versions_and_the_renamed_workflow() {
     // A version nobody could read matches no other run.
     assert_ne!(line_for("return 1", "1"), line_for("return 1", "2"));
     let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+/// A missing `gofmt` writes nothing to stdout, so `test -z "$(gofmt -l .)"`
+/// passed on a runner without Go (f88).
+#[cfg(unix)]
+#[test]
+fn the_go_format_step_fails_when_gofmt_cannot_run() {
+    // Shell functions, not stub files: a file executed right after it is
+    // written can be busy under a parallel test's fork.
+    let stub = |body: &str| format!("gofmt() {{ [ \"$*\" = '-l .' ] || return 64; {body}; }}\n");
+    // Not an empty PATH: that searches the current directory.
+    let cases = [
+        ("missing", "PATH=/nonexistent\n".to_string(), 127),
+        ("cannot parse", stub("return 2"), 2),
+        ("lists a file", stub("echo a.go"), 1),
+        ("clean", stub("return 0"), 0),
+    ];
+    for forge in ["forgejo", "github"] {
+        let text = lang_template(forge, "go");
+        let runs: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("      - run: "))
+            .filter_map(|l| l.trim_end().strip_suffix(" # pre-commit-gofmt"))
+            .collect();
+        assert_eq!(runs.len(), 1, "{forge}: {runs:?}");
+        for (case, setup, want) in &cases {
+            let status = std::process::Command::new("bash")
+                .args(["--noprofile", "--norc", "-e", "-c"])
+                .arg(format!("{setup}{}", runs[0]))
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(*want), "{forge}, gofmt {case}");
+        }
+    }
 }

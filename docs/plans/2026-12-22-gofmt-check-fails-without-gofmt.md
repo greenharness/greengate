@@ -57,7 +57,7 @@ unparsable `.go` file, including a fixture under `testdata/`, now fails the step
 
 ## Phases
 
-- [ ] Phase 1: the line in `templates/ci/forgejo/go.yaml` and `templates/ci/github/go.yaml`; in `crates/greengate/tests/it/ci_templates.rs`, the string mapping of the reuse test and one new test; the table row in `docs/ci.md`; the fragment `changes/f88-gofmt-check.md`, which tells a repository that copied a go template to replace its gofmt step's command with `out=$(gofmt -l .) && test -z "$out"`; the ticket `docs/programmes/follow-ups/f88-gofmt-check-passes-without-go.md` closed.
+- [x] Phase 1: the line in `templates/ci/forgejo/go.yaml` and `templates/ci/github/go.yaml`; in `crates/greengate/tests/it/ci_templates.rs`, the string mapping of the reuse test and one new test; the table row in `docs/ci.md`; the fragment `changes/f88-gofmt-check.md`, which tells a repository that copied a go template to replace its gofmt step's command with `out=$(gofmt -l .) && test -z "$out"`; the ticket `docs/programmes/follow-ups/f88-gofmt-check-passes-without-go.md` closed.
 
 ## Verification
 
@@ -71,5 +71,14 @@ unparsable `.go` file, including a fixture under `testdata/`, now fails the step
 The new test, `#[cfg(unix)]` (CI runs `cargo test` on Windows), takes from each template the one `- run: ` line marked `# pre-commit-gofmt` (none or two fails), stubs `gofmt` as a shell
 function (a freshly written stub can be busy under a parallel fork), and for
 the missing case defines no function and sets `PATH=/nonexistent` inside the script. The other stubs return 64 unless their arguments are `-l .`. Exact exit codes, with forge and case in each message: missing 127; exit 2 (stub prints nothing) 2; lists a file (stub prints a name, returns 0) 1; clean 0.
+
+## Outcome
+
+| check | observed |
+|---|---|
+| new test on the old line | red: forgejo, `gofmt` missing, exit 0 |
+| new test on the new line | covered by the `ci_templates` run |
+| `cargo test -p greengate --test it ci_templates` | green |
+| host `gofmt`, `bash -e` and `sh -e` | formatted 0, unformatted 1, unparsable 2; off `PATH` 127 (`bash`) |
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,platform,tui,unix body-sha=8717719e1bf8 -->
