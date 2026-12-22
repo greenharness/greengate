@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 156abbbf7b29b06f53b9ecfc34d781f29d3344f9
+tree 9b17a1c3501f7d93a3559cce04f08d5a72d91027
+canon e02d97a44294280683b069a888dd217d73407ec4
+patch 8a7fa555cdc1be7f58abae4877ba0bb1b5a8189e
+plan docs/plans/2026-12-22-slot-run-tests-own-signals.md f226849ac35507c702751b0e46955cd278f97991c9785bed010b91139d38a6e3
+review reviewed 50a8792cbf936d7469973a9d20e2abfd5ddf78590468a7a4a62bf15ca8f9ee27
+code-review lang:rust carried b73a48f8d3f94c2da18f1a0d2beb92b6bec41ea6d35423f0da3e92a8e7e05af4
+code-review unix carried b73a48f8d3f94c2da18f1a0d2beb92b6bec41ea6d35423f0da3e92a8e7e05af4
+preview not-required
+producer greenbelay 6.35.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAPiRPrz20wDJPwWOmhtWwawQsUloB8gfB1PWc0tMBkq
+JljGFI/vty12F44OJW2jCxizs4UfHneTu1f1jTtOh1CA==
+-----END SSH SIGNATURE-----
