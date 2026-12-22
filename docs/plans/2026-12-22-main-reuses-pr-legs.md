@@ -162,6 +162,12 @@ The annotations on the pull request and the reused leg on main are observed
 after the push; they are recorded in the ticket
 `decisions:follow-ups/f341-greengate-ci-and-templates-reuse`.
 
+## Decision log
+- Adding a label while opening a pull request starts a second CI run that
+  cancels the first; its cancelled checks stay on that head. On run
+  50972066817 (head dc9b2d3b) every leg passed and recorded, and nothing was
+  signed. decided-by: agent (ADR-0080): this note is the new head.
+
 ## Implementation review
 - implementation-review (opus): approve-with-changes, delta and confirming delta too; findings fixed. 149k 174 s, 71k 59 s, 29k 22 s.
 - implementation-review, deliberate: a matrix record's platform expression is not asserted (low test gap, after the last delta).
