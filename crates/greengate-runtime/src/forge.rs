@@ -184,10 +184,26 @@ fn api_url(host: &str, repo: &str, tail: &str) -> String {
     format!("https://{host}/api/v1/repos/{repo}/{tail}")
 }
 
-/// Combined commit status of `sha` on Forgejo.
-pub fn forgejo_status_argv(host: &str, repo: &str, sha: &str, netrc_file: &str) -> Vec<String> {
+/// Statuses per page asked of Forgejo's combined status; Forgejo caps a page
+/// at its own maximum and answers a default of 30 when no page is named.
+pub const FORGEJO_STATUS_PAGE_SIZE: usize = 50;
+
+/// One page (from 1) of the combined commit status of `sha` on Forgejo. The
+/// endpoint pages its statuses and ignores `limit` without `page`, so a head
+/// with more contexts than one page needs every page read.
+pub fn forgejo_status_argv(
+    host: &str,
+    repo: &str,
+    sha: &str,
+    page: usize,
+    netrc_file: &str,
+) -> Vec<String> {
     let mut argv = curl_base(netrc_file);
-    argv.push(api_url(host, repo, &format!("commits/{sha}/status")));
+    argv.push(api_url(
+        host,
+        repo,
+        &format!("commits/{sha}/status?page={page}&limit={FORGEJO_STATUS_PAGE_SIZE}"),
+    ));
     argv
 }
 
@@ -502,7 +518,7 @@ mod tests {
             gh_checks_argv("a/b", "abc123"),
             gh_pr_view_argv("a/b", 7),
             gh_merge_argv("a/b", 7, "abc123"),
-            forgejo_status_argv("git.example.org", "a/b", "abc123", netrc),
+            forgejo_status_argv("git.example.org", "a/b", "abc123", 1, netrc),
             forgejo_pr_view_argv("git.example.org", "a/b", 7, netrc),
             forgejo_merge_argv("git.example.org", "a/b", 7, netrc),
         ];

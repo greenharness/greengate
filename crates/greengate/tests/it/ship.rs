@@ -59,7 +59,11 @@ case "$*" in
     echo "curl: (22) The requested URL returned error: 409" >&2; exit 22
   fi
   touch "$state_dir/merged"; exit 0 ;;
-*/status|*/status\ *) cat "$state_dir/checks" ;;
+*/status\?*)
+  page=$(echo "$*" | sed -n 's/.*[?&]page=\([0-9]*\).*/\1/p')
+  if [ "$page" = 1 ] || [ -z "$page" ]; then cat "$state_dir/checks"
+  elif [ -f "$state_dir/checks.$page" ]; then cat "$state_dir/checks.$page"
+  else echo '{"state":"pending","statuses":[]}'; fi ;;
 */pulls\?*) cat "$state_dir/pulls" ;;
 */pulls/*)
   if [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
@@ -516,7 +520,7 @@ fn a_forgejo_remote_with_the_gate_unset_reads_the_checks_then_refuses_only_the_m
         "{stderr}"
     );
     let calls = fixture.calls();
-    assert!(calls.iter().any(|c| c.ends_with("/status")), "{calls:?}");
+    assert!(calls.iter().any(|c| c.contains("/status?")), "{calls:?}");
     assert!(fixture.merge_calls().is_empty(), "{calls:?}");
 }
 
@@ -868,4 +872,25 @@ fn a_failed_branch_list_call_on_forgejo_stays_exit_1() {
     let output = command.output().expect("run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_forgejo_aggregate_on_a_later_status_page_holds_the_merge_while_pending() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state(
+        "checks.2",
+        "{\"state\":\"pending\",\"statuses\":[{\"context\":\"PR Validation / CI green (pull_request)\",\"status\":\"pending\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}",
+    );
+    let mut command = fixture.command(&["7", "--wait", "0"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+    let calls = fixture.calls();
+    assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
 }
