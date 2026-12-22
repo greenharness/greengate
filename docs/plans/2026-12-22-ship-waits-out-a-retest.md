@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f83-ship-opening-read-retest
 repos: [greengate]
 adrs: [ADR-0030]
@@ -11,7 +11,7 @@ plan-id: p-01MAEFP5SWZFX43RF3YP0D9H4S
 ## Review panel
 
 👉 **Decide:** none (programme ticket)
-📍 greengate · 2 phases · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet), codex.
+📍 greengate · 2 phases · next: merge. Panel: backend, lang:rust, tui, unix (sonnet), codex.
 **Changed by review:** GitHub DIRTY stays immediate; a failed third read exits 11; zero-checks change dropped.
 **Verdicts:** round 2: 1 approve, 3 approve-with-changes; codex approve-with-changes; carried findings listed below the body.
 📄 Full reviews: [reviews](2026-12-22-ship-waits-out-a-retest.reviews.md)
@@ -75,32 +75,43 @@ judged, or to GitHub's `DIRTY` handling.
 
 ## Phases
 
-- [ ] Phase 1 — re-read at the first read, with unit tests and an end-to-end
+- [x] Phase 1 — re-read at the first read, with unit tests and an end-to-end
   test whose fake `curl` answers `mergeable: false` first and true after:
   `crates/greengate-runtime/src/ship_run.rs`, `crates/greengate/tests/it/ship.rs`
-- [ ] Phase 2 — say the wait (also in the caller-timeout advice), add the release note, close the ticket:
+- [x] Phase 2 — say the wait (also in the caller-timeout advice), add the release note, close the ticket:
   `docs/ship.md`, `changes/f83-ship-rereads-a-retested-pr.md`,
   `docs/programmes/follow-ups/f83-ship-opening-read-retest.md`
 
 ## Verification
 
-| input | expected |
-|---|---|
-| end-to-end test on the unfixed code | exit 12 `conflicting` (the ticket's answer) |
-| same test after the fix | exit 0, one merge pinned to the judged head, the note on stderr |
-| unit: 3 not-mergeable first reads | exit 12, no merge request, 2 pauses, both `next:` lines |
-| unit: first read `DIRTY` | exit 12, no pause |
-| unit: re-read shows a new head / merged / closed | new head judged / exit 0 / exit 12 `closed` |
-| unit: one failed re-read, then mergeable | judged and merged |
-| unit: not mergeable, then both re-reads fail | exit 11 `unreadable`, no merge request |
-| unit: signal in the first-read pause | exit 143, no merge request |
-| unit: `--wait 0`, not mergeable then clear, green | exit 0, one merge request |
-| unit: first-read pause, then checks | `waiting on` shows `--wait` minus elapsed |
-| `greengate` and `greengate-runtime` tests, clippy | pass |
+| input | expected | actual |
+|---|---|---|
+| end-to-end test on the unfixed code | exit 12 `conflicting` (the ticket's answer) | exit 12, `why: the pull request has a merge conflict` |
+| same test after the fix | exit 0, one merge pinned to the judged head, the note on stderr | exit 0, one merge request, `not mergeable (2/3)` on stderr |
+| unit: 3 not-mergeable first reads | exit 12, no merge request, 2 pauses, both `next:` lines | passed: exit 12, both `next:` lines, pauses 4 s and 6 s at jitter 0 |
+| unit: first read `DIRTY` | exit 12, no pause | passed: exit 12, no pause |
+| unit: re-read shows a new head / merged / closed | new head judged / exit 0 / exit 12 `closed` | passed, checks and merge got the new head; red new head exits 10 |
+| unit: one failed re-read, then mergeable | judged and merged | passed, `(2/3)` failure noted |
+| unit: not mergeable, then both re-reads fail | exit 11 `unreadable`, no merge request | passed: exit 11, `next:` rerun line |
+| unit: signal in the first-read pause | exit 143, no merge request | passed: exit 143 |
+| unit: `--wait 0`, not mergeable then clear, green | exit 0, one merge request | passed |
+| unit: first-read pause, then checks | `waiting on` shows `--wait` minus elapsed | passed: 530 s given and printed |
+| `greengate` and `greengate-runtime` tests, clippy | pass | passed: `ship::` unit and end-to-end tests, clippy `-D warnings` |
+| unit: signal during a first read | exit 143; a read showing merged exits 0 | passed |
+| unit: merging off; both retry budgets | note first; 20 s and 30 s of pauses | passed |
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes, then Delta the same; timeout wording fixed, plan records closed here. 153k, 102 s.
+- backend (sonnet): approve-with-changes, then approve; signal in last read, timeout wording, holds-until fixed. 96k.
+- lang:rust (sonnet): approve-with-changes, then approve; exit moved into helper, one why sentence. 84k.
+- unix (sonnet): approve-with-changes, then approve; signal in last read fixed. 88k.
 
 ## Decision log
 
 - 2026-12-22: no new ADR. ADR-0030 bounds merge rounds and requests; these are
   reads before any request, with the same count and pauses.
+- 2026-12-22: implemented by hand: relais refused the run (`native_unpriced`,
+  no price for claude-sonnet-5-6 in `machine.toml`).
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix,codex body-sha=c7c265a9c070 -->
