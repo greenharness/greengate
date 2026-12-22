@@ -61,7 +61,9 @@ case "$*" in
   touch "$state_dir/merged"; exit 0 ;;
 */status\?*)
   page=$(echo "$*" | sed -n 's/.*[?&]page=\([0-9]*\).*/\1/p')
-  if [ "$page" = 1 ] || [ -z "$page" ]; then cat "$state_dir/checks"
+  if [ -f "$state_dir/checks.endless" ] && [ "$page" -gt 1 ]; then
+    echo "{\"statuses\":[{\"context\":\"c$page\",\"status\":\"success\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}"
+  elif [ "$page" = 1 ] || [ -z "$page" ]; then cat "$state_dir/checks"
   elif [ -f "$state_dir/checks.$page" ]; then cat "$state_dir/checks.$page"
   else echo '{"state":"pending","statuses":[]}'; fi ;;
 */pulls\?*) cat "$state_dir/pulls" ;;
@@ -889,8 +891,29 @@ fn a_forgejo_aggregate_on_a_later_status_page_holds_the_merge_while_pending() {
     command.env("HOME", &home);
     let output = command.output().expect("run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(output.status.code(), Some(75), "{stderr}");
+    assert!(
+        stderr.contains("PR Validation / CI green (pull_request)"),
+        "{stderr}"
+    );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
     let calls = fixture.calls();
     assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
+}
+
+#[test]
+fn a_forgejo_head_whose_status_pages_never_end_is_unreadable_and_never_merges() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("checks.endless", "");
+    let mut command = fixture.command(&["7", "--wait", "0"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("read failed"), "{stderr}");
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
