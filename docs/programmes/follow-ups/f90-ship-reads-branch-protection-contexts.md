@@ -24,3 +24,9 @@ A test with a fake `curl` whose branch protection lists a required context that 
 ## Done when
 
 `ship` does not request a merge while a required context from the branch protection is absent or pending, and exits 12 only on a refusal that remains after every required context has posted success.
+
+## Handoff
+
+held: relais refuses every native run that routes to `sonnet` (`native_unpriced`): this machine's relais config has no `[[pricing.models]]` entry for `claude-sonnet-5-6`, and only the person edits that file.
+
+2026-12-22: the commands are in relais follow-ups f296 (`hitl`); relais f295 (`afk`) removes the need once released and installed. Either one lifts this hold. No code is written. The reviewed plan and the full handoff are on the branch `prog/follow-ups/f90-ship-reads-branch-protection-contexts` (`3b128a1f0`). The disk shortage that handoff names has passed (35 GB free). To continue, from the greengate checkout: `relais programme relaunch follow-ups f90-ship-reads-branch-protection-contexts`.
