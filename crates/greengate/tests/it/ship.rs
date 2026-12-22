@@ -68,7 +68,10 @@ case "$*" in
   else echo '{"state":"pending","statuses":[]}'; fi ;;
 */pulls\?*) cat "$state_dir/pulls" ;;
 */pulls/*)
-  if [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
+  if [ -f "$state_dir/view.1" ]; then
+    cat "$state_dir/view.1"; rm "$state_dir/view.1"
+    [ ! -f "$state_dir/view.2" ] || mv "$state_dir/view.2" "$state_dir/view.1"
+  elif [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
 *) exit 9 ;;
 esac
 "#;
@@ -473,6 +476,35 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
     let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
     assert!(calls.contains(&body), "{calls:?}");
     assert!(!calls.join("\n").contains(TOKEN));
+}
+
+#[test]
+fn a_forgejo_pr_still_being_re_tested_at_the_first_read_merges_with_no_push() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    let re_testing = format!(
+        "{{\"state\":\"open\",\"merged\":false,\"mergeable\":false,\"head\":{{\"sha\":\"{HEAD}\"}}}}"
+    );
+    // The opening read and the first re-read; every later read is mergeable.
+    fixture.state("view.1", &re_testing);
+    fixture.state("view.2", &re_testing);
+    let mut command = fixture.command(&["7"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    assert!(
+        stderr.contains("not mergeable (2/3), forge may be re-testing; retrying in"),
+        "{stderr}"
+    );
+    assert_eq!(fixture.merge_calls().len(), 1, "{:?}", fixture.calls());
+    let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
+    assert!(fixture.calls().contains(&body), "{:?}", fixture.calls());
 }
 
 #[test]
