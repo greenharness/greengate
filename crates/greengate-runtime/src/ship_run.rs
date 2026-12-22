@@ -949,6 +949,17 @@ pub(crate) enum Exec {
 }
 
 pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
+    exec_within(program, args, stdin, dir, call_deadline())
+}
+
+/// [`exec`] with its own deadline, for a read of several calls that share one.
+fn exec_within(
+    program: &str,
+    args: &[String],
+    stdin: Stdin<'_>,
+    dir: Option<&Path>,
+    deadline: Duration,
+) -> Exec {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -959,7 +970,7 @@ pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option
         command.current_dir(dir);
     }
     let limits = Limits {
-        deadline: call_deadline(),
+        deadline,
         max_stream_bytes: MAX_STREAM_BYTES,
     };
     match run(&mut command, stdin, limits) {
@@ -1056,6 +1067,15 @@ impl CliGateway {
     }
 
     fn read_ok(&self, program: &str, argv: &[String]) -> Result<String, String> {
+        self.read_ok_within(program, argv, call_deadline())
+    }
+
+    fn read_ok_within(
+        &self,
+        program: &str,
+        argv: &[String],
+        deadline: Duration,
+    ) -> Result<String, String> {
         let hinted = |error: String| {
             with_cert_hint(
                 error,
@@ -1063,7 +1083,7 @@ impl CliGateway {
                 self.client_cert.is_some(),
             )
         };
-        match exec(program, argv, Stdin::Null, None) {
+        match exec_within(program, argv, Stdin::Null, None, deadline) {
             Exec::Done {
                 success: true,
                 stdout,
@@ -1129,6 +1149,50 @@ pub(crate) fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> 
     }
 }
 
+/// Pages read before a Forgejo head's statuses are called unreadable.
+const FORGEJO_STATUS_MAX_PAGES: usize = 40;
+
+impl CliGateway {
+    /// Every status of a Forgejo head: the combined status is paged, so a
+    /// head with more contexts than a page (an aggregate posted last among
+    /// them) is read page by page until one comes back empty or repeats.
+    fn forgejo_checks(&self, head_sha: &str) -> Result<Vec<Report>, String> {
+        let mut records: Vec<CheckRecord> = Vec::new();
+        // One call's time for the whole read, so paging never outlasts the
+        // 25 s the verb's deadline arithmetic allows a checks read.
+        let started = Instant::now();
+        for page in 1..=FORGEJO_STATUS_MAX_PAGES {
+            let remaining = call_deadline().saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "Forgejo statuses of {head_sha} took too long to read"
+                ));
+            }
+            let text = self.read_ok_within(
+                "curl",
+                &self.with_client_cert(forge::forgejo_status_argv(
+                    &self.remote.host,
+                    &self.remote.repo,
+                    head_sha,
+                    page,
+                    &self.netrc,
+                )),
+                remaining,
+            )?;
+            let got = forge::parse_forgejo_status(&text).map_err(|e| e.to_string())?;
+            let fresh: Vec<CheckRecord> =
+                got.into_iter().filter(|r| !records.contains(r)).collect();
+            if fresh.is_empty() {
+                return Ok(forgejo_reports(&records));
+            }
+            records.extend(fresh);
+        }
+        Err(format!(
+            "Forgejo statuses of {head_sha} run past {FORGEJO_STATUS_MAX_PAGES} pages"
+        ))
+    }
+}
+
 impl Gateway for CliGateway {
     fn view(&self) -> Result<PrView, String> {
         let text = match self.remote.kind {
@@ -1157,20 +1221,7 @@ impl Gateway for CliGateway {
                     .map(|records| github_reports(&records))
                     .map_err(|e| e.to_string())
             }
-            ForgeKind::Forgejo => {
-                let text = self.read_ok(
-                    "curl",
-                    &self.with_client_cert(forge::forgejo_status_argv(
-                        &self.remote.host,
-                        &self.remote.repo,
-                        head_sha,
-                        &self.netrc,
-                    )),
-                )?;
-                forge::parse_forgejo_status(&text)
-                    .map(|records| forgejo_reports(&records))
-                    .map_err(|e| e.to_string())
-            }
+            ForgeKind::Forgejo => self.forgejo_checks(head_sha),
         }
     }
 
