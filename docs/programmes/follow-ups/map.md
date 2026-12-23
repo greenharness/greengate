@@ -107,6 +107,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-23: grey-tent-outside-load-starves-host-slots-2-and-3 closed (greengate#856, merged 2026-12-23; no code change). Decided-by: agent (ADR-0080): take its recommendation, a floor of 2 holders with a memory guard. Filed exact-plow (afk: build it, with a `git config` off switch), obtuse-zephyr (afk: journal CPU busy share, memory pressure and CPU speed limit in `waits.jsonl`) and tidal-mirror (afk: why `CPU_Speed_Limit` read 51 to 53 on AC power).
 
+2026-12-23: fast-ocean closed (greengate#859, merged 2026-12-23 as `557a6d461`; unreleased): `land --tag v<x>` refuses as `TagLine::Unreadable` when git does not answer the release line's ref lookup (any exit other than 0 or 1, a timeout, or git not running); a missing default ref still passes, and an unanswered `<remote>/HEAD` refuses even when `<remote>/main` reads. Decided-by: agent (ADR-0080). Filed lyric-button (afk: confirm the `hooks (macos-latest)` job on `557a6d461`, which GitHub cancelled before a runner took it and never ran on any push).
+
 ## Not yet specified
 
 (none)
