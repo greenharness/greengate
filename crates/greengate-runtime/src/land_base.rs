@@ -374,7 +374,7 @@ fn run_git_with(
     stdin: Option<&[u8]>,
     deadline: Instant,
 ) -> Ran {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::process::Stdio;
     if deadline <= Instant::now() {
         return Ran::TimedOut;
