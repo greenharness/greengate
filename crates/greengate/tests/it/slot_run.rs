@@ -767,6 +767,7 @@ fn a_now_command_is_bounded_too() {
 fn as_session(slots: &Path, session: &str, args: &[&str]) -> Command {
     let mut cmd = amont(slots, args);
     cmd.env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("GREENLIFT_SESSION_ID")
         .env_remove("RELAIS_SESSION_ID")
         .env_remove("CLAUDE_SESSION_ID")
         .env("CLAUDE_CODE_SESSION_ID", session);

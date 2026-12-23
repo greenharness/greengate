@@ -2624,7 +2624,7 @@ mod tests {
             ),
             (
                 Refused::NoSession,
-                "CLAUDE_CODE_SESSION_ID, RELAIS_SESSION_ID or CLAUDE_SESSION_ID",
+                "CLAUDE_CODE_SESSION_ID, GREENLIFT_SESSION_ID, RELAIS_SESSION_ID or CLAUDE_SESSION_ID",
             ),
             (
                 Refused::NoReason,

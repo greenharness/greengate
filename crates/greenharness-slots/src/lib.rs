@@ -449,15 +449,17 @@ impl Holder {
 }
 
 /// The agent session this process runs for: Claude Code's
-/// `CLAUDE_CODE_SESSION_ID`, else relais's `RELAIS_SESSION_ID`, else the
-/// older `CLAUDE_SESSION_ID`; empty when none is set.
+/// `CLAUDE_CODE_SESSION_ID`, else greenlift's `GREENLIFT_SESSION_ID`, else
+/// `RELAIS_SESSION_ID` (its name before the rename), else the older
+/// `CLAUDE_SESSION_ID`; empty when none is set.
 pub fn session_id() -> String {
     session_from(|k| std::env::var(k).ok())
 }
 
 /// The variables the session id is read from, in order.
-pub const SESSION_ENVS: [&str; 3] = [
+pub const SESSION_ENVS: [&str; 4] = [
     "CLAUDE_CODE_SESSION_ID",
+    "GREENLIFT_SESSION_ID",
     "RELAIS_SESSION_ID",
     "CLAUDE_SESSION_ID",
 ];
@@ -3020,6 +3022,28 @@ mod tests {
         );
         assert_eq!(session_from(env(&[("CLAUDE_SESSION_ID", "old")])), "old");
         assert_eq!(session_from(env(&[])), "");
+    }
+
+    /// relais's variable is read under its old and new name; the new one wins.
+    #[test]
+    fn the_session_is_read_under_both_spellings_of_relais() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(session_from(env(&[("GREENLIFT_SESSION_ID", "g")])), "g");
+        assert_eq!(session_from(env(&[("RELAIS_SESSION_ID", "r")])), "r");
+        assert_eq!(
+            session_from(env(&[
+                ("RELAIS_SESSION_ID", "r"),
+                ("GREENLIFT_SESSION_ID", "g")
+            ])),
+            "g"
+        );
     }
 
     /// The listing shows a session's first 8 characters, `-` for none.
