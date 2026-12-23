@@ -13,8 +13,8 @@ use crate::json_read::{self, Value};
 use crate::live_ff;
 use crate::ship::{self, Report};
 use crate::ship_run::{
-    call_deadline, deadline_of, rerun_line, say, Gateway, GatewayError, MergeReply, MergeState,
-    PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
+    call_deadline, deadline_of, http_status, rerun_line, say, Gateway, GatewayError, MergeReply,
+    MergeState, PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
 };
 use std::path::Path;
 use std::process::Command;
@@ -49,7 +49,7 @@ pub(crate) fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
         .collect()
 }
 
-pub(crate) enum Exec {
+enum Exec {
     Done {
         success: bool,
         /// The exit code; absent when a signal ended the child.
@@ -61,7 +61,7 @@ pub(crate) enum Exec {
     Lost(String),
 }
 
-pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
+fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
     exec_within(program, args, stdin, dir, call_deadline())
 }
 
@@ -229,7 +229,7 @@ impl CliGateway {
     }
 }
 
-pub(crate) fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, GatewayError> {
+fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, GatewayError> {
     let document = json_read::parse(text)
         .ok_or_else(|| GatewayError::Response("pull request response is not JSON".to_string()))?;
     let missing = |field: &str| {
@@ -530,16 +530,6 @@ fn lost_race(kind: ForgeKind, status: Option<u16>, stderr: &str, stdout: &str) -
 
 /// curl's exit status for an HTTP error answer under `--fail`.
 const CURL_HTTP_ERROR: i32 = 22;
-
-/// The HTTP status a failed `gh api` (`(HTTP 422)`) or curl (`returned error:
-/// 502`) names in its stderr.
-pub(crate) fn http_status(stderr: &str) -> Option<u16> {
-    ["(HTTP ", "returned error: "].iter().find_map(|marker| {
-        let rest = &stderr[stderr.find(marker)? + marker.len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        (digits.len() == 3).then(|| digits.parse().ok())?
-    })
-}
 
 fn live_checkout() -> Option<String> {
     let worktree_listing = git_output(&["worktree", "list", "--porcelain"])?;
@@ -852,16 +842,6 @@ mod tests {
         ));
         assert!(gh("gh: Head branch was modified. (HTTP 409)", ""));
         assert!(!gh("gh: Pull Request is not mergeable (HTTP 405)", ""));
-    }
-
-    #[test]
-    fn http_status_reads_gh_and_curl_stderr() {
-        assert_eq!(http_status("gh: Not Mergeable (HTTP 405)"), Some(405));
-        assert_eq!(
-            http_status("curl: (22) The requested URL returned error: 502"),
-            Some(502)
-        );
-        assert_eq!(http_status("timeout"), None);
     }
 
     fn env_with(var: Option<&'static str>) -> impl Fn(&str) -> Option<String> {

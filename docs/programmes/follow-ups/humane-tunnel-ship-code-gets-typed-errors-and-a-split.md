@@ -43,6 +43,8 @@ gist: `ship` has `GatewayError`, `LiveFfError`, `OptionsError` and a `ShipStatus
 
 - `ship_run.rs` keeps the flow, the `Gateway` trait, `GatewayError` and
   `ShipStatus`; `ship_gateway.rs` holds what spawns `gh`, `curl` and `git`.
+- `ship_command.rs` builds the gateway and calls the flow, so `ship_run.rs`
+  depends on neither file.
 - Bot mode's second caller asks `Gateway::fast_forward`, not `live_ff`.
 - `ci wait` keeps its own, wider not-found rule, read from the error's text.
 - Plan and checks: `docs/plans/2026-12-23-ship-typed-errors-and-split.md`.

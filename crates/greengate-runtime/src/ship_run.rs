@@ -4,10 +4,10 @@
 //!
 //! [`flow`] is the orchestration over a [`Gateway`] this module owns, with the
 //! verb's options, output, signals and time budget; the pure decisions come
-//! from `ship.rs`. The gateway's one production implementation,
-//! [`CliGateway`](crate::ship_gateway::CliGateway), is in `ship_gateway.rs`:
-//! it alone spawns `gh`, `curl` and `git` for the forge and fast-forwards the
-//! live checkout.
+//! from `ship.rs`. The gateway's one production implementation is in
+//! `ship_gateway.rs`: it alone spawns `gh`, `curl` and `git` for the forge and
+//! fast-forwards the live checkout. `ship_command.rs` builds it and calls the
+//! flow, so nothing here depends on either file.
 //!
 //! Exit codes (decisions ADR-0114, greengate ADR-0026): 0 merged, 10 a check
 //! is red, 11 blocked or unreadable before the merge request, 12 not
@@ -15,19 +15,14 @@
 //! unknown after the merge request, 75 still pending at the cap, 1
 //! environment or credential failure, 2 usage, 130 and 143 for a signal.
 
-use crate::forge::{self, ForgeKind};
 use crate::json::escape;
 use crate::names::BIN;
 use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
 use crate::ship::{self, Change, Decision, Outcome, RefuseKind, Report, Settled};
-use crate::ship_gateway::{
-    check_netrc, client_cert_from, config, git_output, http_status, netrc_path, over_curl,
-    resolve_pr, with_cert_hint, CliGateway, Resolve,
-};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const SWITCHES: &[&str] = &["--json", "--help", "-h", "--"];
 pub const VALUED: &[&str] = &["--wait"];
@@ -48,13 +43,13 @@ pub const EXIT_UNKNOWN: i32 = 13;
 /// 143 for SIGTERM.
 const EXIT_SIGNAL_BASE: i32 = 128;
 
-const DEFAULT_WAIT_SECONDS: u64 = 540;
+pub(crate) const DEFAULT_WAIT_SECONDS: u64 = 540;
 /// A cap above this is a usage error: 570 s plus 30 s is the Bash tool's
 /// 600 s maximum.
 const MAX_WAIT_SECONDS: u64 = 570;
 /// The first poll interval and its ceiling, in units; each grows by 1.5.
-const FIRST_INTERVAL_UNITS: u64 = 5;
-const MAX_INTERVAL_UNITS: u64 = 30;
+pub(crate) const FIRST_INTERVAL_UNITS: u64 = 5;
+pub(crate) const MAX_INTERVAL_UNITS: u64 = 30;
 /// What one second of `--wait` and of the poll interval lasts, in
 /// milliseconds, outside the test knob.
 const MILLIS_PER_UNIT: u64 = 1000;
@@ -82,7 +77,7 @@ const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
 /// The whole verb ends by this point: 5 s under the Bash tool's 600 s kill.
 /// The re-read and the merge request start only while their calls still fit.
 const VERB_DEADLINE: Duration = Duration::from_secs(595);
-const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
+pub(crate) const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
 /// Merge rounds at most (re-read, merge, read back) when the forge answers
 /// as if a sibling merge had moved the base under this one.
 const MERGE_ROUNDS: u32 = 3;
@@ -127,9 +122,19 @@ impl std::fmt::Display for GatewayError {
 
 impl std::error::Error for GatewayError {}
 
+/// The HTTP status a failed `gh api` (`(HTTP 422)`) or curl (`returned error:
+/// 502`) names in its stderr.
+pub(crate) fn http_status(stderr: &str) -> Option<u16> {
+    ["(HTTP ", "returned error: "].iter().find_map(|marker| {
+        let rest = &stderr[stderr.find(marker)? + marker.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (digits.len() == 3).then(|| digits.parse().ok())?
+    })
+}
+
 /// Why the words after `ship` were not understood.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum OptionsError {
+pub(crate) enum OptionsError {
     WaitNotSeconds(String),
     WaitAboveCap(u64),
     WaitWithoutValue,
@@ -144,9 +149,9 @@ impl std::fmt::Display for OptionsError {
             OptionsError::WaitNotSeconds(text) => {
                 write!(formatter, "--wait needs a non-negative integer, got `{text}`")
             }
-            OptionsError::WaitAboveCap(value) => write!(
+            OptionsError::WaitAboveCap(seconds) => write!(
                 formatter,
-                "--wait {value} is above {MAX_WAIT_SECONDS}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
+                "--wait {seconds} is above {MAX_WAIT_SECONDS}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
             ),
             OptionsError::WaitWithoutValue => {
                 formatter.write_str("--wait needs a number of seconds")
@@ -298,7 +303,7 @@ pub enum MergeReply {
 }
 
 /// The forge and the live checkout, as the verb needs them. Implemented by
-/// [`CliGateway`]; tests implement it with a script.
+/// `CliGateway` (`ship_gateway.rs`); tests implement it with a script.
 pub trait Gateway {
     fn view(&self) -> Result<PrView, GatewayError>;
     /// The reports of the judged head, normalized through `ship`'s outcome
@@ -1118,19 +1123,19 @@ fn run_flow(
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Options {
-    pr: Option<u64>,
-    wait: Option<u64>,
-    json: bool,
-    help: bool,
+pub(crate) struct Options {
+    pub(crate) pr: Option<u64>,
+    pub(crate) wait: Option<u64>,
+    pub(crate) json: bool,
+    pub(crate) help: bool,
 }
 
 /// The verb's one-line usage, printed by `--help` and named by a usage error.
-fn usage_line() -> String {
+pub(crate) fn usage_line() -> String {
     format!("{BIN} ship [<pr>] [--wait SECONDS] [--json]")
 }
 
-fn parse_options(args: &[OsString]) -> Result<Options, OptionsError> {
+pub(crate) fn parse_options(args: &[OsString]) -> Result<Options, OptionsError> {
     let mut options = Options::default();
     let mut words = args.iter().map(|a| a.to_string_lossy().into_owned());
     let seconds = |text: &str| {
@@ -1354,7 +1359,7 @@ fn json_object(
     )
 }
 
-fn fail(options: &Options, why: &str, next: &str, status: ShipStatus) -> i32 {
+pub(crate) fn fail(options: &Options, why: &str, next: &str, status: ShipStatus) -> i32 {
     say(&format!("why: {why}"));
     if !next.is_empty() {
         say(&format!("next: {next}"));
@@ -1380,125 +1385,7 @@ fn fail(options: &Options, why: &str, next: &str, status: ShipStatus) -> i32 {
     status.exit()
 }
 
-pub fn command(args: &[OsString]) -> i32 {
-    // The cap runs on the monotonic clock from the first line the verb runs.
-    let started = Instant::now();
-    install_signal_handlers();
-    let mut options = match parse_options(args) {
-        Ok(options) => options,
-        Err(error) => {
-            let json = args.iter().any(|a| a == "--json");
-            return fail(
-                &Options {
-                    json,
-                    ..Options::default()
-                },
-                &error.to_string(),
-                &usage_line(),
-                ShipStatus::Usage,
-            );
-        }
-    };
-    if options.help {
-        print_stdout(&usage_line());
-        return 0;
-    }
-    let Some(url) = git_output(&["remote", "get-url", "origin"]) else {
-        return fail(
-            &options,
-            "cannot read the origin remote",
-            "run inside a clone with an origin",
-            ShipStatus::Environment,
-        );
-    };
-    let kind_override =
-        config("greengate.ship.forge").and_then(|setting| ForgeKind::from_config(&setting));
-    let remote = match forge::parse_remote(&url, kind_override) {
-        Ok(remote) => remote,
-        Err(e) => {
-            return fail(
-                &options,
-                &e.to_string(),
-                "git config greengate.ship.forge github|forgejo",
-                ShipStatus::Environment,
-            )
-        }
-    };
-
-    let merge_enabled = remote.kind == ForgeKind::Github
-        || config(FORGEJO_MERGE_KEY)
-            .is_some_and(|setting| matches!(setting.as_str(), "on" | "true" | "1" | "yes"));
-    let mut netrc = String::new();
-    let mut cert_argv: Vec<String> = Vec::new();
-    let mut client_cert = None;
-    if remote.kind == ForgeKind::Forgejo {
-        netrc = match netrc_path().and_then(|path| check_netrc(&path).map(|()| path)) {
-            Ok(path) => path,
-            Err(why) => {
-                return fail(
-                    &options,
-                    &why,
-                    "chmod 600 ~/.netrc",
-                    ShipStatus::Environment,
-                )
-            }
-        };
-        if let Some((cert_path, key)) = client_cert_from(config, |name| std::env::var(name).ok()) {
-            cert_argv.extend(["--cert".to_string(), cert_path.clone()]);
-            if let Some(key) = &key {
-                cert_argv.extend(["--key".to_string(), key.clone()]);
-            }
-            client_cert = Some((cert_path, key));
-        }
-    }
-
-    if options.pr.is_none() {
-        match resolve_pr(&remote, &netrc, &cert_argv) {
-            Ok(pr) => options.pr = Some(pr),
-            Err(Resolve::NoPullRequest(why)) => {
-                return fail(
-                    &options,
-                    &why,
-                    &format!("{BIN} ship <pr>"),
-                    ShipStatus::NotFound,
-                );
-            }
-            Err(Resolve::Failed(why)) => {
-                let why = with_cert_hint(why, over_curl(remote.kind), !cert_argv.is_empty());
-                return fail(
-                    &options,
-                    &why,
-                    &format!("{BIN} ship <pr>"),
-                    ShipStatus::Environment,
-                );
-            }
-        }
-    }
-    let pr = options.pr.unwrap_or(0);
-    let ms_per_unit = millis_per_unit();
-    let wait = Duration::from_millis(
-        options
-            .wait
-            .unwrap_or(DEFAULT_WAIT_SECONDS)
-            .saturating_mul(ms_per_unit),
-    );
-    let first_interval = Duration::from_millis(FIRST_INTERVAL_UNITS * ms_per_unit);
-    let max_interval = Duration::from_millis(MAX_INTERVAL_UNITS * ms_per_unit);
-    let gateway = CliGateway::new(
-        remote,
-        pr,
-        netrc,
-        merge_enabled,
-        client_cert,
-        started,
-        options.wait,
-    );
-    let verdict = flow(&gateway, wait, first_interval, max_interval);
-    conclude(&gateway, &options, pr, &verdict)
-}
-
-fn conclude(gateway: &dyn Gateway, options: &Options, pr: u64, verdict: &Flow) -> i32 {
-    let exit = verdict.status.exit();
+pub(crate) fn conclude(gateway: &dyn Gateway, options: &Options, pr: u64, verdict: &Flow) -> i32 {
     let live = if verdict.status == ShipStatus::Merged {
         gateway.fast_forward()
     } else {
@@ -1510,8 +1397,11 @@ fn conclude(gateway: &dyn Gateway, options: &Options, pr: u64, verdict: &Flow) -
     for line in &verdict.next {
         say(&format!("next: {line}"));
     }
-    let rerun =
-        (exit == EXIT_PENDING || exit > EXIT_SIGNAL_BASE).then(|| rerun_line(pr, options.wait));
+    let can_wait_again = matches!(
+        verdict.status,
+        ShipStatus::Pending | ShipStatus::Interrupted(_)
+    );
+    let rerun = can_wait_again.then(|| rerun_line(pr, options.wait));
     if options.json {
         print_stdout(&json_report(&Report2 {
             pr,
@@ -1533,7 +1423,7 @@ fn conclude(gateway: &dyn Gateway, options: &Options, pr: u64, verdict: &Flow) -
     if let Some(command) = &rerun {
         say_bare(&format!("rerun: {command}"));
     }
-    exit
+    verdict.status.exit()
 }
 
 /// The exact command that waits again: `--wait` only when it is not the default.
@@ -1549,7 +1439,7 @@ pub(crate) fn rerun_line(pr: u64, wait: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forge::CheckRecord;
+    use crate::forge::{CheckRecord, ForgeKind};
     use crate::json_read;
     use crate::ship_gateway::{
         classify_merge_failure, forgejo_reports, github_reports, json_number,
@@ -2937,6 +2827,16 @@ mod tests {
             GatewayError::from_call("gh: x (HTTP 422)".into()),
             GatewayError::Call("gh: x (HTTP 422)".into())
         );
+    }
+
+    #[test]
+    fn http_status_reads_gh_and_curl_stderr() {
+        assert_eq!(http_status("gh: Not Mergeable (HTTP 405)"), Some(405));
+        assert_eq!(
+            http_status("curl: (22) The requested URL returned error: 502"),
+            Some(502)
+        );
+        assert_eq!(http_status("timeout"), None);
     }
 
     #[test]

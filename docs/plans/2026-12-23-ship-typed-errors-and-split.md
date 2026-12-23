@@ -111,6 +111,9 @@ Unchanged. Every error's `Display` is the string printed today.
 - 2026-12-23 — `Gateway::fast_forward` returns the `live:` clause as a
   `String`, because a typed outcome would have no second reader until bot mode.
   decided-by: agent (ADR-0080).
+- 2026-12-23 — `command` moves to a third file, `ship_command.rs`, and
+  `http_status` sits beside `GatewayError`: the implementation review found
+  that the two files imported each other. decided-by: agent (ADR-0080).
 
 ## Verification
 

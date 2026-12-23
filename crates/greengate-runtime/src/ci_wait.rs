@@ -19,10 +19,11 @@ use crate::json_read::{self, Value};
 use crate::names::BIN;
 use crate::ship::{self, Outcome, Settled};
 use crate::ship_gateway::{
-    check_netrc, client_cert_from, config, git_output, http_status, netrc_path, CliGateway,
+    check_netrc, client_cert_from, config, git_output, netrc_path, CliGateway,
 };
 use crate::ship_run::{
-    install_signal_handlers, millis_per_unit, print_stdout, Gateway, RECEIVED_SIGNAL, SIGNAL_SLICE,
+    http_status, install_signal_handlers, millis_per_unit, print_stdout, Gateway, RECEIVED_SIGNAL,
+    SIGNAL_SLICE,
 };
 use std::ffi::OsString;
 use std::io::Write;
