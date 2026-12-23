@@ -58,6 +58,7 @@ case "$*" in
     echo '{"message":"PushRejected with remote message: incorrect old value provided"}'
     echo "curl: (22) The requested URL returned error: 409" >&2; exit 22
   fi
+  if [ -f "$state_dir/merge.slow" ]; then sleep "$(cat "$state_dir/merge.slow")"; fi
   touch "$state_dir/merged"; exit 0 ;;
 */status\?*)
   page=$(echo "$*" | sed -n 's/.*[?&]page=\([0-9]*\).*/\1/p')
@@ -476,6 +477,26 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
     let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
     assert!(calls.contains(&body), "{calls:?}");
     assert!(!calls.join("\n").contains(TOKEN));
+}
+
+/// The fake merge outlasts a plain call's deadline (2 s, the floor, in 20 ms
+/// units) and not the merge's (6.1 s). A real wait: the deadline under test
+/// kills a process.
+#[test]
+fn a_slow_forgejo_merge_is_not_hung_up_on() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("merge.slow", "3");
+    let mut command = fixture.command(&["7"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let merges = fixture.merge_calls();
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert!(merges[0].contains("--max-time 300"), "{merges:?}");
 }
 
 #[test]

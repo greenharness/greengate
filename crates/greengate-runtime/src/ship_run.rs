@@ -73,11 +73,15 @@ const MAX_FAILED_ROUNDS: u32 = 5;
 /// One forge or git call is cut off after this many time units (25 seconds
 /// unless `GREENGATE_SHIP_TIME_UNIT_MS` shrinks the unit in a debug build),
 /// but never in under [`CALL_DEADLINE_FLOOR`], so a loaded machine does not
-/// time out an honest call.
+/// time out an honest call. The Forgejo merge request has its own limit,
+/// [`FORGEJO_MERGE_DEADLINE_UNITS`].
 /// 570 s (the largest cap) plus one last read of 25 s stays inside the Bash
 /// tool's 600 s, so `rerun:` is printed before the tool could kill the verb.
 const CALL_DEADLINE_UNITS: u64 = 25;
 const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
+/// The Forgejo merge request is cut off after this many units: 5 past curl's
+/// own `--max-time`, so curl reports its timeout before it is killed.
+const FORGEJO_MERGE_DEADLINE_UNITS: u64 = forge::FORGEJO_MERGE_MAX_TIME_SECONDS + 5;
 const MAX_STREAM_BYTES: usize = 4 << 20;
 /// The whole verb ends by this point: 5 s under the Bash tool's 600 s kill.
 /// The re-read and the merge request start only while their calls still fit.
@@ -141,6 +145,10 @@ pub trait Gateway {
     /// Whether this forge may be asked to merge at all.
     fn merge_enabled(&self) -> bool;
     fn merge(&self, head_sha: &str) -> MergeReply;
+    /// How long one merge request can take at most.
+    fn merge_deadline(&self) -> Duration {
+        call_deadline()
+    }
     /// Time since the flow began.
     fn elapsed(&self) -> Duration;
     fn pause(&self, how_long: Duration);
@@ -163,14 +171,31 @@ fn jittered(interval: Duration, jitter: f64) -> Duration {
     interval.mul_f64(0.8 + 0.4 * jitter.clamp(0.0, 1.0))
 }
 
-/// How long one forge call can take at most.
+/// How long one forge call can take at most, the Forgejo merge excepted
+/// ([`Gateway::merge_deadline`]).
 fn call_deadline() -> Duration {
-    Duration::from_millis(CALL_DEADLINE_UNITS * millis_per_unit()).max(CALL_DEADLINE_FLOOR)
+    deadline_of(CALL_DEADLINE_UNITS)
+}
+
+fn deadline_of(units: u64) -> Duration {
+    Duration::from_millis(units * millis_per_unit()).max(CALL_DEADLINE_FLOOR)
 }
 
 /// Whether `calls` more forge calls still fit before [`VERB_DEADLINE`].
 fn room_for(gateway: &dyn Gateway, calls: u32) -> bool {
     gateway.elapsed() + call_deadline() * calls <= VERB_DEADLINE
+}
+
+/// Whether `reads` forge reads and one merge request still fit before
+/// [`VERB_DEADLINE`], after a pause of `wait`. With merging off no request
+/// follows, so no more than a read's time is kept for it.
+fn room_to_merge(gateway: &dyn Gateway, wait: Duration, reads: u32) -> bool {
+    let request = if gateway.merge_enabled() {
+        gateway.merge_deadline()
+    } else {
+        call_deadline()
+    };
+    gateway.elapsed() + wait + call_deadline() * reads + request <= VERB_DEADLINE
 }
 
 /// The green checks were judged but too little of the tool limit is left to
@@ -457,7 +482,7 @@ fn reread_before_merge(
     let mut view_failures = 0u32;
     loop {
         // Re-read, merge request and verify read must all still fit.
-        if !room_for(gateway, 3) {
+        if !room_to_merge(gateway, Duration::ZERO, 2) {
             return Err(Box::new(no_room_to_merge(head, checks)));
         }
         match gateway.view() {
@@ -511,11 +536,21 @@ fn request_merge(
             )));
         }
     }
-    if !room_for(gateway, 2) {
+    // The merge request and the verify read must both still fit.
+    if !room_to_merge(gateway, Duration::ZERO, 1) {
         return Err(Box::new(no_room_to_merge(head, checks)));
     }
+    let limit = gateway.merge_deadline();
+    let patience = if limit > call_deadline() {
+        format!(
+            "; this can take up to {}s, and a signal waits for it and its read-back",
+            limit.as_secs()
+        )
+    } else {
+        String::new()
+    };
     gateway.note(&format!(
-        "merging {} pinned to the judged head",
+        "merging {} pinned to the judged head{patience}",
         short_sha(head)
     ));
     let reply = gateway.merge(head);
@@ -595,7 +630,7 @@ fn merge_rounds(
             return stopped;
         }
         // The pause, then a whole round (re-read, merge, read-back), must fit.
-        if gateway.elapsed() + wait + call_deadline() * 3 > VERB_DEADLINE {
+        if !room_to_merge(gateway, wait, 2) {
             return no_room_to_merge(head, checks);
         }
         gateway.note(&format!(
@@ -1046,7 +1081,8 @@ pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option
     exec_within(program, args, stdin, dir, call_deadline())
 }
 
-/// [`exec`] with its own deadline, for a read of several calls that share one.
+/// [`exec`] with its own deadline: a read of several calls that share one, or
+/// the merge request.
 fn exec_within(
     program: &str,
     args: &[String],
@@ -1346,7 +1382,7 @@ impl Gateway for CliGateway {
         } else {
             Stdin::Bytes(body.as_bytes())
         };
-        match exec(program, &argv, stdin, None) {
+        match exec_within(program, &argv, stdin, None, self.merge_deadline()) {
             Exec::Done { success: true, .. } => MergeReply::Accepted,
             Exec::Done {
                 code,
@@ -1355,6 +1391,13 @@ impl Gateway for CliGateway {
                 ..
             } => classify_merge_failure(self.remote.kind, code, &stderr, &stdout),
             Exec::Lost(why) => MergeReply::Unknown(why),
+        }
+    }
+
+    fn merge_deadline(&self) -> Duration {
+        match self.remote.kind {
+            ForgeKind::Github => call_deadline(),
+            ForgeKind::Forgejo => deadline_of(FORGEJO_MERGE_DEADLINE_UNITS),
         }
     }
 
@@ -2083,6 +2126,8 @@ mod tests {
         merge_allowed: bool,
         /// What each view and merge call adds to the fake clock.
         call_cost: Duration,
+        /// The merge request's limit when it is not a read's.
+        merge_limit: Option<Duration>,
         jitter: f64,
         /// The head asked about by each check read and each merge request.
         checked: RefCell<Vec<String>>,
@@ -2112,6 +2157,7 @@ mod tests {
                 viewed: RefCell::new(0),
                 merge_allowed: true,
                 call_cost: Duration::ZERO,
+                merge_limit: None,
                 jitter: 0.0,
                 checked: RefCell::new(Vec::new()),
                 merged_heads: RefCell::new(Vec::new()),
@@ -2159,6 +2205,9 @@ mod tests {
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or_else(|| self.reply.clone())
+        }
+        fn merge_deadline(&self) -> Duration {
+            self.merge_limit.unwrap_or_else(call_deadline)
         }
         fn elapsed(&self) -> Duration {
             *self.clock.borrow()
@@ -2448,6 +2497,93 @@ mod tests {
         assert_eq!(verdict.exit, EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 0);
         assert!(script.elapsed() < Duration::from_secs(600));
+    }
+
+    /// A script whose merge request may take the Forgejo limit, started at
+    /// `at` seconds; each view and merge call costs `call_cost` seconds.
+    fn long_merge(views: Vec<Result<PrView, String>>, at: u64, call_cost: u64) -> Script {
+        let mut script = Script::new(vec![Ok(vec![check("build", Outcome::Pass)])], views);
+        script.merge_limit = Some(Duration::from_secs(305));
+        script.call_cost = Duration::from_secs(call_cost);
+        *script.clock.borrow_mut() = Duration::from_secs(at);
+        script
+    }
+
+    #[test]
+    fn a_long_merge_starts_only_while_all_of_it_fits() {
+        // 595 s less the re-read (25), the merge (305) and the verify read (25).
+        let views = || vec![open(SHA), open(SHA), merged_at(SHA)];
+        let fits = long_merge(views(), 240, 0);
+        assert_eq!(run_script(&fits, 570).exit, EXIT_MERGED);
+        assert_eq!(*fits.merges.borrow(), 1);
+
+        let late = long_merge(views(), 241, 0);
+        let verdict = run_script(&late, 570);
+        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(*late.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn with_merging_off_no_time_is_kept_for_a_long_merge() {
+        let mut script = long_merge(vec![open(SHA)], 241, 0);
+        script.merge_allowed = false;
+        let verdict = run_script(&script, 570);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_ENVIRONMENT, "environment")
+        );
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_reread_that_overruns_leaves_no_room_for_a_long_merge() {
+        // The re-read starts at 240 s, in time, and ends at 270 s: the merge
+        // and the verify read (330 s) no longer fit.
+        let script = long_merge(vec![open(SHA), open(SHA), merged_at(SHA)], 210, 30);
+        assert_eq!(run_script(&script, 570).exit, EXIT_PENDING);
+        assert_eq!(*script.viewed.borrow(), 2);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_long_merge_that_lost_a_race_is_not_asked_again_without_room() {
+        let mut script = long_merge(vec![open(SHA)], 240, 0);
+        script.reply = raced();
+        assert_eq!(run_script(&script, 570).exit, EXIT_PENDING);
+        assert_eq!(*script.merges.borrow(), 1);
+        assert!(script.pauses.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_note_before_a_long_merge_names_its_limit() {
+        let merging = |script: &Script| {
+            assert_eq!(run_script(script, 570).exit, EXIT_MERGED);
+            let notes = script.notes.borrow();
+            let found = notes.iter().find(|note| note.starts_with("merging "));
+            found.expect("a note before the merge").clone()
+        };
+        let views = || vec![open(SHA), open(SHA), merged_at(SHA)];
+        assert_eq!(
+            merging(&long_merge(views(), 0, 0)),
+            "merging 0123456 pinned to the judged head; this can take up to 305s, and a signal waits for it and its read-back"
+        );
+        assert_eq!(
+            merging(&Script::new(green(), views())),
+            "merging 0123456 pinned to the judged head"
+        );
+    }
+
+    #[test]
+    fn only_a_forgejo_merge_gets_the_longer_deadline() {
+        let limit = |url: &str| {
+            let remote = forge::parse_remote(url, None).unwrap();
+            CliGateway::for_reading(remote, 7, String::new(), None).merge_deadline()
+        };
+        assert_eq!(limit("https://github.com/a/b"), call_deadline());
+        assert_eq!(
+            limit("https://git.example.org/a/b"),
+            Duration::from_secs(305)
+        );
     }
 
     #[test]
