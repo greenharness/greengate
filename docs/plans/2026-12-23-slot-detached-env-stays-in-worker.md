@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f95-slot-detached-env-leaks-to-command
 repos: [greengate]
 adrs: []
@@ -83,6 +83,15 @@ Load 450 to 500 throughout; the host slot line was stalled (17 ahead, the head h
 
 ## Implementation review
 
+- implementation-review (opus): approve, no findings; suggested probe run (below); 87k, 49 s.
+- code-review backend (sonnet): approve, no findings; 54k, 33 s.
+- code-review lang:rust (sonnet): approve, no findings; watch the new test's 4 s wait on loaded CI; 42k, 16 s.
+- code-review unix (sonnet): approve, no findings; 53k, 28 s.
+- Probe after review: `slot run --detach -- <built greengate> slot run --wait 600 -- true` logs `--wait 600 exceeds 570`, `use --wait 570 or --detach`, ends `slot run exited 2`.
+
 ## Decision log
+
+- The nested `--wait` above 570 s refusal is kept: ADR-0028's foreground contract, decided-by: agent (ADR-0080).
+- Every test run used `slot run --now`: the host slot line stood still behind a 57 min holder at load 500.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix body-sha=b332ca9a112c -->
