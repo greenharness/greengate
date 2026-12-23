@@ -1,5 +1,6 @@
-//! The base check of `land` (ADR-0029): a branch whose base is not an
-//! ancestor of HEAD is refused before any gate runs.
+//! The base check of `land` (ADR-0031, replacing ADR-0029): a branch whose
+//! base is not an ancestor of HEAD is refused before any gate runs, unless its
+//! trial merge is clean and the base changed no path the branch changed.
 //!
 //! The base is the first of `<remote>/HEAD`, `<remote>/main` and
 //! `<remote>/master` that exists. The real land fetches it first and skips the
@@ -74,27 +75,55 @@ pub(crate) struct BaseFacts {
     pub(crate) carry: Carry,
     /// Why the check did not run.
     pub(crate) skipped: Option<String>,
+    /// The base commit judged, resolved once after the fetch.
+    pub(crate) base_sha: Option<String>,
+    /// The head commit judged.
+    pub(crate) head: String,
+    /// The tree of a clean trial merge of a behind head with no overlap: set
+    /// only when the land goes on behind its base.
+    pub(crate) trial_merge: Option<String>,
+    /// The paths both sides changed since the merge-base, plans included;
+    /// `None` when they were not read.
+    pub(crate) overlap: Option<Vec<String>>,
+    /// Which answer a behind verdict could not read.
+    pub(crate) unread: Option<String>,
 }
 
 impl BaseFacts {
-    fn skipped(base: &str, why: String) -> Self {
+    fn skipped(base: &str, head: &str, why: String) -> Self {
         BaseFacts {
             base: base.to_string(),
             behind: None,
             conflicts: Vec::new(),
             carry: Carry::Unknown,
             skipped: Some(why),
+            base_sha: None,
+            head: head.to_string(),
+            trial_merge: None,
+            overlap: None,
+            unread: None,
         }
     }
 
-    fn up_to_date(base: &str) -> Self {
+    fn up_to_date(base: &str, base_sha: &str, head: &str) -> Self {
         BaseFacts {
             base: base.to_string(),
             behind: Some(0),
             conflicts: Vec::new(),
             carry: Carry::Yes,
             skipped: None,
+            base_sha: Some(base_sha.to_string()),
+            head: head.to_string(),
+            trial_merge: None,
+            overlap: None,
+            unread: None,
         }
+    }
+
+    /// A behind head the land accepted: its trial merge was clean and no path
+    /// overlaps.
+    pub(crate) fn accepted(&self) -> bool {
+        self.trial_merge.is_some()
     }
 
     /// The JSON fields every land document carries once the check ran.
@@ -107,6 +136,12 @@ impl BaseFacts {
             json::string_array_field("conflicts", &self.conflicts),
             json::string_field("carry", self.carry.word()),
             json::string_array_field("carry_files", self.carry.files()),
+            json::opt_string_field("base_sha", self.base_sha.as_deref()),
+            json::opt_string_field("trial_merge", self.trial_merge.as_deref()),
+            match &self.overlap {
+                Some(paths) => json::string_array_field("overlap", paths),
+                None => "\"overlap\":null".to_string(),
+            },
         ];
         match &self.skipped {
             Some(why) => {
@@ -134,20 +169,30 @@ pub(crate) struct Answers {
     pub(crate) patch_ids: Option<(String, String)>,
     /// The rule paths changed between the merge-base and the base.
     pub(crate) rule_paths_moved: Option<Vec<String>>,
-    /// The paths both the base and the branch changed since the merge-base.
-    pub(crate) shared_paths: Option<Vec<String>>,
+    /// The paths both the base and the branch changed since the merge-base,
+    /// plans included.
+    pub(crate) overlap: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Verdict {
     UpToDate,
     Skipped(String),
+    /// Behind, with a clean trial merge and no overlap: the land goes on.
+    Clean {
+        behind: Option<u64>,
+        tree: String,
+        carry: Carry,
+    },
     Behind {
         behind: Option<u64>,
         conflicts: Vec<String>,
         carry: Carry,
         /// `merge-tree --write-tree` does not exist (git before 2.38).
         git_too_old: bool,
+        overlap: Option<Vec<String>>,
+        /// Which answer could not be read, when that is why it refuses.
+        unread: Option<String>,
     },
 }
 
@@ -177,18 +222,55 @@ pub(crate) fn base_verdict(answers: &Answers) -> Verdict {
         None => return Verdict::Skipped("git did not answer in time".to_string()),
     }
     let behind = answers.behind;
-    let (conflicts, carry, git_too_old) = match &answers.merge_tree {
-        None => (Vec::new(), Carry::Unknown, false),
-        Some((0, _)) => (Vec::new(), carry_of(answers), false),
-        Some((1, out)) => (parse_merge_tree(out).1, Carry::Unknown, false),
-        Some((129, _)) => (Vec::new(), Carry::Unknown, true),
-        Some(_) => (Vec::new(), Carry::Unknown, false),
-    };
-    Verdict::Behind {
+    let refuse = |conflicts, carry, git_too_old, unread: Option<&str>| Verdict::Behind {
         behind,
         conflicts,
         carry,
         git_too_old,
+        overlap: answers.overlap.clone(),
+        unread: unread.map(str::to_string),
+    };
+    match &answers.merge_tree {
+        None => refuse(
+            Vec::new(),
+            Carry::Unknown,
+            false,
+            Some("git merge-tree gave no answer"),
+        ),
+        Some((0, out)) => {
+            let carry = carry_of(answers);
+            match (parse_merge_tree(out).0, &answers.overlap) {
+                (Some(tree), Some(overlap)) if overlap.is_empty() => Verdict::Clean {
+                    behind,
+                    tree,
+                    carry,
+                },
+                (Some(_), Some(_)) => refuse(Vec::new(), carry, false, None),
+                (None, _) => refuse(
+                    Vec::new(),
+                    carry,
+                    false,
+                    Some("git merge-tree printed no tree"),
+                ),
+                (Some(_), None) => refuse(
+                    Vec::new(),
+                    carry,
+                    false,
+                    Some("git did not list the paths changed on both sides"),
+                ),
+            }
+        }
+        Some((1, out)) => refuse(parse_merge_tree(out).1, Carry::Unknown, false, None),
+        Some((129, _)) => refuse(
+            Vec::new(),
+            Carry::Unknown,
+            true,
+            Some("this git has no merge-tree --write-tree (older than 2.38)"),
+        ),
+        Some((code, _)) => {
+            let why = format!("git merge-tree exited {code}");
+            refuse(Vec::new(), Carry::Unknown, false, Some(&why))
+        }
     }
 }
 
@@ -200,10 +282,11 @@ fn carry_of(answers: &Answers) -> Carry {
     };
     let mut files = rules.clone();
     if after != before {
-        let Some(shared) = &answers.shared_paths else {
+        let Some(overlap) = &answers.overlap else {
             return Carry::Unknown;
         };
-        for path in shared {
+        // Plans are left out of the branch patch, as the hook leaves them out.
+        for path in overlap.iter().filter(|p| !p.starts_with("docs/plans/")) {
             if !files.contains(path) {
                 files.push(path.clone());
             }
@@ -291,7 +374,7 @@ fn run_git_with(
     stdin: Option<&[u8]>,
     deadline: Instant,
 ) -> Ran {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::process::Stdio;
     if deadline <= Instant::now() {
         return Ran::TimedOut;
@@ -319,19 +402,18 @@ fn run_git_with(
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = child.stdout.take() {
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let cap = u64::try_from(MAX_ANSWER_BYTES).unwrap_or(u64::MAX);
-            let _ = out.take(cap).read_to_end(&mut bytes); // reason: a short read is a short answer
-            let _ = tx.send(bytes); // reason: the receiver gave up at the deadline
+            let _ = tx.send(read_complete(out, MAX_ANSWER_BYTES)); // reason: the receiver gave up at the deadline
         });
     }
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let out = rx
-                    .recv_timeout(Duration::from_secs(2))
-                    .ok()
-                    .unwrap_or_default();
+                // An answer counts only when it was read whole: a read error,
+                // a reader that never reports, or an answer past the cap is
+                // no answer, never an empty one (an empty overlap lands).
+                let Ok(Some(out)) = rx.recv_timeout(Duration::from_secs(2)) else {
+                    return Ran::Failed;
+                };
                 return status.code().map_or(Ran::Failed, |c| Ran::Exited(c, out));
             }
             Ok(None) => {}
@@ -344,6 +426,16 @@ fn run_git_with(
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// All of `reader`, or `None` when the read failed or ran past `cap` bytes.
+#[cfg(any(not(unix), test))]
+fn read_complete(reader: impl std::io::Read, cap: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(limit).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= cap).then_some(bytes)
 }
 
 fn exit_of(ran: Ran) -> Option<(i32, Vec<u8>)> {
@@ -361,9 +453,20 @@ fn text(args: &[&str], deadline: Instant) -> Option<String> {
     }
 }
 
-/// The NUL-separated paths `git diff --name-only -z <args>` printed.
+/// The NUL-separated paths `git diff --name-only -z <args>` printed, from the
+/// top of the tree. The flags pin what user config could narrow: a rename
+/// lists both its paths (`diff.renames`), a land from a subdirectory still
+/// sees the whole tree (`diff.relative`), and a gitlink change shows
+/// (`diff.ignoreSubmodules`). An empty overlap lets a behind head land.
 fn changed_paths(args: &[&str], deadline: Instant) -> Option<Vec<String>> {
-    let mut argv = vec!["diff", "--name-only", "-z"];
+    let mut argv = vec![
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-relative",
+        "--ignore-submodules=none",
+    ];
     argv.extend_from_slice(args);
     match exit_of(run_git(&argv, None, deadline))? {
         (0, out) => Some(crate::git::split_nul_paths(&out)),
@@ -536,6 +639,7 @@ pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
         );
         return Outcome::Go(BaseFacts::skipped(
             "",
+            head,
             format!("no base among {remote}/HEAD, {remote}/main, {remote}/master"),
         ));
     };
@@ -544,36 +648,67 @@ pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
             skip_line(&format!("base not refreshed: {why}"));
             return Outcome::Go(BaseFacts::skipped(
                 &base.display,
+                head,
                 format!("base not refreshed: {why}"),
             ));
         }
     }
+    // The base commit, read once: every later question names this sha, so a
+    // fetch from another worktree cannot move the base under the check.
+    let commit = format!("{}^{{commit}}", base.refname);
+    let Some(base_sha) = text(&["rev-parse", "--verify", "-q", &commit], first) else {
+        let why = format!("git could not read {}", base.display);
+        skip_line(&format!("base check unfinished: {why}"));
+        return Outcome::Go(BaseFacts::skipped(&base.display, head, why));
+    };
 
     let ancestor = exit_of(run_git(
-        &["merge-base", "--is-ancestor", &base.refname, head],
+        &["merge-base", "--is-ancestor", &base_sha, head],
         None,
         first,
     ))
     .map(|(code, _)| code);
     let answers = if ancestor == Some(1) {
-        gather_behind(&base.refname, head, window(shared))
+        gather_behind(&base_sha, head, window(shared))
     } else {
         Answers {
             ancestor,
             ..Answers::default()
         }
     };
+    let facts = |behind, conflicts, carry| BaseFacts {
+        base: base.display.clone(),
+        behind,
+        conflicts,
+        carry,
+        skipped: None,
+        base_sha: Some(base_sha.clone()),
+        head: head.to_string(),
+        trial_merge: None,
+        overlap: answers.overlap.clone(),
+        unread: None,
+    };
     match base_verdict(&answers) {
-        Verdict::UpToDate => Outcome::Go(BaseFacts::up_to_date(&base.display)),
+        Verdict::UpToDate => Outcome::Go(BaseFacts::up_to_date(&base.display, &base_sha, head)),
         Verdict::Skipped(why) => {
             skip_line(&format!("base check unfinished: {why}"));
-            Outcome::Go(BaseFacts::skipped(&base.display, why))
+            Outcome::Go(BaseFacts::skipped(&base.display, head, why))
         }
+        Verdict::Clean {
+            behind,
+            tree,
+            carry,
+        } => Outcome::Go(BaseFacts {
+            trial_merge: Some(tree),
+            ..facts(behind, Vec::new(), carry)
+        }),
         Verdict::Behind {
             behind,
             conflicts,
             carry,
             git_too_old,
+            overlap,
+            unread,
         } => {
             if git_too_old {
                 let version =
@@ -581,17 +716,17 @@ pub(crate) fn check(remote: &str, head: &str, how: How) -> Outcome {
                 eprintln!("{BIN}: land: {version} is older than 2.38; conflicts and carry skipped");
             }
             Outcome::Behind(BaseFacts {
-                base: base.display,
-                behind,
-                conflicts,
-                carry,
-                skipped: None,
+                overlap,
+                unread,
+                ..facts(behind, conflicts, carry)
             })
         }
     }
 }
 
-/// The answers a behind branch's refusal is made of (HEAD lacks `base`).
+/// The answers a behind branch's verdict is made of (HEAD lacks `base`).
+/// The overlap is read right after the merge-base, before the patch ids: a
+/// slow carry read may cost `carry`, never the overlap a clean land needs.
 fn gather_behind(base: &str, head: &str, deadline: Instant) -> Answers {
     let mut answers = Answers {
         ancestor: Some(1),
@@ -602,8 +737,12 @@ fn gather_behind(base: &str, head: &str, deadline: Instant) -> Answers {
         deadline,
     )
     .and_then(|n| n.parse().ok());
+    // A directory the base renamed is a conflict whatever the user's config
+    // says, never a silent move of the branch's new file.
     answers.merge_tree = exit_of(run_git(
         &[
+            "-c",
+            "merge.directoryRenames=conflict",
             "merge-tree",
             "--write-tree",
             "--name-only",
@@ -624,34 +763,28 @@ fn gather_behind(base: &str, head: &str, deadline: Instant) -> Answers {
     ) else {
         return answers;
     };
+    answers.overlap = overlap(&merge_base, base, head, deadline);
     answers.patch_ids =
         patch_id(base, &merged, deadline).zip(patch_id(&merge_base, head, deadline));
+    let top: Vec<String> = RULE_PATHS.iter().map(|p| format!(":(top){p}")).collect();
     let mut rules = vec![&merge_base[..], base, "--"];
-    rules.extend_from_slice(RULE_PATHS);
+    rules.extend(top.iter().map(String::as_str));
     answers.rule_paths_moved = changed_paths(&rules, deadline);
-    if answers
-        .patch_ids
-        .as_ref()
-        .is_some_and(|(after, before)| after != before)
-    {
-        answers.shared_paths = shared_paths(&merge_base, base, head, deadline);
-    }
     answers
 }
 
-/// The paths changed on both sides since the merge-base, plans left out.
-fn shared_paths(
-    merge_base: &str,
-    base: &str,
-    head: &str,
-    deadline: Instant,
-) -> Option<Vec<String>> {
+/// The paths changed on both sides since the merge-base, plans included.
+/// holds-until: CI on the default branch runs on every merged tree. A path
+/// overlap stands in for "safe to merge without a rebase"; a break between
+/// two different files is CI's to catch (f96), and without that CI this
+/// check is not enough.
+fn overlap(merge_base: &str, base: &str, head: &str, deadline: Instant) -> Option<Vec<String>> {
     let theirs = changed_paths(&[merge_base, base], deadline)?;
     let ours = changed_paths(&[merge_base, head], deadline)?;
     Some(
         theirs
             .into_iter()
-            .filter(|path| ours.contains(path) && !path.starts_with("docs/plans/"))
+            .filter(|path| ours.contains(path))
             .collect(),
     )
 }
@@ -674,7 +807,7 @@ mod tests {
         Answers {
             patch_ids: Some((patches.0.to_string(), patches.1.to_string())),
             rule_paths_moved: Some(strings(rules)),
-            shared_paths: Some(strings(shared)),
+            overlap: Some(strings(shared)),
             ..behind(Some((0, b"abc123\0")))
         }
     }
@@ -687,6 +820,7 @@ mod tests {
                 git_too_old,
                 ..
             } => (conflicts, carry, git_too_old),
+            Verdict::Clean { carry, .. } => (Vec::new(), carry, false),
             other => panic!("not behind: {other:?}"),
         }
     }
@@ -800,8 +934,93 @@ mod tests {
         answers.rule_paths_moved = None;
         assert_eq!(facts(&answers).1, Carry::Unknown);
         let mut answers = clean(("p1", "p2"), &[], &[]);
-        answers.shared_paths = None;
+        answers.overlap = None;
         assert_eq!(facts(&answers).1, Carry::Unknown);
+    }
+
+    #[test]
+    fn a_clean_merge_with_no_overlap_is_clean_with_its_tree() {
+        let verdict = base_verdict(&clean(("p1", "p1"), &[], &[]));
+        assert_eq!(
+            verdict,
+            Verdict::Clean {
+                behind: Some(3),
+                tree: "abc123".to_string(),
+                carry: Carry::Yes,
+            }
+        );
+    }
+
+    fn refusal(answers: &Answers) -> (Option<Vec<String>>, Option<String>) {
+        match base_verdict(answers) {
+            Verdict::Behind {
+                overlap, unread, ..
+            } => (overlap, unread),
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_clean_merge_that_overlaps_is_refused_and_names_the_paths() {
+        let (overlap, unread) = refusal(&clean(("p1", "p2"), &[], &["map.md"]));
+        assert_eq!(overlap, Some(vec!["map.md".to_string()]));
+        assert_eq!(unread, None);
+    }
+
+    #[test]
+    fn an_overlap_on_a_plan_refuses_but_is_not_a_carry_file() {
+        let answers = clean(("p1", "p2"), &[], &["docs/plans/x.md"]);
+        let (overlap, _) = refusal(&answers);
+        assert_eq!(overlap, Some(vec!["docs/plans/x.md".to_string()]));
+        assert_eq!(facts(&answers).1, Carry::No(Vec::new()));
+    }
+
+    #[test]
+    fn an_unread_overlap_is_refused_and_says_so() {
+        let mut answers = clean(("p1", "p1"), &[], &[]);
+        answers.overlap = None;
+        let (overlap, unread) = refusal(&answers);
+        assert_eq!(overlap, None);
+        assert_eq!(
+            unread.as_deref(),
+            Some("git did not list the paths changed on both sides")
+        );
+    }
+
+    #[test]
+    fn a_clean_merge_with_no_tree_is_refused() {
+        let mut answers = clean(("p1", "p1"), &[], &[]);
+        answers.merge_tree = Some((0, Vec::new()));
+        let (_, unread) = refusal(&answers);
+        assert_eq!(unread.as_deref(), Some("git merge-tree printed no tree"));
+    }
+
+    #[test]
+    fn a_conflict_or_an_unanswered_merge_tree_is_refused() {
+        let (_, unread) = refusal(&behind(Some((1, b"tree\0map.md\0"))));
+        assert_eq!(unread, None);
+        for answers in [
+            behind(None),
+            behind(Some((128, b""))),
+            behind(Some((129, b""))),
+        ] {
+            let (_, unread) = refusal(&answers);
+            assert!(unread.is_some(), "{answers:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_counts_only_when_whole() {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe broke"))
+            }
+        }
+        assert_eq!(read_complete(&b""[..], 4), Some(Vec::new()));
+        assert_eq!(read_complete(&b"abcd"[..], 4), Some(b"abcd".to_vec()));
+        assert_eq!(read_complete(&b"abcde"[..], 4), None);
+        assert_eq!(read_complete(Broken, 4), None);
     }
 
     #[test]
@@ -815,7 +1034,7 @@ mod tests {
 
     #[test]
     fn the_skipped_facts_say_unknown_and_null() {
-        let facts = BaseFacts::skipped("origin/main", "why".to_string());
+        let facts = BaseFacts::skipped("origin/main", "abc", "why".to_string());
         let json = facts.json_fields().join(",");
         assert!(json.contains("\"behind\":null"), "{json}");
         assert!(json.contains("\"carry\":\"unknown\""), "{json}");

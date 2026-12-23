@@ -470,9 +470,14 @@ fn the_land_journey() {
     step!("long name", last.starts_with("landed"), "{last}");
 }
 
-// A branch behind its base (ADR-0029).
+// A branch behind its base that the land refuses (ADR-0031).
 
 const MAP: &str = "1\n2\n3\n4\n5\n6\n7\n";
+
+/// The base moves line 1 of `map.md`: a path the branch changed, so the land
+/// refuses (ADR-0031), though the merge is clean and line 1 lies outside the
+/// context of the branch's hunk at line 5.
+const FAR: (&str, &str) = ("map.md", "X\n2\n3\n4\n5\n6\n7\n");
 
 /// `feat` changes line 5 of a seven-line `map.md` that `main` has pushed.
 fn map_fixture() -> Fx {
@@ -638,15 +643,30 @@ fn context_moved_next_to_the_branch_reads_carry_no() {
         "{}",
         ran.stdout
     );
+    assert!(
+        ran.stderr.contains("changed on both sides (1): map.md"),
+        "{}",
+        ran.stderr
+    );
 }
 
 #[test]
-fn an_unrelated_change_on_the_base_reads_carry_yes() {
+fn a_far_change_in_a_shared_file_refuses_and_reads_carry_yes() {
     let fx = map_fixture();
-    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    advance_main(&fx, &[FAR]);
     let ran = land(&fx, &["--json"]);
     assert_behind_refusal(&ran, &fx);
     assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
+    assert!(
+        ran.stdout.contains("\"overlap\":[\"map.md\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr.contains("changed on both sides (1): map.md"),
+        "{}",
+        ran.stderr
+    );
     assert_eq!(field(&ran, "carry"), "yes");
 
     // `--force` is refused the same way, and its dry run answers for it.
@@ -665,7 +685,7 @@ fn an_unrelated_change_on_the_base_reads_carry_yes() {
 fn a_moved_rule_file_reads_carry_no_and_names_it() {
     for (path, named) in [("AGENTS.md", "AGENTS.md"), (".adr/packs/x", ".adr/packs/x")] {
         let fx = map_fixture();
-        advance_main(&fx, &[(path, "rules\n")]);
+        advance_main(&fx, &[(path, "rules\n"), FAR]);
         let ran = land(&fx, &["--json"]);
         assert_behind_refusal(&ran, &fx);
         assert_eq!(field(&ran, "carry"), "no", "{path}");
@@ -711,7 +731,7 @@ fn a_fetch_that_fails_skips_the_check_and_the_land_goes_on() {
 #[cfg(unix)]
 fn a_refusal_read_through_a_closed_pipe_is_quiet() {
     let fx = map_fixture();
-    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    advance_main(&fx, &[FAR]);
     let mut cmd = crate::common::amont_cmd();
     cmd.args(["land", "--json"])
         .current_dir(&fx.r.dir)
@@ -754,7 +774,7 @@ fn a_refusal_read_through_a_closed_pipe_is_quiet() {
 #[cfg(unix)]
 fn a_carry_that_outlasts_its_timeout_reads_unknown_and_still_refuses() {
     let fx = map_fixture();
-    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    advance_main(&fx, &[FAR]);
     let real = String::from_utf8(
         Command::new("sh")
             .args(["-c", "command -v git"])
@@ -781,4 +801,401 @@ fn a_carry_that_outlasts_its_timeout_reads_unknown_and_still_refuses() {
         "{:?}",
         started.elapsed()
     );
+}
+
+// A behind head the land accepts (ADR-0031): a clean trial merge, and no path
+// changed on both sides since the fork point.
+
+fn journal_lines(fx: &Fx) -> Vec<String> {
+    std::fs::read_to_string(fx.r.path(".git/greengate/land-journal.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn accepted_lines(fx: &Fx) -> Vec<String> {
+    journal_lines(fx)
+        .into_iter()
+        .filter(|l| l.contains("\"reason\":\"behind-base-accepted\""))
+        .collect()
+}
+
+fn is_tree_sha(s: &str) -> bool {
+    s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[test]
+fn an_unrelated_change_on_the_base_lands() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+
+    // The dry run reads the refs it has: once fetched, it says it would land
+    // and writes nothing.
+    plain_git(&fx.r.dir, &["fetch", "-q", "origin"]);
+    let dry = land(&fx, &["--dry-run", "--json"]);
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(status_of(&dry), "would-land");
+    assert!(dry.stderr.contains("; would land"), "{}", dry.stderr);
+    assert!(journal_lines(&fx).is_empty(), "a dry run wrote the journal");
+
+    let ran = land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(status_of(&ran), "landed");
+    assert_eq!(tip(&fx, "feat"), head(&fx));
+    assert!(ran.stdout.contains("\"behind\":1"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("\"overlap\":[]"), "{}", ran.stdout);
+    let tree = field(&ran, "trial_merge");
+    assert!(is_tree_sha(&tree), "{tree}: {}", ran.stdout);
+    let base_sha = field(&ran, "base_sha");
+    assert_eq!(base_sha, tracking_main(&fx));
+    assert_eq!(
+        plain_git(
+            &fx.r.dir,
+            &["merge-tree", "--write-tree", &head(&fx), &base_sha]
+        ),
+        tree,
+        "the recorded tree is the merge of what was pushed and the base judged"
+    );
+    let shown: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter(|l| l.contains("behind origin/main") || l.contains("trial merge clean"))
+        .collect();
+    assert_eq!(shown.len(), 2, "{}", ran.stderr);
+    assert!(shown.iter().all(|l| l.chars().count() < 80), "{shown:?}");
+    assert!(shown[1].ends_with("no path overlaps; landing"), "{shown:?}");
+
+    let accepted = accepted_lines(&fx);
+    assert_eq!(accepted.len(), 1, "{:?}", journal_lines(&fx));
+    for key in ["trial_merge", "base_sha", "pushed"] {
+        assert!(
+            accepted[0].contains(&format!("\"{key}\":")),
+            "{key}: {}",
+            accepted[0]
+        );
+    }
+    assert!(accepted[0].contains(&head(&fx)), "{}", accepted[0]);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_detached_land_of_an_unrelated_base_change_lands() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    let launched = land(&fx, &["--detach", "--json"]);
+    assert_eq!(launched.code, 0, "{}", launched.stderr);
+    assert!(
+        launched.stderr.contains("no path overlaps; landing"),
+        "the launcher says it: {}",
+        launched.stderr
+    );
+    let receipt = field(&launched, "receipt");
+    let waited = land(&fx, &["--wait", &receipt]);
+    assert_eq!(waited.code, 0, "{}{}", waited.stdout, waited.stderr);
+    assert_eq!(tip(&fx, "feat"), head(&fx));
+    assert_eq!(accepted_lines(&fx).len(), 1, "{:?}", journal_lines(&fx));
+}
+
+#[test]
+fn a_rename_on_the_branch_overlaps_an_edit_of_the_old_path() {
+    let fx = fixture("feat");
+    fx.r.git(&["switch", "-q", "main"]);
+    fx.r.stage("map.md", MAP);
+    fx.r.commit("map");
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    fx.r.git(&["switch", "-q", "feat"]);
+    plain_git(&fx.r.dir, &["rebase", "-q", "main"]);
+    fx.r.git(&["mv", "map.md", "atlas.md"]);
+    fx.r.commit("rename");
+    advance_main(&fx, &[FAR]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
+    assert!(
+        ran.stdout.contains("\"overlap\":[\"map.md\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!on_bare(&fx, "feat"));
+}
+
+#[test]
+fn a_plan_file_changed_on_both_sides_refuses() {
+    let fx = fixture("feat");
+    let plan = "docs/plans/p.md";
+    fx.r.git(&["switch", "-q", "main"]);
+    std::fs::create_dir_all(fx.r.path("docs/plans")).expect("mkdir");
+    fx.r.stage(plan, MAP);
+    fx.r.commit("plan");
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    fx.r.git(&["switch", "-q", "feat"]);
+    plain_git(&fx.r.dir, &["rebase", "-q", "main"]);
+    fx.r.stage(plan, "1\n2\n3\n4\nB\n6\n7\n");
+    fx.r.commit("plan line 5");
+    advance_main(&fx, &[(plan, "X\n2\n3\n4\n5\n6\n7\n")]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
+    assert!(
+        ran.stderr
+            .contains("changed on both sides (1): docs/plans/p.md"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("\"carry_files\":[\"docs/plans"),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn an_overlap_outside_a_relative_diff_still_refuses() {
+    let fx = map_fixture();
+    std::fs::create_dir_all(fx.r.path("sub")).expect("mkdir");
+    fx.r.stage("sub/s.txt", "s\n");
+    fx.r.commit("sub");
+    fx.r.git(&["config", "diff.relative", "true"]);
+    advance_main(&fx, &[FAR]);
+    let mut cmd = crate::common::amont_cmd();
+    cmd.args(["land", "--json"])
+        .current_dir(fx.r.path("sub"))
+        .stdin(std::process::Stdio::null());
+    common::Repo::strip_git_env_impl(&mut cmd);
+    let out = cmd.output().expect("land");
+    let ran = Ran {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    };
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stdout.contains("\"overlap\":[\"map.md\"]"),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn a_gitlink_bumped_on_both_sides_refuses_despite_ignore_submodules() {
+    let fx = map_fixture();
+    let first = head(&fx);
+    fx.r.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{first},mod"),
+    ]);
+    fx.r.commit("gitlink");
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "feat:main"]);
+    // Both sides point the gitlink at the same new commit: a clean merge.
+    let second = plain_git(&fx.r.dir, &["rev-parse", &format!("{first}~1")]);
+    fx.r.git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("160000,{second},mod"),
+    ]);
+    fx.r.commit("bump");
+    let other = fx.r.path(".git/other-writer");
+    plain_git(
+        &fx.r.dir,
+        &["clone", "-q", bare_url(&fx), other.to_str().expect("utf8")],
+    );
+    plain_git(&other, &["config", "user.email", "o@example.com"]);
+    plain_git(&other, &["config", "user.name", "o"]);
+    plain_git(
+        &other,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("160000,{second},mod"),
+        ],
+    );
+    plain_git(&other, &["commit", "-q", "-m", "bump too"]);
+    plain_git(&other, &["push", "-q", "origin", "main"]);
+    fx.r.git(&["config", "diff.ignoreSubmodules", "all"]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stdout.contains("\"overlap\":[\"mod\"]"),
+        "{}",
+        ran.stdout
+    );
+}
+
+/// The pre-push hook, once: commits `edit` (path, body) and asks to push again.
+#[cfg(unix)]
+fn hook_commits_once(fx: &Fx, path: &str, body: &str) {
+    let mark = fx.r.path(".git/hook-ran");
+    hook(
+        fx,
+        &format!(
+            "if [ ! -e '{mark}' ]; then\n  touch '{mark}'\n  printf '{body}' > '{path}'\n  git add '{path}'\n  git commit -q --no-verify -m hooked\n  echo 'Rebased onto origin/main. This push refs predate the rebase - push again.'\n  exit 1\nfi",
+            mark = mark.display(),
+            body = body.replace('\n', "\\n"),
+        ),
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hook_retry_onto_an_overlap_refuses() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    // The hook adds the base's own file, byte for byte: a clean merge, and a
+    // path on both sides.
+    hook_commits_once(&fx, "elsewhere.txt", "far away\n");
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(ran.stderr.contains("retrying once"), "{}", ran.stderr);
+    assert!(ran.stdout.contains("\"conflicts\":[]"), "{}", ran.stdout);
+    assert!(
+        ran.stdout.contains("\"overlap\":[\"elsewhere.txt\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!on_bare(&fx, "feat"), "the hook's commit was pushed");
+    assert!(accepted_lines(&fx).is_empty(), "{:?}", journal_lines(&fx));
+    assert_eq!(journal_lines(&fx).len(), 1, "{:?}", journal_lines(&fx));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hook_retry_whose_recheck_cannot_fetch_refuses() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    hook_commits_once(&fx, "mine.txt", "mine\n");
+    // The hook also points the fetch at nowhere; the push keeps its URL.
+    fx.r.git(&["config", "remote.origin.pushurl", bare_url(&fx)]);
+    let mark = fx.r.path(".git/hook-ran");
+    let hook_path = fx.r.path(".git/hooks/pre-push");
+    let body = std::fs::read_to_string(&hook_path).expect("hook");
+    let body = body.replacen(
+        &format!("  touch '{}'\n", mark.display()),
+        &format!(
+            "  touch '{}'\n  git config remote.origin.url /nowhere/missing.git\n",
+            mark.display()
+        ),
+        1,
+    );
+    common::fixture_exec(&hook_path, &body);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stderr.contains("the new commit was not checked"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("nothing was pushed"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("; rebase first"), "{}", ran.stderr);
+    assert!(!on_bare(&fx, "feat"), "the hook's commit was pushed");
+    // Nothing judged the new commit: no fact of the old one is kept.
+    assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "unknown");
+    assert!(accepted_lines(&fx).is_empty(), "{:?}", journal_lines(&fx));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_head_that_moves_after_the_check_is_refused() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    // A `git` that, on the first remote-tip read (after the base check),
+    // commits an overlapping edit: HEAD is no longer the sha judged.
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("sh")
+            .stdout,
+    )
+    .expect("utf8");
+    let real = real.trim();
+    let shim = fx.r.path(".git/move-shim");
+    std::fs::create_dir_all(&shim).expect("mkdir");
+    common::fixture_exec(
+        &shim.join("git"),
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = ls-remote ] && [ ! -e '{dir}/moved' ]; then\n    touch '{dir}/moved'\n    printf 'mine\\n' > elsewhere.txt\n    {real} add elsewhere.txt\n    {real} commit -q --no-verify -m moved\n  fi\ndone\nexec {real} \"$@\"\n",
+            dir = shim.display(),
+        ),
+    );
+    let ran = land_with(&fx, &["--json"], Some(&shim));
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stderr.contains("HEAD moved since the base check"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("; rebase first"), "{}", ran.stderr);
+    assert!(!on_bare(&fx, "feat"));
+    // Nothing judged the new commit: no fact of the old one is kept.
+    assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "unknown");
+    assert!(accepted_lines(&fx).is_empty(), "{:?}", journal_lines(&fx));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hook_retry_with_no_overlap_is_judged_again_and_lands() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    hook_commits_once(&fx, "mine.txt", "mine\n");
+    let ran = land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stderr.contains("retrying once"), "{}", ran.stderr);
+    assert_eq!(tip(&fx, "feat"), head(&fx));
+    let tree = field(&ran, "trial_merge");
+    let base_sha = field(&ran, "base_sha");
+    assert_eq!(
+        plain_git(
+            &fx.r.dir,
+            &["merge-tree", "--write-tree", &head(&fx), &base_sha]
+        ),
+        tree,
+        "the facts are the hook commit's"
+    );
+    let accepted = accepted_lines(&fx);
+    assert_eq!(accepted.len(), 1, "{:?}", journal_lines(&fx));
+    assert!(
+        accepted[0].contains(&format!("\"pushed\":\"{}\"", head(&fx))),
+        "{}",
+        accepted[0]
+    );
+}
+
+#[test]
+fn a_directory_the_base_renamed_refuses_whatever_the_merge_config() {
+    let fx = fixture("feat");
+    fx.r.git(&["switch", "-q", "main"]);
+    std::fs::create_dir_all(fx.r.path("old")).expect("mkdir");
+    fx.r.stage("old/a.txt", "a\n");
+    fx.r.commit("old dir");
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    fx.r.git(&["switch", "-q", "feat"]);
+    plain_git(&fx.r.dir, &["rebase", "-q", "main"]);
+    fx.r.stage("old/x.txt", "x\n");
+    fx.r.commit("a file under old/");
+    let other = fx.r.path(".git/other-writer");
+    plain_git(
+        &fx.r.dir,
+        &["clone", "-q", bare_url(&fx), other.to_str().expect("utf8")],
+    );
+    plain_git(&other, &["config", "user.email", "o@example.com"]);
+    plain_git(&other, &["config", "user.name", "o"]);
+    plain_git(&other, &["mv", "old", "new"]);
+    plain_git(&other, &["commit", "-q", "-m", "rename the directory"]);
+    plain_git(&other, &["push", "-q", "origin", "main"]);
+    // With this config a plain merge-tree moves old/x.txt to new/x.txt and
+    // calls it clean; no path of the branch is a path the base changed.
+    fx.r.git(&["config", "merge.directoryRenames", "true"]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stdout.contains("\"conflicts\":[\"new/x.txt\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!on_bare(&fx, "feat"));
 }

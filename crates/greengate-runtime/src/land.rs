@@ -150,7 +150,7 @@ pub struct Report {
     /// Why a refusal is the one it is, when it has a stable name
     /// (`behind-base`).
     pub(crate) reason: Option<&'static str>,
-    /// What the base check learned (ADR-0029); `None` before it ran.
+    /// What the base check learned (ADR-0031); `None` before it ran.
     pub(crate) base: Option<crate::land_base::BaseFacts>,
 }
 
@@ -863,21 +863,23 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Pr
         Err(refused) => return *refused,
     };
 
-    // ADR-0029: a branch behind its base is refused before any gate runs.
+    // ADR-0031: a branch behind its base is refused before any gate runs,
+    // unless its trial merge is clean and no path overlaps.
+    let launch = if pin.is_some() {
+        Launch::Detached
+    } else {
+        Launch::Foreground
+    };
     let head = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
     let how = crate::land_base::How::Real { budget, progress };
     report = match crate::land_base::check(&remote, &head, how) {
         crate::land_base::Outcome::Go(facts) => {
+            say_accepted(&facts, launch);
             report.base = Some(facts);
             report
         }
         crate::land_base::Outcome::Behind(facts) => {
             report.pushed = head;
-            let launch = if pin.is_some() {
-                Launch::Detached
-            } else {
-                Launch::Foreground
-            };
             return refuse_behind(report, facts, launch);
         }
     };
@@ -906,6 +908,16 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Pr
             }
         }
         report.pushed = sha.clone();
+        // An accepted behind head is bound to the sha it judged: a HEAD that
+        // moved since never inherits the acceptance.
+        if let Some(facts) = report
+            .base
+            .as_ref()
+            .filter(|f| f.accepted() && f.head != sha)
+        {
+            let facts = facts.clone();
+            return refuse_unjudged(report, facts, "HEAD moved since the base check", launch);
+        }
         let lease = match mode {
             Mode::Force => Some(expected_old.as_str()),
             Mode::Plain => None,
@@ -930,7 +942,12 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Pr
         let land_env = format!("{sha} {}", or_zeros(&expected_old));
         let run = push(&url, &sha, &dst, lease, &land_env);
         match run.outcome {
-            PushOutcome::Done => break sha,
+            PushOutcome::Done => {
+                if report.base.as_ref().is_some_and(|f| f.accepted()) {
+                    journal(&report, "behind-base-accepted");
+                }
+                break sha;
+            }
             PushOutcome::Signal(sig) => {
                 report.status = Status::Interrupted(sig);
                 return report;
@@ -970,6 +987,28 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Pr
                     report.status = Status::Unreachable;
                     report.next = vec![format!("git ls-remote {remote} refs/heads/{rb}")];
                     return report;
+                }
+            }
+            // An accepted behind head was judged, not the commit the hook
+            // made: judge that one too, and refuse what cannot be judged.
+            if let Some(judged) = report.base.clone().filter(|f| f.accepted()) {
+                let how = crate::land_base::How::Real { budget, progress };
+                report.pushed = head_now.clone();
+                match crate::land_base::check(&remote, &head_now, how) {
+                    crate::land_base::Outcome::Behind(facts) => {
+                        return refuse_behind(report, facts, launch);
+                    }
+                    crate::land_base::Outcome::Go(crate::land_base::BaseFacts {
+                        skipped: Some(skip),
+                        ..
+                    }) => {
+                        let why = format!("the pre-push hook moved HEAD and {skip}");
+                        return refuse_unjudged(report, judged, &why, launch);
+                    }
+                    crate::land_base::Outcome::Go(facts) => {
+                        say_accepted(&facts, launch);
+                        report.base = Some(facts);
+                    }
                 }
             }
             continue;
@@ -1040,7 +1079,11 @@ pub(crate) fn behind_at_launch(progress: crate::land_base::Progress) -> Option<R
     let head = git::stdout(&["rev-parse", "HEAD"])?;
     let how = crate::land_base::How::Real { budget, progress };
     match crate::land_base::check(&remote, &head, how) {
-        crate::land_base::Outcome::Go(_) => None,
+        crate::land_base::Outcome::Go(facts) => {
+            // The worker's stderr goes to its log: say it here too.
+            say_accepted(&facts, Launch::Detached);
+            None
+        }
         crate::land_base::Outcome::Behind(facts) => {
             report.pushed = head;
             Some(refuse_behind(report, facts, Launch::Detached))
@@ -1060,33 +1103,71 @@ enum Launch {
 /// The most conflicted paths stderr names before `and N more`.
 const CONFLICTS_SHOWN: usize = 5;
 
-/// The refusal of a branch behind its base (ADR-0029): the lines on stderr,
-/// `next`, and, for a real land, the journal line.
-fn refuse_behind(mut report: Report, facts: crate::land_base::BaseFacts, launch: Launch) -> Report {
-    let behind = facts.behind.map_or_else(
+/// `3 commits behind`, or `behind` when git did not count them.
+fn behind_words(facts: &crate::land_base::BaseFacts) -> String {
+    facts.behind.map_or_else(
         || "behind".to_string(),
         |n| format!("{n} commit{} behind", if n == 1 { "" } else { "s" }),
-    );
+    )
+}
+
+/// `<label> (N): a, b and M more` on stderr, when `paths` is not empty.
+fn say_paths(label: &str, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = paths
+        .iter()
+        .take(CONFLICTS_SHOWN)
+        .map(|path| shell_word(path))
+        .collect();
+    let more = match paths.len().saturating_sub(CONFLICTS_SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
     eprintln!(
-        "{BIN}: land: the branch is {behind} {}; a merge would refuse it",
+        "{BIN}: land: {label} ({}): {}{more}",
+        paths.len(),
+        shown.join(", ")
+    );
+}
+
+/// The two lines of a behind head the land goes on with (ADR-0031); nothing
+/// for any other `Go`.
+fn say_accepted(facts: &crate::land_base::BaseFacts, launch: Launch) {
+    let Some(tree) = &facts.trial_merge else {
+        return;
+    };
+    eprintln!(
+        "{BIN}: land: the branch is {} {}",
+        behind_words(facts),
         facts.base
     );
-    if !facts.conflicts.is_empty() {
-        let shown: Vec<String> = facts
-            .conflicts
-            .iter()
-            .take(CONFLICTS_SHOWN)
-            .map(|path| shell_word(path))
-            .collect();
-        let more = match facts.conflicts.len().saturating_sub(CONFLICTS_SHOWN) {
-            0 => String::new(),
-            n => format!(" and {n} more"),
-        };
-        eprintln!(
-            "{BIN}: land: conflicts ({}): {}{more}",
-            facts.conflicts.len(),
-            shown.join(", ")
-        );
+    let end = if launch == Launch::DryRun {
+        "would land"
+    } else {
+        "landing"
+    };
+    eprintln!(
+        "{BIN}: land: trial merge clean (tree {}), no path overlaps; {end}",
+        short(tree)
+    );
+}
+
+/// The refusal of a branch behind its base (ADR-0031): the lines on stderr,
+/// `next`, and, for a real land, the journal line.
+fn refuse_behind(report: Report, facts: crate::land_base::BaseFacts, launch: Launch) -> Report {
+    eprintln!(
+        "{BIN}: land: the branch is {} {}; rebase first",
+        behind_words(&facts),
+        facts.base
+    );
+    say_paths("conflicts", &facts.conflicts);
+    if let Some(overlap) = &facts.overlap {
+        say_paths("changed on both sides", overlap);
+    }
+    if let Some(why) = &facts.unread {
+        eprintln!("{BIN}: land: could not judge the trial merge: {why}");
     }
     let named: Vec<String> = facts.carry.files().iter().map(|f| shell_word(f)).collect();
     let why = if named.is_empty() {
@@ -1098,6 +1179,41 @@ fn refuse_behind(mut report: Report, facts: crate::land_base::BaseFacts, launch:
         "{BIN}: land: after the rebase, the review carries (advisory, until f428): {}{why}",
         facts.carry.word()
     );
+    refused_behind(report, facts, launch)
+}
+
+/// The refusal of an accepted behind head whose commit is no longer the one
+/// judged (a HEAD that moved, or a hook retry the check could not judge):
+/// nothing claims a merge was judged.
+fn refuse_unjudged(
+    report: Report,
+    mut facts: crate::land_base::BaseFacts,
+    why: &str,
+    launch: Launch,
+) -> Report {
+    eprintln!(
+        "{BIN}: land: {why}; the new commit was not checked against {}",
+        facts.base
+    );
+    eprintln!("{BIN}: land: nothing was pushed");
+    // Every answer of the check was about the commit judged, not this one.
+    facts.trial_merge = None;
+    facts.head = report.pushed.clone();
+    facts.unread = Some(why.to_string());
+    facts.overlap = None;
+    facts.behind = None;
+    facts.conflicts.clear();
+    facts.carry = crate::land_base::Carry::Unknown;
+    refused_behind(report, facts, launch)
+}
+
+/// What every `behind-base` refusal sets: status, reason, `next`, the facts
+/// and, for a real land, the journal line.
+fn refused_behind(
+    mut report: Report,
+    facts: crate::land_base::BaseFacts,
+    launch: Launch,
+) -> Report {
     let mut land = format!("{BIN} land");
     if launch == Launch::Detached {
         land.push_str(" --detach");
@@ -1110,18 +1226,20 @@ fn refuse_behind(mut report: Report, facts: crate::land_base::BaseFacts, launch:
     report.next = vec![format!("git rebase {}", shell_word(&facts.base)), land];
     report.base = Some(facts);
     if launch != Launch::DryRun {
-        journal(&report);
+        journal(&report, "behind-base");
     }
     report
 }
 
-/// `<git-common-dir>/greengate/land-journal.jsonl`, one line per real refusal.
-/// A write that fails is said on stderr and never fails the land.
-fn journal(report: &Report) {
-    let (Some(facts), Some(reason)) = (&report.base, report.reason) else {
+/// `<git-common-dir>/greengate/land-journal.jsonl`: one line per real
+/// refusal (`behind-base`), and one per accepted behind head once its push
+/// was accepted (`behind-base-accepted`). A write that fails is said on
+/// stderr and never fails the land.
+fn journal(report: &Report, reason: &str) {
+    let Some(facts) = &report.base else {
         return;
     };
-    let line = json::object(&[
+    let mut fields = vec![
         json::int_field("ts", now_nanos() / 1_000_000_000),
         json::string_field("branch", &report.branch),
         json::string_field("base", &facts.base),
@@ -1132,7 +1250,13 @@ fn journal(report: &Report) {
         json::string_field("carry", facts.carry.word()),
         json::string_array_field("conflicts", &facts.conflicts),
         json::string_field("reason", reason),
-    ]);
+        json::opt_string_field("base_sha", facts.base_sha.as_deref()),
+        json::string_field("pushed", &report.pushed),
+    ];
+    if let Some(tree) = &facts.trial_merge {
+        fields.push(json::string_field("trial_merge", tree));
+    }
+    let line = json::object(&fields);
     if let Err(why) = append_journal(&line) {
         eprintln!("{BIN}: land: journal not written: {why}");
     }
@@ -1149,7 +1273,9 @@ fn append_journal(line: &str) -> Result<(), String> {
         .append(true)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(file, "{line}").map_err(|e| format!("{}: {e}", path.display()))
+    // One write, so lands from sibling worktrees never interleave a line.
+    file.write_all(format!("{line}\n").as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The refusal of a detached land whose HEAD is no longer the sha it judged.
@@ -1740,6 +1866,7 @@ fn dry_run_branch() -> (Report, &'static str) {
             report.pushed = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
             match crate::land_base::check(&remote, &report.pushed, crate::land_base::How::DryRun) {
                 crate::land_base::Outcome::Go(facts) => {
+                    say_accepted(&facts, Launch::DryRun);
                     report.base = Some(facts);
                     (report, "would-land")
                 }
