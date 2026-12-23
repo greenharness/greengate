@@ -72,6 +72,15 @@ A command started by `greengate slot run --detach -- <cmd>` no longer sees `GREE
 
 ## Verification results
 
+Load 450 to 500 throughout; the host slot line was stalled (17 ahead, the head holding 57 min), so each run was `greengate slot run --now`.
+
+- Before (both edits reverted, `GREENGATE_SLOT_DETACHED=1`): expected f91's three to fail; got 33 of 37 passed, failed `a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall`, `a_timed_out_wait_exits_75_without_running_anything`, `the_cap_has_one_flag_an_alias_and_a_limit` and the new test.
+- After, same command: 37 of 37 passed.
+- New test with only the `spawn` `env_remove` taken out: failed, log `marker=1` then `no progress in the host slot line for 1s`; restored, it passes.
+- Suite under a detached worker of the built binary (`./target/debug/greengate slot run --detach -- cargo test -p greengate --test it -- slot_run::`, a scratch one-slot queue): 37 passed, log ends `slot run exited 0`.
+- Direct probe, built binary: `marker=unset`, `slot run exited 0`. A first probe read `marker=1` from a binary still built from the reverted source; rebuilt, it read `unset`.
+- `cargo fmt --check`, `cargo clippy -p greengate -p greengate-runtime --all-targets -- -D warnings`: exit 0; `cargo test -p greengate-runtime slot_cmd`: 26 passed.
+
 ## Implementation review
 
 ## Decision log
