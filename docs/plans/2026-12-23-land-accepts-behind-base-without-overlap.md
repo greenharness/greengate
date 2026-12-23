@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f98-land-accepts-behind-base-without-overlap
 repos: [greengate]
 adrs: [ADR-0029, ADR-0031]
@@ -93,20 +93,30 @@ A branch behind its base used to be refused every time. Now `greengate land` pus
 
 ## Verification results
 
-Observed 2026-12-23 on `0be41061e` plus the working tree.
+Observed 2026-12-23. First pass on `0be41061e` plus the working tree; final pass on the closing tree, rebased on `f5347d667` (f97 and f565 merged).
 
 - `cargo test -p greengate-runtime land_base` → pass expected → passed (with the 7 new unit tests); `cargo test -p greengate-runtime land` → passed.
 - `cargo test -p greengate --test it -- flows::land` → all pass expected → 18 passed after fixing two test fixtures (the hook test's content made a conflict, not an overlap; the gitlink test picked one sha twice). `cargo test -p greengate --test it -- land` → 73 passed.
+- Final tree: `cargo test -p greengate-runtime land` → passed; `cargo test -p greengate --test it -- land` → 80 passed; clippy `-D warnings` and `cargo fmt --check` → exit 0.
+- Mutation: `Verdict::Clean` disabled → `an_unrelated_change_on_the_base_lands` fails expected → failed (exit 1, refused); `merge.directoryRenames=conflict` changed to `=true` → `a_directory_the_base_renamed_refuses_whatever_the_merge_config` fails expected → failed, and the branch landed with its file moved. Both restored.
 - Mutation: `--ignore-submodules=none` removed → `a_gitlink_bumped_on_both_sides_refuses_despite_ignore_submodules` fails expected → failed, and the head was pushed; the sha binding disabled → `a_head_that_moves_after_the_check_is_refused` fails expected → failed, and the head was pushed. Both restored.
 - Pilot, built binary, scratch bare remote, base moved by an unrelated file → exit 0 expected → exit 0, the two lines, remote = HEAD, `trial_merge` set, one `behind-base-accepted` journal line with `base_sha` and `pushed`. Base then edits the branch's file → exit 1 `behind-base` expected → exit 1, `conflicts (1): f.txt`, `overlap: null` (not read on a conflict).
 - `cargo fmt`, `cargo clippy -p greengate -p greengate-runtime --all-targets -- -D warnings`, `cargo check -p greengate-runtime --target x86_64-pc-windows-gnu`, `greentopo check` (151 records, no findings), `relais programme check docs/programmes/follow-ups` → exit 0 each.
 
 ## Carried findings, done in implementation
 
-- The skipped re-check and the moved HEAD print their own lines (`the new commit was not checked`, `nothing was pushed`) and never `a merge would refuse it` (tui); both tests assert it.
+- The skipped re-check and the moved HEAD print their own lines (`the new commit was not checked`, `nothing was pushed`) and never `a merge would refuse it` (tui); both tests assert the absence of `; rebase first`, the refusal headline.
 - The non-unix read decision is `read_complete`, built for tests on every platform, reading cap + 1, with a unit test (backend, lang:rust).
 - The gitlink test (lang:rust); the hook-retry overlap test asserts the journal (lang:rust); ADR-0031 names the two unjudged-head refusals (architect); the comments citing ADR-0029 cite ADR-0031 (architect).
 - Not done here: holding the merge until skills `t35` (architect, deliberate: the ticket's Done-when requires this merge; t35 is open and unstarted). The release hold and the two-week count go to the fold as a follow-up ticket blocked by `t35` (po, backend).
+
+## Implementation review
+
+- implementation-review (opus): round 1 approve-with-changes (unjudged refusal kept old facts, fixed; plan record items, fixed here); Delta and confirming Delta approve-with-changes, plan items only; 130k+53k+43k, 295+36+58 s.
+- backend (sonnet): round 1 approve-with-changes (retry-accept test, one journal write, holds-until; fixed); Delta approve-with-changes (directory-rename pin test, added); confirming Delta approve. 78k+24k+20k.
+- lang:rust (sonnet): round 1 approve-with-changes (unjudged facts, skip arm, wording, fixed; unix partial read deliberate: no descendant holds `git diff --name-only` stdout without a terminal); Delta approve. 60k+16k.
+- unix (sonnet): round 1 approve-with-changes (unjudged facts, fixed); Delta approve. Deliberate: Ctrl-C after an accepted push writes no accepted line (the count is a lower bound); the `--detach` launch document carries no `trial_merge` (the worker's report and journal do).
+- tui (sonnet): round 1 approve-with-changes (wording, headline cause, unjudged overlap, fixed; "no path overlaps" kept for 80 columns, deliberate); Delta approve-with-changes (headline 82 columns, now `; rebase first`); confirming Delta approve. Left open, filed as a follow-up: no test asserts the headline is printed (implementation-review, backend, low).
 
 ## Decision log
 
