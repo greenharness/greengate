@@ -107,6 +107,8 @@ mod snapshot_deps;
 mod spawn_budget;
 mod staged_index;
 mod test_selected;
+#[cfg(unix)]
+mod test_tmpdir;
 mod tool_tables;
 mod tree_gates;
 mod trust_display;
