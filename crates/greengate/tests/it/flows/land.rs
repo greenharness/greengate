@@ -1088,11 +1088,7 @@ fn a_hook_retry_whose_recheck_cannot_fetch_refuses() {
         ran.stderr
     );
     assert!(ran.stderr.contains("nothing was pushed"), "{}", ran.stderr);
-    assert!(
-        !ran.stderr.contains("rebase before landing"),
-        "{}",
-        ran.stderr
-    );
+    assert!(!ran.stderr.contains("; rebase first"), "{}", ran.stderr);
     assert!(!on_bare(&fx, "feat"), "the hook's commit was pushed");
     // Nothing judged the new commit: no fact of the old one is kept.
     assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
@@ -1132,11 +1128,7 @@ fn a_head_that_moves_after_the_check_is_refused() {
         "{}",
         ran.stderr
     );
-    assert!(
-        !ran.stderr.contains("rebase before landing"),
-        "{}",
-        ran.stderr
-    );
+    assert!(!ran.stderr.contains("; rebase first"), "{}", ran.stderr);
     assert!(!on_bare(&fx, "feat"));
     // Nothing judged the new commit: no fact of the old one is kept.
     assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
@@ -1171,4 +1163,39 @@ fn a_hook_retry_with_no_overlap_is_judged_again_and_lands() {
         "{}",
         accepted[0]
     );
+}
+
+#[test]
+fn a_directory_the_base_renamed_refuses_whatever_the_merge_config() {
+    let fx = fixture("feat");
+    fx.r.git(&["switch", "-q", "main"]);
+    std::fs::create_dir_all(fx.r.path("old")).expect("mkdir");
+    fx.r.stage("old/a.txt", "a\n");
+    fx.r.commit("old dir");
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    fx.r.git(&["switch", "-q", "feat"]);
+    plain_git(&fx.r.dir, &["rebase", "-q", "main"]);
+    fx.r.stage("old/x.txt", "x\n");
+    fx.r.commit("a file under old/");
+    let other = fx.r.path(".git/other-writer");
+    plain_git(
+        &fx.r.dir,
+        &["clone", "-q", bare_url(&fx), other.to_str().expect("utf8")],
+    );
+    plain_git(&other, &["config", "user.email", "o@example.com"]);
+    plain_git(&other, &["config", "user.name", "o"]);
+    plain_git(&other, &["mv", "old", "new"]);
+    plain_git(&other, &["commit", "-q", "-m", "rename the directory"]);
+    plain_git(&other, &["push", "-q", "origin", "main"]);
+    // With this config a plain merge-tree moves old/x.txt to new/x.txt and
+    // calls it clean; no path of the branch is a path the base changed.
+    fx.r.git(&["config", "merge.directoryRenames", "true"]);
+    let ran = land(&fx, &["--json"]);
+    assert_behind_refusal(&ran, &fx);
+    assert!(
+        ran.stdout.contains("\"conflicts\":[\"new/x.txt\"]"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!on_bare(&fx, "feat"));
 }

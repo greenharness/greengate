@@ -1158,7 +1158,7 @@ fn say_accepted(facts: &crate::land_base::BaseFacts, launch: Launch) {
 /// `next`, and, for a real land, the journal line.
 fn refuse_behind(report: Report, facts: crate::land_base::BaseFacts, launch: Launch) -> Report {
     eprintln!(
-        "{BIN}: land: the branch is {} {}; rebase before landing",
+        "{BIN}: land: the branch is {} {}; rebase first",
         behind_words(&facts),
         facts.base
     );
