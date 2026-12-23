@@ -103,6 +103,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-21: f79 closed (greengate#808, merged 2026-12-21; no code change: the templates are exercised host-mode on `ubuntu-latest`, and no `docker` runner is added to the fleet). Filed f84 from its leftovers (afk: run the host-mode canary of the go, python and rust templates in a scratch repository). The Node-in-container change it held is f82, already filed.
 
+2026-12-23: f97 closed (greengate#846, merged 2026-12-23; unreleased): `land --tag v*` (and `--detach`) refuses a tag off `<remote>/<default>`'s first-parent line, naming the merge commit; `greengate.releaseBranch` overrides, `any` disables. Filed from its leftovers: sugary-cape (afk: the suggested re-tag keeps an annotated tag), fast-ocean (afk: a failed ref lookup in `tag_line` refuses as `Unreadable`, with a test) and sober-newt (afk: a dry run on relais `v0.117.0` names its merge commit, once released).
+
 ## Not yet specified
 
 (none)
