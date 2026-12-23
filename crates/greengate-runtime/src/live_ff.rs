@@ -95,13 +95,106 @@ pub(crate) fn never_prompt(command: &mut Command) -> &mut Command {
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
 }
 
+/// Why the fast-forward could not be tried or finished. Its text is the
+/// [`Outcome::LeftAlone`] reason.
+#[derive(Debug)]
+enum LiveFfError {
+    TimedOut {
+        subcommand: String,
+    },
+    Overflowed {
+        subcommand: String,
+    },
+    NotRun {
+        subcommand: String,
+        source: std::io::Error,
+    },
+    GitPath {
+        marker: &'static str,
+    },
+    Status,
+    Merge {
+        remote_ref: String,
+        stderr: String,
+    },
+    Fetch {
+        stderr: String,
+    },
+    OriginHeadUnset,
+    OriginHeadElsewhere {
+        head: String,
+    },
+    Backup {
+        name: String,
+        source: std::io::Error,
+    },
+    RemoveBackup {
+        backup: PathBuf,
+        source: std::io::Error,
+    },
+    Restore {
+        original: PathBuf,
+        backup: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for LiveFfError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut { subcommand } => {
+                write!(formatter, "git {subcommand} did not finish in time")
+            }
+            Self::Overflowed { subcommand } => {
+                write!(formatter, "git {subcommand} printed too much")
+            }
+            Self::NotRun { subcommand, source } => {
+                write!(formatter, "git {subcommand} did not run: {source}")
+            }
+            Self::GitPath { marker } => {
+                write!(formatter, "git rev-parse --git-path {marker} failed")
+            }
+            Self::Status => formatter.write_str("git status failed"),
+            Self::Merge { remote_ref, stderr } => {
+                write!(
+                    formatter,
+                    "git merge --ff-only {remote_ref} failed: {stderr}"
+                )
+            }
+            Self::Fetch { stderr } => write!(formatter, "git fetch origin failed: {stderr}"),
+            Self::OriginHeadUnset => formatter.write_str("origin/HEAD is not set"),
+            Self::OriginHeadElsewhere { head } => write!(formatter, "origin/HEAD names {head}"),
+            Self::Backup { name, source } => {
+                write!(formatter, "could not back up {name}: {source}")
+            }
+            Self::RemoveBackup { backup, source } => write!(
+                formatter,
+                "fast-forwarded, but could not remove {}: {source}",
+                backup.display()
+            ),
+            Self::Restore {
+                original,
+                backup,
+                source,
+            } => write!(
+                formatter,
+                "could not restore {} from {}: {source}",
+                original.display(),
+                backup.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LiveFfError {}
+
 struct GitOutput {
     success: bool,
     stdout: String,
     stderr: String,
 }
 
-fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOutput, String> {
+fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOutput, LiveFfError> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
     never_prompt(&mut command);
@@ -109,25 +202,25 @@ fn git(dir: &Path, args: &[&str], deadline: Duration) -> Result<GitOutput, Strin
         deadline,
         max_stream_bytes: MAX_STREAM_BYTES,
     };
-    let subcommand = args.first().copied().unwrap_or("");
+    let subcommand = args.first().copied().unwrap_or("").to_string();
     match run(&mut command, Stdin::Null, limits) {
         Ok(ChildRead::Exited { status, captured }) => Ok(GitOutput {
             success: status.success(),
             stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
             stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
         }),
-        Ok(ChildRead::TimedOut(_)) => Err(format!("git {subcommand} did not finish in time")),
-        Ok(ChildRead::Overflowed(_)) => Err(format!("git {subcommand} printed too much")),
-        Err(e) => Err(format!("git {subcommand} did not run: {e}")),
+        Ok(ChildRead::TimedOut(_)) => Err(LiveFfError::TimedOut { subcommand }),
+        Ok(ChildRead::Overflowed(_)) => Err(LiveFfError::Overflowed { subcommand }),
+        Err(source) => Err(LiveFfError::NotRun { subcommand, source }),
     }
 }
 
-fn git_stdout(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+fn git_stdout(dir: &Path, args: &[&str]) -> Result<Option<String>, LiveFfError> {
     let output = git(dir, args, LOCAL_DEADLINE)?;
     Ok(output.success.then_some(output.stdout))
 }
 
-fn operation_in_progress(dir: &Path) -> Result<bool, String> {
+fn operation_in_progress(dir: &Path) -> Result<bool, LiveFfError> {
     for marker in [
         "MERGE_HEAD",
         "rebase-merge",
@@ -136,7 +229,7 @@ fn operation_in_progress(dir: &Path) -> Result<bool, String> {
         "REVERT_HEAD",
     ] {
         let Some(path) = git_stdout(dir, &["rev-parse", "--git-path", marker])? else {
-            return Err(format!("git rev-parse --git-path {marker} failed"));
+            return Err(LiveFfError::GitPath { marker });
         };
         let path = PathBuf::from(path);
         let path = if path.is_absolute() {
@@ -151,11 +244,11 @@ fn operation_in_progress(dir: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-fn observe(dir: &Path, default_branch: &str) -> Result<Observed, String> {
+fn observe(dir: &Path, default_branch: &str) -> Result<Observed, LiveFfError> {
     let remote_ref = format!("origin/{default_branch}");
     let current_branch = git_stdout(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     let tracked_dirty = git_stdout(dir, &["status", "--porcelain", "--untracked-files=no"])?
-        .ok_or("git status failed")?
+        .ok_or(LiveFfError::Status)?
         .lines()
         .next()
         .is_some();
@@ -198,15 +291,15 @@ fn observe(dir: &Path, default_branch: &str) -> Result<Observed, String> {
     })
 }
 
-fn merge_ff_only(dir: &Path, remote_ref: &str) -> Result<(), String> {
+fn merge_ff_only(dir: &Path, remote_ref: &str) -> Result<(), LiveFfError> {
     let output = git(dir, &["merge", "--ff-only", remote_ref], LOCAL_DEADLINE)?;
     if output.success {
         Ok(())
     } else {
-        Err(format!(
-            "git merge --ff-only {remote_ref} failed: {}",
-            output.stderr
-        ))
+        Err(LiveFfError::Merge {
+            remote_ref: remote_ref.to_string(),
+            stderr: output.stderr,
+        })
     }
 }
 
@@ -215,23 +308,25 @@ fn merge_ff_only(dir: &Path, remote_ref: &str) -> Result<(), String> {
 pub fn fast_forward_live(dir: &Path) -> Outcome {
     match try_fast_forward(dir) {
         Ok(outcome) => outcome,
-        Err(reason) => Outcome::LeftAlone(reason),
+        Err(error) => Outcome::LeftAlone(error.to_string()),
     }
 }
 
-fn try_fast_forward(dir: &Path) -> Result<Outcome, String> {
+fn try_fast_forward(dir: &Path) -> Result<Outcome, LiveFfError> {
     let fetch = git(dir, &["fetch", "--quiet", "origin"], FETCH_DEADLINE)?;
     if !fetch.success {
-        return Err(format!("git fetch origin failed: {}", fetch.stderr));
+        return Err(LiveFfError::Fetch {
+            stderr: fetch.stderr,
+        });
     }
     let head = git_stdout(
         dir,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
     )?
-    .ok_or("origin/HEAD is not set")?;
+    .ok_or(LiveFfError::OriginHeadUnset)?;
     let default_branch = head
         .strip_prefix("origin/")
-        .ok_or_else(|| format!("origin/HEAD names {head}"))?
+        .ok_or_else(|| LiveFfError::OriginHeadElsewhere { head: head.clone() })?
         .to_string();
     let seen = observe(dir, &default_branch)?;
     match decide(&seen) {
@@ -248,35 +343,36 @@ fn try_fast_forward(dir: &Path) -> Result<Outcome, String> {
     for name in &seen.untracked_blockers {
         let from = dir.join(name);
         let to = dir.join(format!("{name}{BACKUP_SUFFIX}"));
-        if let Err(e) = std::fs::rename(&from, &to) {
+        if let Err(source) = std::fs::rename(&from, &to) {
             restore(&moved)?;
-            return Err(format!("could not back up {name}: {e}"));
+            return Err(LiveFfError::Backup {
+                name: name.clone(),
+                source,
+            });
         }
         moved.push((from, to));
     }
-    if let Err(reason) = merge_ff_only(dir, &remote_ref) {
+    if let Err(error) = merge_ff_only(dir, &remote_ref) {
         restore(&moved)?;
-        return Err(reason);
+        return Err(error);
     }
     for (_, backup) in &moved {
-        if let Err(e) = std::fs::remove_file(backup) {
-            return Err(format!(
-                "fast-forwarded, but could not remove {}: {e}",
-                backup.display()
-            ));
+        if let Err(source) = std::fs::remove_file(backup) {
+            return Err(LiveFfError::RemoveBackup {
+                backup: backup.clone(),
+                source,
+            });
         }
     }
     Ok(Outcome::FastForwarded)
 }
 
-fn restore(moved: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+fn restore(moved: &[(PathBuf, PathBuf)]) -> Result<(), LiveFfError> {
     for (original, backup) in moved {
-        std::fs::rename(backup, original).map_err(|e| {
-            format!(
-                "could not restore {} from {}: {e}",
-                original.display(),
-                backup.display()
-            )
+        std::fs::rename(backup, original).map_err(|source| LiveFfError::Restore {
+            original: original.clone(),
+            backup: backup.clone(),
+            source,
         })?;
     }
     Ok(())
@@ -302,6 +398,80 @@ mod tests {
         match decide(seen) {
             Decision::LeftAlone(reason) => reason,
             Decision::FastForward => panic!("expected LeftAlone"),
+        }
+    }
+
+    #[test]
+    fn each_error_prints_the_reason_the_checkout_was_left_alone() {
+        let denied = || std::io::Error::other("denied");
+        let git = || "fetch".to_string();
+        for (error, text) in [
+            (
+                LiveFfError::TimedOut { subcommand: git() },
+                "git fetch did not finish in time",
+            ),
+            (
+                LiveFfError::Overflowed { subcommand: git() },
+                "git fetch printed too much",
+            ),
+            (
+                LiveFfError::NotRun {
+                    subcommand: git(),
+                    source: denied(),
+                },
+                "git fetch did not run: denied",
+            ),
+            (
+                LiveFfError::GitPath {
+                    marker: "MERGE_HEAD",
+                },
+                "git rev-parse --git-path MERGE_HEAD failed",
+            ),
+            (LiveFfError::Status, "git status failed"),
+            (
+                LiveFfError::Merge {
+                    remote_ref: "origin/main".into(),
+                    stderr: "no".into(),
+                },
+                "git merge --ff-only origin/main failed: no",
+            ),
+            (
+                LiveFfError::Fetch {
+                    stderr: "no".into(),
+                },
+                "git fetch origin failed: no",
+            ),
+            (LiveFfError::OriginHeadUnset, "origin/HEAD is not set"),
+            (
+                LiveFfError::OriginHeadElsewhere {
+                    head: "up/main".into(),
+                },
+                "origin/HEAD names up/main",
+            ),
+            (
+                LiveFfError::Backup {
+                    name: "AGENTS.md".into(),
+                    source: denied(),
+                },
+                "could not back up AGENTS.md: denied",
+            ),
+            (
+                LiveFfError::RemoveBackup {
+                    backup: "/r/b".into(),
+                    source: denied(),
+                },
+                "fast-forwarded, but could not remove /r/b: denied",
+            ),
+            (
+                LiveFfError::Restore {
+                    original: "/r/a".into(),
+                    backup: "/r/b".into(),
+                    source: denied(),
+                },
+                "could not restore /r/a from /r/b: denied",
+            ),
+        ] {
+            assert_eq!(error.to_string(), text);
         }
     }
 

@@ -219,6 +219,10 @@ pub mod run_stamp;
 pub mod setup;
 pub mod ship;
 #[cfg(unix)]
+pub mod ship_command;
+#[cfg(unix)]
+pub mod ship_gateway;
+#[cfg(unix)]
 pub mod ship_run;
 pub mod skew;
 pub mod slot_cmd;

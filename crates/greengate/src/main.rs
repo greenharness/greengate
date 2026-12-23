@@ -1018,7 +1018,7 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         // Maintenance's test gate: the selection, the ask-back, the run.
         Sub::TestSelected => greengate_runtime::test_select::command(args),
         #[cfg(unix)]
-        Sub::Ship => greengate_runtime::ship_run::command(args),
+        Sub::Ship => greengate_runtime::ship_command::command(args),
         #[cfg(unix)]
         Sub::Ci => greengate_runtime::ci_wait::command(args),
         #[cfg(not(unix))]

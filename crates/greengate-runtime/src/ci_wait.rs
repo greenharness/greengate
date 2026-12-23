@@ -4,7 +4,8 @@
 //!
 //! [`wait`] is the loop over a [`Source`]; the reading of the forge is
 //! `CliSource`, which reuses `ship`'s forge reading (`CliGateway`, the
-//! argv and parsers of `forge.rs`, `ship::dedupe`). The verb reads and never
+//! argv and parsers of `forge.rs`, `ship::dedupe`). `CliGateway` is in
+//! `ship_gateway.rs`; its `GatewayError` is classified here from its text. The verb reads and never
 //! merges; what to do once the wait ends stays with the caller.
 //!
 //! Exit codes: 0 passed, 10 red (the failing job or check is named), 11
@@ -17,9 +18,12 @@ use crate::json::escape;
 use crate::json_read::{self, Value};
 use crate::names::BIN;
 use crate::ship::{self, Outcome, Settled};
+use crate::ship_gateway::{
+    check_netrc, client_cert_from, config, git_output, netrc_path, CliGateway,
+};
 use crate::ship_run::{
-    check_netrc, client_cert_from, config, git_output, http_status, install_signal_handlers,
-    millis_per_unit, netrc_path, print_stdout, CliGateway, Gateway, RECEIVED_SIGNAL, SIGNAL_SLICE,
+    http_status, install_signal_handlers, millis_per_unit, print_stdout, Gateway, RECEIVED_SIGNAL,
+    SIGNAL_SLICE,
 };
 use std::ffi::OsString;
 use std::io::Write;
@@ -423,7 +427,7 @@ impl CliSource {
     fn read_sha(&self, sha: &str) -> Read {
         match self.gateway.checks(sha) {
             Ok(reports) => settle(&ship::dedupe(&reports)),
-            Err(error) => classify_error(error),
+            Err(error) => classify_error(error.to_string()),
         }
     }
 
@@ -443,7 +447,10 @@ impl CliSource {
                 ),
             ),
         };
-        let run = match text.and_then(|text| parse_run(kind, &text)) {
+        let run = match text
+            .map_err(|error| error.to_string())
+            .and_then(|text| parse_run(kind, &text))
+        {
             Ok(run) => run,
             Err(error) => return classify_error(error),
         };
@@ -473,16 +480,21 @@ impl CliSource {
             ForgeKind::Github => self
                 .gateway
                 .read_forge("gh", forge::gh_run_jobs_argv(&self.remote.repo, id))
+                .map_err(|error| error.to_string())
                 .and_then(|text| failed_jobs(&text)),
             ForgeKind::Forgejo => match run.head_sha.as_deref() {
                 None => Ok(vec![]),
-                Some(sha) => self.gateway.checks(sha).map(|reports| {
-                    ship::dedupe(&reports)
-                        .into_iter()
-                        .filter(|s| s.outcome == Outcome::Red)
-                        .map(|s| s.context)
-                        .collect()
-                }),
+                Some(sha) => self
+                    .gateway
+                    .checks(sha)
+                    .map_err(|error| error.to_string())
+                    .map(|reports| {
+                        ship::dedupe(&reports)
+                            .into_iter()
+                            .filter(|s| s.outcome == Outcome::Red)
+                            .map(|s| s.context)
+                            .collect()
+                    }),
             },
         }
     }
@@ -494,7 +506,7 @@ impl Source for CliSource {
             Target::Sha(sha) => self.read_sha(sha),
             Target::Pr(_) => match self.gateway.view() {
                 Ok(view) => self.read_sha(&view.head_sha),
-                Err(error) => classify_error(error),
+                Err(error) => classify_error(error.to_string()),
             },
             Target::Run(id) => self.read_run(id),
         }
@@ -975,6 +987,15 @@ mod tests {
         assert!(matches!(
             classify_error("gh: boom (HTTP 502)".into()),
             Read::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_422_the_gateway_does_not_call_not_found_is_still_an_unknown_target() {
+        let error = crate::ship_run::GatewayError::from_call("gh: No commit (HTTP 422)".into());
+        assert!(matches!(
+            classify_error(error.to_string()),
+            Read::NotFound(_)
         ));
     }
 
