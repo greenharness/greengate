@@ -1727,7 +1727,8 @@ fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, B
         crate::land_base::TagLine::On => return Ok(report),
         crate::land_base::TagLine::Unreadable => {
             let why = format!(
-                "could not read {line} to place {name} (git failed or did not answer in 10s)"
+                "could not read {line} to place {name} (git failed or did not answer in {}s)",
+                crate::land_base::TAG_LINE_WINDOW.as_secs()
             );
             let again = again_for(&report.dst);
             return Err(Box::new(refuse(

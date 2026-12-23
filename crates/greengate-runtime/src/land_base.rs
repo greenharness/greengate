@@ -519,9 +519,9 @@ fn find_base(remote: &str, deadline: Instant) -> Option<Base> {
     search_base(remote, deadline).0
 }
 
-/// [`find_base`], plus the first candidate ref whose lookup went unanswered.
+/// [`find_base`], plus the first candidate name whose lookup went unanswered.
 /// The search goes on past it, so a branch land still finds a later base.
-fn search_base(remote: &str, deadline: Instant) -> (Option<Base>, Option<String>) {
+fn search_base(remote: &str, deadline: Instant) -> (Option<Base>, Option<&'static str>) {
     let prefix = format!("refs/remotes/{remote}/");
     let mut unanswered = None;
     for name in ["HEAD", "main", "master"] {
@@ -530,7 +530,7 @@ fn search_base(remote: &str, deadline: Instant) -> (Option<Base>, Option<String>
             Lookup::Found => {}
             Lookup::Missing => continue,
             Lookup::Unanswered => {
-                unanswered.get_or_insert(refname);
+                unanswered.get_or_insert(name);
                 continue;
             }
         }
@@ -539,7 +539,7 @@ fn search_base(remote: &str, deadline: Instant) -> (Option<Base>, Option<String>
                 Ran::Exited(0, out) => String::from_utf8_lossy(&out).trim().to_string(),
                 Ran::Exited(1, _) => continue,
                 Ran::Exited(..) | Ran::TimedOut | Ran::Failed => {
-                    unanswered.get_or_insert(refname);
+                    unanswered.get_or_insert(name);
                     continue;
                 }
             };
@@ -588,12 +588,15 @@ pub(crate) fn tag_line_verdict(log: &str, commit: &str) -> TagLine {
     TagLine::Off(merge)
 }
 
+/// How long git has to answer every read that places a release tag.
+pub(crate) const TAG_LINE_WINDOW: Duration = Duration::from_secs(10);
+
 /// The release line `refs/remotes/<remote>/<branch>` of a `v*` tag, judged
 /// from local refs only: `None` when there is no such ref. `branch` is the base
 /// (`remote/HEAD`, `main`, `master`) when empty. A ref lookup git does not
 /// answer is `Unreadable`, never `None`. Returns the display name too.
 pub(crate) fn tag_line(remote: &str, branch: &str, commit: &str) -> Option<(String, TagLine)> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + TAG_LINE_WINDOW;
     tag_line_until(remote, branch, commit, deadline)
 }
 
@@ -606,12 +609,8 @@ fn tag_line_until(
     let (display, refname) = if branch.is_empty() {
         let (base, unanswered) = search_base(remote, deadline);
         // A later base may not be the default line: the unanswered one might be.
-        if let Some(refname) = unanswered {
-            let display = refname
-                .strip_prefix("refs/remotes/")
-                .unwrap_or(&refname)
-                .to_string();
-            return Some((display, TagLine::Unreadable));
+        if let Some(name) = unanswered {
+            return Some((format!("{remote}/{name}"), TagLine::Unreadable));
         }
         let base = base?;
         (base.display, base.refname)
