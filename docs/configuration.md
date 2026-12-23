@@ -499,6 +499,17 @@ commit, the gates its range owes and, for a `v*` tag, the release audits. A
 tag already on the remote is refused (a tag is never moved), and `--dry-run`
 reports `would-land` without reading the network.
 
+A `v*` tag must also sit on the release line's first-parent history: the
+default branch as `<remote>/HEAD`, `main` or `master` (local refs; run
+`git fetch` first when the merge is new). A tag on a merged PR's branch commit
+is refused and the merge commit to tag is named, since a release workflow that
+looks for the default branch's push CI finds nothing for the branch commit and a
+tag is never moved. A tag on the merge commit, or on a commit pushed straight to
+the line, lands. `--detach` refuses the same way, in the worker's receipt.
+`greengate.releaseBranch` (git config) names another line to judge against, for
+a repository that releases from a branch other than the default; `any` turns the
+check off. Without a remote ref to judge by, the tag passes.
+
 `greengate land --json` reports what the pre-stage did in a `gates` object:
 `owed` (the gates the push owed) and `prestage` — `stamped` (nothing left to
 run), `ran`, `failed`, `refused`, `interrupted`, or empty when land stopped

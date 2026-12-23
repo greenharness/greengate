@@ -403,6 +403,7 @@ fn a_dry_run_cannot_be_detached_and_wait_stands_alone() {
 fn an_annotated_tag_lands_detached() {
     let fx = ahead();
     plain_git(&fx.r.dir, &["tag", "-a", "v9", "-m", "release v9"]);
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "any"]);
     let launched = run(&fx, &["--detach", "--json", "--tag", "v9"], None);
     assert_eq!(launched.code, 0, "{}", launched.stderr);
     let waited = wait_for(&fx, &receipt_of(&launched));

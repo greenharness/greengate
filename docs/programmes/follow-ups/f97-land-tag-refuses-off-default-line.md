@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -27,3 +27,9 @@ A merged change with tests: a tag on a merged PR's branch commit is refused with
 ## Done when
 
 `greengate land --tag v<x>` and `greengate land --detach --tag v<x>` refuse a tag off `origin/<default>`'s first-parent line, name the merge commit to tag when there is one, and accept the override for a repository that releases from another branch.
+
+## Resolution
+
+gist: `land --tag v*` (and `--detach`) refuses a tag off `<remote>/<default>`'s first-parent line, naming the merge commit; `greengate.releaseBranch` overrides (`any` disables). Documented in `docs/configuration.md`.
+
+The question's answer is yes. A tag on a commit with no merge naming it as second parent is refused without a sha. The check reads local refs only (no fetch), so a new merge needs `git fetch` first; with no remote ref to judge by the tag passes.

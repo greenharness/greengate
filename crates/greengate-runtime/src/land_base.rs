@@ -421,6 +421,53 @@ fn find_base(remote: &str, deadline: Instant) -> Option<Base> {
     None
 }
 
+/// Where a release tag's commit sits against the release line's first-parent
+/// history (`land --tag`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TagLine {
+    /// On the line: a commit pushed straight to it, or a merge commit.
+    On,
+    /// Off the line, and the line's merge whose second parent is the commit.
+    Off(Option<String>),
+}
+
+/// Reads `git log --first-parent --format='%H %P'` of the release line.
+pub(crate) fn tag_line_verdict(log: &str, commit: &str) -> TagLine {
+    let mut merge = None;
+    for line in log.lines() {
+        let mut ids = line.split_whitespace();
+        let Some(id) = ids.next() else { continue };
+        if id == commit {
+            return TagLine::On;
+        }
+        if merge.is_none() && ids.nth(1) == Some(commit) {
+            merge = Some(id.to_string());
+        }
+    }
+    TagLine::Off(merge)
+}
+
+/// The release line `refs/remotes/<remote>/<branch>` of a `v*` tag, judged
+/// from local refs only: `None` when there is no such ref or git cannot read
+/// its history. `branch` is the base (`remote/HEAD`, `main`, `master`) when
+/// empty. Returns the display name too.
+pub(crate) fn tag_line(remote: &str, branch: &str, commit: &str) -> Option<(String, TagLine)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (display, refname) = if branch.is_empty() {
+        let base = find_base(remote, deadline)?;
+        (base.display, base.refname)
+    } else {
+        let refname = format!("refs/remotes/{remote}/{branch}");
+        text(&["rev-parse", "--verify", "-q", &refname], deadline)?;
+        (format!("{remote}/{branch}"), refname)
+    };
+    let log = text(
+        &["log", "--first-parent", "--format=%H %P", &refname],
+        deadline,
+    )?;
+    Some((display, tag_line_verdict(&log, commit)))
+}
+
 /// Fetches the base into its remote-tracking ref. `Err` is why it did not.
 fn fetch_base(remote: &str, base: &Base, budget: u64, progress: Progress) -> Result<(), String> {
     let (pre, env) = crate::git::remote_env(crate::git::configured_ssh());

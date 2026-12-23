@@ -1557,7 +1557,62 @@ pub(crate) fn resolve_tag(name: &str) -> Result<(Report, String, String), Box<Re
         .unwrap_or_else(|| "origin".to_string());
     report.remote = remote.clone();
     let (url, report) = one_push_url(&remote, report)?;
+    let report = refuse_off_line(report, name, &remote)?;
     Ok((report, url, oid))
+}
+
+/// A `v*` tag must sit on the release line's first-parent history: a PR
+/// branch's commit is not what main's push CI ran on, so a release workflow
+/// finds nothing for it and a tag is never moved. The line is
+/// `<remote>/<default branch>`, or `greengate.releaseBranch` (`any` turns the
+/// check off). Judged from local refs, so a stale one is refused with a fetch
+/// hint; no ref to judge by passes.
+fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, Box<Report>> {
+    if !name.starts_with('v') {
+        return Ok(report);
+    }
+    let branch = git::stdout(&["config", "--get", "greengate.releaseBranch"]).unwrap_or_default();
+    if branch == "any" {
+        return Ok(report);
+    }
+    let Some(commit) = git::stdout(&[
+        "rev-parse",
+        "--verify",
+        "-q",
+        &format!("refs/tags/{name}^{{commit}}"),
+    ]) else {
+        return Ok(report);
+    };
+    let Some((line, verdict)) = crate::land_base::tag_line(remote, &branch, &commit) else {
+        return Ok(report);
+    };
+    let crate::land_base::TagLine::Off(merge) = verdict else {
+        return Ok(report);
+    };
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    let mut next = Vec::new();
+    let why = match &merge {
+        Some(m) => {
+            next.push(format!("git tag -d {name} && git tag {name} {m}"));
+            format!(
+                "{name} is on {} (a branch commit), not on {line}'s first-parent line; \
+                 tag its merge commit {} instead",
+                short(&commit),
+                short(m)
+            )
+        }
+        None => {
+            next.push(format!("git fetch {remote}"));
+            format!(
+                "{name} is on {}, which is not on {line}'s first-parent line; tag a commit \
+                 on {line}, or `git config greengate.releaseBranch <branch>` (or `any`) \
+                 when releases are cut elsewhere",
+                short(&commit)
+            )
+        }
+    };
+    let next: Vec<&str> = next.iter().map(String::as_str).collect();
+    Err(Box::new(refuse(report, &why, &next)))
 }
 
 /// `amont land --tag <name> --dry-run`: steps 1 and 2 only. Nothing is read
