@@ -830,6 +830,42 @@ fn a_stale_untracked_agents_md_is_moved_aside_and_the_checkout_fast_forwarded() 
 }
 
 #[test]
+fn a_merged_pull_request_says_what_the_live_checkout_was_fast_forwarded_to() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    let tip = fixture.with_origin("next.txt");
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    let short = git_at(&fixture.repo, &["rev-parse", "--short", &tip]);
+    assert_eq!(
+        ran.stdout,
+        format!("merged #7 0123456; live: fast-forwarded to {short}\n")
+    );
+}
+
+#[test]
+fn a_dirty_live_checkout_is_left_alone_with_the_command_to_run() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.with_origin("next.txt");
+    std::fs::write(fixture.repo.join("base.txt"), "edited").expect("write");
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stdout,
+        "merged #7 0123456; live: left alone (tracked files have uncommitted changes)\n"
+    );
+    let live = std::fs::canonicalize(&fixture.repo).expect("canonicalize");
+    let expected = format!(
+        "greengate: ship: live: left alone (tracked files have uncommitted changes); run: git -C '{}' pull --ff-only",
+        live.display()
+    );
+    assert!(
+        ran.stderr.lines().any(|line| line == expected),
+        "want {expected:?} in {}",
+        ran.stderr
+    );
+}
+
+#[test]
 fn a_branch_with_no_pull_request_exits_3_on_github() {
     let fixture = Fixture::github(&[("build", "pass")]);
     fixture.state("view.fail", "no pull requests found for branch \"x\"\n");

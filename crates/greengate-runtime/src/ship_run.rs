@@ -2,11 +2,12 @@
 //! pull request, merge it pinned to the judged head, verify, and fast-forward
 //! the live checkout.
 //!
-//! [`flow`] is the orchestration over a [`Gateway`] this module owns; the
-//! pure decisions come from `ship.rs`, the argv from `forge.rs`, the
-//! fast-forward from `live_ff.rs`, and every child runs under
-//! `bounded_child`. [`CliGateway`] is the one place that spawns `gh`, `curl`
-//! and `git` for the forge.
+//! [`flow`] is the orchestration over a [`Gateway`] this module owns, with the
+//! verb's options, output, signals and time budget; the pure decisions come
+//! from `ship.rs`. The gateway's one production implementation,
+//! [`CliGateway`](crate::ship_gateway::CliGateway), is in `ship_gateway.rs`:
+//! it alone spawns `gh`, `curl` and `git` for the forge and fast-forwards the
+//! live checkout.
 //!
 //! Exit codes (decisions ADR-0114, greengate ADR-0026): 0 merged, 10 a check
 //! is red, 11 blocked or unreadable before the merge request, 12 not
@@ -14,18 +15,17 @@
 //! unknown after the merge request, 75 still pending at the cap, 1
 //! environment or credential failure, 2 usage, 130 and 143 for a signal.
 
-use crate::bounded_child::{run, ChildRead, Limits, Stdin};
-use crate::forge::{self, CheckRecord, ForgeKind, Remote};
+use crate::forge::{self, ForgeKind};
 use crate::json::escape;
-use crate::json_read::{self, Value};
-use crate::live_ff;
 use crate::names::BIN;
 use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
 use crate::ship::{self, Change, Decision, Outcome, RefuseKind, Report, Settled};
+use crate::ship_gateway::{
+    check_netrc, client_cert_from, config, git_output, http_status, netrc_path, over_curl,
+    resolve_pr, with_cert_hint, CliGateway, Resolve,
+};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -73,16 +73,12 @@ const MAX_FAILED_ROUNDS: u32 = 5;
 /// One forge or git call is cut off after this many time units (25 seconds
 /// unless `GREENGATE_SHIP_TIME_UNIT_MS` shrinks the unit in a debug build),
 /// but never in under [`CALL_DEADLINE_FLOOR`], so a loaded machine does not
-/// time out an honest call. The Forgejo merge request has its own limit,
-/// [`FORGEJO_MERGE_DEADLINE_UNITS`].
+/// time out an honest call. The Forgejo merge request has its own, longer
+/// limit ([`Gateway::merge_deadline`]).
 /// 570 s (the largest cap) plus one last read of 25 s stays inside the Bash
 /// tool's 600 s, so `rerun:` is printed before the tool could kill the verb.
 const CALL_DEADLINE_UNITS: u64 = 25;
 const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
-/// The Forgejo merge request is cut off after this many units: 5 past curl's
-/// own `--max-time`, so curl reports its timeout before it is killed.
-const FORGEJO_MERGE_DEADLINE_UNITS: u64 = forge::FORGEJO_MERGE_MAX_TIME_SECONDS + 5;
-const MAX_STREAM_BYTES: usize = 4 << 20;
 /// The whole verb ends by this point: 5 s under the Bash tool's 600 s kill.
 /// The re-read and the merge request start only while their calls still fit.
 const VERB_DEADLINE: Duration = Duration::from_secs(595);
@@ -92,6 +88,172 @@ const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
 const MERGE_ROUNDS: u32 = 3;
 /// A forge's refusal is cut to this many characters on a `why:` line.
 const MAX_DETAIL_CHARS: usize = 120;
+
+/// Why a read of the forge failed. Each carries the text that is printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GatewayError {
+    /// The forge answered that the pull request is not there.
+    NotFound(String),
+    /// The call failed: a refusal, a lost connection, a timeout.
+    Call(String),
+    /// The call answered and the answer could not be used.
+    Response(String),
+}
+
+impl GatewayError {
+    /// A failed call, [`GatewayError::NotFound`] when it says the pull request
+    /// is not there: GitHub's "Could not resolve to a PullRequest" or an HTTP
+    /// 404.
+    pub(crate) fn from_call(message: String) -> Self {
+        if message.contains("Could not resolve to a PullRequest")
+            || http_status(&message) == Some(404)
+        {
+            GatewayError::NotFound(message)
+        } else {
+            GatewayError::Call(message)
+        }
+    }
+}
+
+impl std::fmt::Display for GatewayError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GatewayError::NotFound(message)
+            | GatewayError::Call(message)
+            | GatewayError::Response(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for GatewayError {}
+
+/// Why the words after `ship` were not understood.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OptionsError {
+    WaitNotSeconds(String),
+    WaitAboveCap(u64),
+    WaitWithoutValue,
+    UnknownArgument(String),
+    SecondPullRequest,
+    NotAPullRequest(String),
+}
+
+impl std::fmt::Display for OptionsError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OptionsError::WaitNotSeconds(text) => {
+                write!(formatter, "--wait needs a non-negative integer, got `{text}`")
+            }
+            OptionsError::WaitAboveCap(value) => write!(
+                formatter,
+                "--wait {value} is above {MAX_WAIT_SECONDS}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
+            ),
+            OptionsError::WaitWithoutValue => {
+                formatter.write_str("--wait needs a number of seconds")
+            }
+            OptionsError::UnknownArgument(word) => write!(
+                formatter,
+                "unknown argument `{word}`; takes [<pr>] [--wait SECONDS] [--json]"
+            ),
+            OptionsError::SecondPullRequest => formatter.write_str("takes at most one pull request"),
+            OptionsError::NotAPullRequest(word) => {
+                write!(formatter, "`{word}` is not a pull request number")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OptionsError {}
+
+/// How the verb ended: the one table of its exit codes, `--json` `status` and
+/// contract `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShipStatus {
+    Merged,
+    /// An environment or credential failure.
+    Environment,
+    Usage,
+    /// The pull request does not exist.
+    NotFound,
+    /// A check is red.
+    Red,
+    /// A check cannot be judged.
+    Blocked,
+    /// The forge could not be read before the merge request.
+    Unreadable,
+    ForeignMerge,
+    Rejected,
+    HeadMoved,
+    Conflicting,
+    Closed,
+    /// The merge was requested and its outcome is not known.
+    OutcomeUnknown,
+    /// Still pending at the cap.
+    Pending,
+    /// The signal of this number arrived before the merge request.
+    Interrupted(i32),
+}
+
+impl ShipStatus {
+    pub fn exit(self) -> i32 {
+        match self {
+            ShipStatus::Merged => EXIT_MERGED,
+            ShipStatus::Environment => EXIT_ENVIRONMENT,
+            ShipStatus::Usage => EXIT_USAGE,
+            ShipStatus::NotFound => EXIT_NOT_FOUND,
+            ShipStatus::Red => EXIT_RED,
+            ShipStatus::Blocked | ShipStatus::Unreadable => EXIT_BLOCKED,
+            ShipStatus::ForeignMerge
+            | ShipStatus::Rejected
+            | ShipStatus::HeadMoved
+            | ShipStatus::Conflicting
+            | ShipStatus::Closed => EXIT_REFUSED,
+            ShipStatus::OutcomeUnknown => EXIT_UNKNOWN,
+            ShipStatus::Pending => EXIT_PENDING,
+            ShipStatus::Interrupted(signal_number) => EXIT_SIGNAL_BASE + signal_number,
+        }
+    }
+
+    /// The `--json` `status`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShipStatus::Merged => "merged",
+            ShipStatus::Environment => "environment",
+            ShipStatus::Usage => "usage",
+            ShipStatus::NotFound | ShipStatus::OutcomeUnknown => "unknown",
+            ShipStatus::Red => "red",
+            ShipStatus::Blocked => "blocked",
+            ShipStatus::Unreadable => "unreadable",
+            ShipStatus::ForeignMerge => "foreign-merge",
+            ShipStatus::Rejected => "rejected",
+            ShipStatus::HeadMoved => "head-moved",
+            ShipStatus::Conflicting => "conflicting",
+            ShipStatus::Closed => "closed",
+            ShipStatus::Pending => "pending",
+            ShipStatus::Interrupted(_) => "interrupted",
+        }
+    }
+
+    /// The contract's `state`.
+    pub fn state(self) -> &'static str {
+        match self {
+            ShipStatus::Merged => "ok",
+            ShipStatus::Red => "bad",
+            ShipStatus::Blocked
+            | ShipStatus::Unreadable
+            | ShipStatus::ForeignMerge
+            | ShipStatus::Rejected
+            | ShipStatus::HeadMoved
+            | ShipStatus::Conflicting
+            | ShipStatus::Closed
+            | ShipStatus::OutcomeUnknown => "blocked",
+            ShipStatus::NotFound => "unknown",
+            ShipStatus::Pending => "pending",
+            ShipStatus::Interrupted(_) => "stopped",
+            ShipStatus::Environment | ShipStatus::Usage => "error",
+        }
+    }
+}
 
 /// Whether a pull request is open, merged or closed without a merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,13 +297,13 @@ pub enum MergeReply {
     Unknown(String),
 }
 
-/// The forge, as `flow` needs it. Implemented by [`CliGateway`]; tests
-/// implement it with a script.
+/// The forge and the live checkout, as the verb needs them. Implemented by
+/// [`CliGateway`]; tests implement it with a script.
 pub trait Gateway {
-    fn view(&self) -> Result<PrView, String>;
+    fn view(&self) -> Result<PrView, GatewayError>;
     /// The reports of the judged head, normalized through `ship`'s outcome
     /// functions, each with the forge's own timestamp.
-    fn checks(&self, head_sha: &str) -> Result<Vec<Report>, String>;
+    fn checks(&self, head_sha: &str) -> Result<Vec<Report>, GatewayError>;
     /// Whether this forge may be asked to merge at all.
     fn merge_enabled(&self) -> bool;
     fn merge(&self, head_sha: &str) -> MergeReply;
@@ -164,6 +326,8 @@ pub trait Gateway {
     fn jitter(&self) -> f64 {
         0.5
     }
+    /// Bring the live checkout up to the merge; the text of the `live:` clause.
+    fn fast_forward(&self) -> String;
 }
 
 /// `interval` scaled by +-20 % from `jitter`.
@@ -173,11 +337,11 @@ fn jittered(interval: Duration, jitter: f64) -> Duration {
 
 /// How long one forge call can take at most, the Forgejo merge excepted
 /// ([`Gateway::merge_deadline`]).
-fn call_deadline() -> Duration {
+pub(crate) fn call_deadline() -> Duration {
     deadline_of(CALL_DEADLINE_UNITS)
 }
 
-fn deadline_of(units: u64) -> Duration {
+pub(crate) fn deadline_of(units: u64) -> Duration {
     Duration::from_millis(units * millis_per_unit()).max(CALL_DEADLINE_FLOOR)
 }
 
@@ -202,8 +366,7 @@ fn room_to_merge(gateway: &dyn Gateway, wait: Duration, reads: u32) -> bool {
 /// re-read and merge: nothing was merged, and the rerun merges at once.
 fn no_room_to_merge(head: &str, settled: &[Settled]) -> Flow {
     ended(
-        EXIT_PENDING,
-        "pending",
+        ShipStatus::Pending,
         head,
         settled,
         "the checks are green but too little of the 600 s tool limit is left to merge; nothing was merged",
@@ -214,8 +377,7 @@ fn no_room_to_merge(head: &str, settled: &[Settled]) -> Flow {
 fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
     let signal_number = gateway.signal()?;
     Some(ended(
-        EXIT_SIGNAL_BASE + signal_number,
-        "interrupted",
+        ShipStatus::Interrupted(signal_number),
         head,
         checks,
         format!("signal {signal_number} received before the merge request; nothing was merged"),
@@ -226,8 +388,7 @@ fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<
 /// How `flow` ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flow {
-    pub exit: i32,
-    pub status: &'static str,
+    pub status: ShipStatus,
     pub sha: String,
     pub checks: Vec<Settled>,
     pub why: Option<String>,
@@ -241,15 +402,13 @@ pub struct Flow {
 }
 
 fn ended(
-    exit: i32,
-    status: &'static str,
+    status: ShipStatus,
     sha: &str,
     checks: &[Settled],
     why: impl Into<String>,
     next: Vec<String>,
 ) -> Flow {
     Flow {
-        exit,
         status,
         sha: sha.to_string(),
         checks: checks.to_vec(),
@@ -270,8 +429,7 @@ enum MergedBy {
 
 fn merged(sha: &str, checks: &[Settled], by: MergedBy) -> Flow {
     Flow {
-        exit: EXIT_MERGED,
-        status: "merged",
+        status: ShipStatus::Merged,
         sha: sha.to_string(),
         checks: checks.to_vec(),
         why: None,
@@ -280,29 +438,6 @@ fn merged(sha: &str, checks: &[Settled], by: MergedBy) -> Flow {
         polls: 0,
         elapsed: Duration::ZERO,
     }
-}
-
-/// GitHub check runs through `ship::github_outcome`.
-pub(crate) fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
-    records
-        .iter()
-        .map(|record| {
-            ship::github_report(
-                &record.context,
-                &record.status,
-                record.conclusion.as_deref(),
-                record.at,
-            )
-        })
-        .collect()
-}
-
-/// Forgejo commit statuses through `ship::forgejo_outcome`.
-pub(crate) fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
-    records
-        .iter()
-        .map(|record| ship::forgejo_report(&record.context, &record.status, record.at))
-        .collect()
 }
 
 fn names_where(settled: &[Settled], wanted: Outcome) -> Vec<&str> {
@@ -334,7 +469,7 @@ fn verdict(
     head: &str,
     checks: &[Settled],
     reply: &MergeReply,
-    view: Result<PrView, String>,
+    view: Result<PrView, GatewayError>,
     requests: u32,
 ) -> Flow {
     match (reply, view) {
@@ -342,8 +477,7 @@ fn verdict(
             merged(head, checks, MergedBy::ThisRun)
         }
         (_, Ok(pr)) if pr.state == PrState::Merged => ended(
-            EXIT_REFUSED,
-            "foreign-merge",
+            ShipStatus::ForeignMerge,
             head,
             checks,
             format!(
@@ -356,8 +490,7 @@ fn verdict(
         // Still open at the judged head: the rounds ran out.
         (MergeReply::Raced(detail), Ok(pr)) if pr.state == PrState::Open && pr.head_sha == head => {
             ended(
-                EXIT_REFUSED,
-                "rejected",
+                ShipStatus::Rejected,
                 head,
                 checks,
                 retryable_refusals(detail, requests),
@@ -367,24 +500,21 @@ fn verdict(
         // A refusal read back as moved, closed or unreadable: the forge said
         // no, so nothing merged.
         (MergeReply::Rejected(why) | MergeReply::Raced(why), _) => ended(
-            EXIT_REFUSED,
-            "rejected",
+            ShipStatus::Rejected,
             head,
             checks,
             format!("the forge refused the merge: {}", one_line(why)),
             vec![format!("{BIN} ship")],
         ),
         (MergeReply::Accepted | MergeReply::Unknown(_), Ok(_)) => ended(
-            EXIT_UNKNOWN,
-            "unknown",
+            ShipStatus::OutcomeUnknown,
             head,
             checks,
             "the merge was requested but the pull request does not read as merged",
             vec!["read the pull request, then re-run: greengate ship".to_string()],
         ),
         (MergeReply::Accepted | MergeReply::Unknown(_), Err(e)) => ended(
-            EXIT_UNKNOWN,
-            "unknown",
+            ShipStatus::OutcomeUnknown,
             head,
             checks,
             format!("the merge was requested and the outcome could not be read: {e}"),
@@ -429,21 +559,14 @@ enum Prior {
 impl Prior {
     /// An exit 12 after the rounds: `why` leads, and the refusals so far
     /// follow it.
-    fn ended(&self, status: &'static str, head: &str, checks: &[Settled], why: &str) -> Flow {
+    fn ended(&self, status: ShipStatus, head: &str, checks: &[Settled], why: &str) -> Flow {
         let why = match self {
             Prior::NoRequest => why.to_string(),
             Prior::Refused { detail, requests } => {
                 format!("{why}; {}", retryable_refusals(detail, *requests))
             }
         };
-        ended(
-            EXIT_REFUSED,
-            status,
-            head,
-            checks,
-            why,
-            vec![format!("{BIN} ship")],
-        )
+        ended(status, head, checks, why, vec![format!("{BIN} ship")])
     }
 }
 
@@ -461,7 +584,7 @@ fn stopped_between_rounds(
         Prior::Refused { .. } => {
             let signal_number = gateway.signal()?;
             Some(prior.ended(
-                "rejected",
+                ShipStatus::Rejected,
                 head,
                 checks,
                 &format!("signal {signal_number} received between merge rounds"),
@@ -500,11 +623,9 @@ fn reread_before_merge(
             Err(e) => {
                 let why = format!("cannot re-read the pull request before the merge: {e}");
                 return Err(Box::new(match prior {
-                    Prior::NoRequest => {
-                        ended(EXIT_BLOCKED, "unreadable", head, checks, why, vec![])
-                    }
+                    Prior::NoRequest => ended(ShipStatus::Unreadable, head, checks, why, vec![]),
                     // The last request was read back open: nothing merged.
-                    Prior::Refused { .. } => prior.ended("rejected", head, checks, &why),
+                    Prior::Refused { .. } => prior.ended(ShipStatus::Rejected, head, checks, &why),
                 }));
             }
         }
@@ -527,8 +648,7 @@ fn request_merge(
         }
         if !gateway.merge_enabled() {
             return Err(Box::new(ended(
-                EXIT_ENVIRONMENT,
-                "environment",
+                ShipStatus::Environment,
                 head,
                 checks,
                 "merging on Forgejo is off",
@@ -600,8 +720,7 @@ fn merge_rounds(
         }
         if pr.state != PrState::Open || pr.head_sha != head {
             return ended(
-                EXIT_REFUSED,
-                "head-moved",
+                ShipStatus::HeadMoved,
                 head,
                 checks,
                 format!(
@@ -614,7 +733,12 @@ fn merge_rounds(
         }
         let retry = if pr.conflicting {
             if round == MERGE_ROUNDS {
-                return prior.ended("conflicting", head, checks, &still_unmergeable_why());
+                return prior.ended(
+                    ShipStatus::Conflicting,
+                    head,
+                    checks,
+                    &still_unmergeable_why(),
+                );
             }
             format!("not mergeable ({round}/{MERGE_ROUNDS}), forge may be re-testing")
         } else {
@@ -728,16 +852,14 @@ fn settle_opening_view(
     }
     match last_error {
         Some(e) => Err(Box::new(ended(
-            EXIT_BLOCKED,
-            "unreadable",
+            ShipStatus::Unreadable,
             &view.head_sha,
             &[],
             format!("cannot re-read the pull request: {e}"),
             vec![gateway.rerun_command()],
         ))),
         None if may_be_retesting(&view) => Err(Box::new(ended(
-            EXIT_REFUSED,
-            "conflicting",
+            ShipStatus::Conflicting,
             &view.head_sha,
             &[],
             still_unmergeable_why(),
@@ -759,8 +881,7 @@ fn still_unmergeable_why() -> String {
 fn conflict_verdict(view: &PrView, head: &str) -> Option<Flow> {
     (view.conflicting || view.merge_state == MergeState::Conflicted).then(|| {
         ended(
-            EXIT_REFUSED,
-            "conflicting",
+            ShipStatus::Conflicting,
             head,
             &[],
             "no checks reported and the pull request has a merge conflict",
@@ -796,20 +917,18 @@ fn run_flow(
     let mut read_once = false;
     let initial_view = match gateway.view() {
         Ok(pr) => pr,
-        Err(e) if names_no_such_pull_request(&e) => {
+        Err(e @ GatewayError::NotFound(_)) => {
             return ended(
-                EXIT_NOT_FOUND,
-                "unknown",
+                ShipStatus::NotFound,
                 "",
                 &[],
                 format!("no such pull request: {e}"),
                 vec![],
             )
         }
-        Err(e) => {
+        Err(e @ (GatewayError::Call(_) | GatewayError::Response(_))) => {
             return ended(
-                EXIT_ENVIRONMENT,
-                "environment",
+                ShipStatus::Environment,
                 "",
                 &[],
                 format!("cannot read the pull request: {e}"),
@@ -827,8 +946,7 @@ fn run_flow(
         PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
         PrState::ClosedUnmerged => {
             return ended(
-                EXIT_REFUSED,
-                "closed",
+                ShipStatus::Closed,
                 &head,
                 &[],
                 "the pull request is closed without a merge",
@@ -837,8 +955,7 @@ fn run_flow(
         }
         PrState::Open if initial_view.conflicting => {
             return ended(
-                EXIT_REFUSED,
-                "conflicting",
+                ShipStatus::Conflicting,
                 &head,
                 &[],
                 "the pull request has a merge conflict",
@@ -876,13 +993,12 @@ fn run_flow(
                 ));
                 if failed_rounds >= MAX_FAILED_ROUNDS {
                     // 11 when an earlier read had worked, 1 when none had.
-                    let (exit, status) = if read_once {
-                        (EXIT_BLOCKED, "unreadable")
+                    let status = if read_once {
+                        ShipStatus::Unreadable
                     } else {
-                        (EXIT_ENVIRONMENT, "environment")
+                        ShipStatus::Environment
                     };
                     return ended(
-                        exit,
                         status,
                         &head,
                         &settled,
@@ -926,8 +1042,7 @@ fn run_flow(
                     } => {
                         let failing = names_where(&settled, Outcome::Red).join(", ");
                         return ended(
-                            EXIT_RED,
-                            "red",
+                            ShipStatus::Red,
                             &head,
                             &settled,
                             format!("a check is red: {failing}"),
@@ -945,8 +1060,7 @@ fn run_flow(
                     } => {
                         let unreadable = names_where(&settled, Outcome::Blocked).join(", ");
                         return ended(
-                            EXIT_BLOCKED,
-                            "blocked",
+                            ShipStatus::Blocked,
                             &head,
                             &settled,
                             if unreadable.is_empty() {
@@ -975,13 +1089,12 @@ fn run_flow(
         if elapsed >= wait {
             if failed_rounds > 0 {
                 // The cap ended on a failed read: nothing says the checks are pending.
-                let (exit, status) = if read_once {
-                    (EXIT_BLOCKED, "unreadable")
+                let status = if read_once {
+                    ShipStatus::Unreadable
                 } else {
-                    (EXIT_ENVIRONMENT, "environment")
+                    ShipStatus::Environment
                 };
                 return ended(
-                    exit,
                     status,
                     &head,
                     &settled,
@@ -995,7 +1108,7 @@ fn run_flow(
                 let pending = names_where(&settled, Outcome::Pending).join(", ");
                 format!("checks still pending at the deadline: {pending}")
             };
-            return ended(EXIT_PENDING, "pending", &head, &settled, why, vec![]);
+            return ended(ShipStatus::Pending, &head, &settled, why, vec![]);
         }
         gateway.pause(jittered(interval, gateway.jitter()).min(wait - elapsed));
         interval = interval.mul_f64(1.5).min(max_interval);
@@ -1017,17 +1130,15 @@ fn usage_line() -> String {
     format!("{BIN} ship [<pr>] [--wait SECONDS] [--json]")
 }
 
-fn parse_options(args: &[OsString]) -> Result<Options, String> {
+fn parse_options(args: &[OsString]) -> Result<Options, OptionsError> {
     let mut options = Options::default();
     let mut words = args.iter().map(|a| a.to_string_lossy().into_owned());
     let seconds = |text: &str| {
         let value = text
             .parse::<u64>()
-            .map_err(|_| format!("--wait needs a non-negative integer, got `{text}`"))?;
+            .map_err(|_| OptionsError::WaitNotSeconds(text.to_string()))?;
         if value > MAX_WAIT_SECONDS {
-            return Err(format!(
-                "--wait {value} is above {MAX_WAIT_SECONDS}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
-            ));
+            return Err(OptionsError::WaitAboveCap(value));
         }
         Ok(value)
     };
@@ -1042,475 +1153,25 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
             } else if word == "--json" {
                 options.json = true;
             } else if word == "--wait" {
-                let seconds_text = words.next().ok_or("--wait needs a number of seconds")?;
+                let seconds_text = words.next().ok_or(OptionsError::WaitWithoutValue)?;
                 options.wait = Some(seconds(&seconds_text)?);
             } else if let Some(seconds_text) = word.strip_prefix("--wait=") {
                 options.wait = Some(seconds(seconds_text)?);
             } else {
-                return Err(format!(
-                    "unknown argument `{word}`; takes [<pr>] [--wait SECONDS] [--json]"
-                ));
+                return Err(OptionsError::UnknownArgument(word));
             }
         } else if options.pr.is_some() {
-            return Err("takes at most one pull request".to_string());
+            return Err(OptionsError::SecondPullRequest);
         } else {
             let digits = word.strip_prefix('#').unwrap_or(&word);
             options.pr = Some(
                 digits
                     .parse()
-                    .map_err(|_| format!("`{word}` is not a pull request number"))?,
+                    .map_err(|_| OptionsError::NotAPullRequest(word.clone()))?,
             );
         }
     }
     Ok(options)
-}
-
-pub(crate) enum Exec {
-    Done {
-        success: bool,
-        /// The exit code; absent when a signal ended the child.
-        code: Option<i32>,
-        stdout: String,
-        stderr: String,
-    },
-    /// Did not run, timed out or overflowed.
-    Lost(String),
-}
-
-pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
-    exec_within(program, args, stdin, dir, call_deadline())
-}
-
-/// [`exec`] with its own deadline: a read of several calls that share one, or
-/// the merge request.
-fn exec_within(
-    program: &str,
-    args: &[String],
-    stdin: Stdin<'_>,
-    dir: Option<&Path>,
-    deadline: Duration,
-) -> Exec {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1");
-    live_ff::never_prompt(&mut command);
-    if let Some(dir) = dir {
-        command.current_dir(dir);
-    }
-    let limits = Limits {
-        deadline,
-        max_stream_bytes: MAX_STREAM_BYTES,
-    };
-    match run(&mut command, stdin, limits) {
-        Ok(ChildRead::Exited { status, captured }) => Exec::Done {
-            success: status.success(),
-            code: status.code(),
-            stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
-            stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
-        },
-        Ok(ChildRead::TimedOut(_)) => Exec::Lost(format!("{program} did not finish in time")),
-        Ok(ChildRead::Overflowed(_)) => Exec::Lost(format!("{program} printed too much")),
-        Err(e) => Exec::Lost(format!("{program} did not run: {e}")),
-    }
-}
-
-pub(crate) fn git_output(args: &[&str]) -> Option<String> {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
-    match exec("git", &args, Stdin::Null, None) {
-        Exec::Done {
-            success: true,
-            stdout,
-            ..
-        } if !stdout.is_empty() => Some(stdout),
-        Exec::Done { .. } | Exec::Lost(_) => None,
-    }
-}
-
-fn json_bool(field: Option<&Value>) -> Option<bool> {
-    match field? {
-        Value::Bool(flag) => Some(*flag),
-        Value::Null | Value::Num(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
-    }
-}
-
-pub(crate) fn json_number(field: Option<&Value>) -> Option<u64> {
-    match field? {
-        Value::Num(text) => text.parse().ok(),
-        Value::Null | Value::Bool(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
-    }
-}
-
-/// The forge through `gh`, `curl` and `git`.
-pub struct CliGateway {
-    remote: Remote,
-    pr: u64,
-    netrc: String,
-    merge_enabled: bool,
-    client_cert: Option<(String, Option<String>)>,
-    started: Instant,
-    /// `--wait` as typed, for the re-run line.
-    rerun_wait: Option<u64>,
-}
-
-impl CliGateway {
-    /// A gateway for reading only (`ci wait`): no merge is ever asked of it.
-    pub(crate) fn for_reading(
-        remote: Remote,
-        pr: u64,
-        netrc: String,
-        client_cert: Option<(String, Option<String>)>,
-    ) -> Self {
-        CliGateway {
-            remote,
-            pr,
-            netrc,
-            merge_enabled: false,
-            client_cert,
-            started: Instant::now(),
-            rerun_wait: None,
-        }
-    }
-
-    pub(crate) fn netrc(&self) -> &str {
-        &self.netrc
-    }
-
-    /// One read through `gh`, or through `curl` with the client certificate.
-    pub(crate) fn read_forge(&self, program: &str, argv: Vec<String>) -> Result<String, String> {
-        if program == "curl" {
-            self.read_ok(program, &self.with_client_cert(argv))
-        } else {
-            self.read_ok(program, &argv)
-        }
-    }
-
-    fn with_client_cert(&self, mut argv: Vec<String>) -> Vec<String> {
-        if let Some((cert_path, key)) = &self.client_cert {
-            argv.extend(["--cert".to_string(), cert_path.clone()]);
-            if let Some(key) = key {
-                argv.extend(["--key".to_string(), key.clone()]);
-            }
-        }
-        argv
-    }
-
-    fn read_ok(&self, program: &str, argv: &[String]) -> Result<String, String> {
-        self.read_ok_within(program, argv, call_deadline())
-    }
-
-    fn read_ok_within(
-        &self,
-        program: &str,
-        argv: &[String],
-        deadline: Duration,
-    ) -> Result<String, String> {
-        let hinted = |error: String| {
-            with_cert_hint(
-                error,
-                over_curl(self.remote.kind),
-                self.client_cert.is_some(),
-            )
-        };
-        match exec_within(program, argv, Stdin::Null, None, deadline) {
-            Exec::Done {
-                success: true,
-                stdout,
-                ..
-            } => Ok(stdout),
-            Exec::Done { stderr, stdout, .. } => {
-                Err(hinted(if stderr.is_empty() { stdout } else { stderr }))
-            }
-            Exec::Lost(why) => Err(hinted(why)),
-        }
-    }
-}
-
-pub(crate) fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, String> {
-    let document = json_read::parse(text).ok_or("pull request response is not JSON")?;
-    let missing = |field: &str| format!("pull request response has no usable `{field}`");
-    match kind {
-        ForgeKind::Github => {
-            let state = match document.get("state").and_then(Value::as_str) {
-                Some("OPEN") => PrState::Open,
-                Some("MERGED") => PrState::Merged,
-                Some("CLOSED") => PrState::ClosedUnmerged,
-                _ => return Err(missing("state")),
-            };
-            let head_sha = document
-                .get("headRefOid")
-                .and_then(Value::as_str)
-                .ok_or_else(|| missing("headRefOid"))?
-                .to_string();
-            Ok(PrView {
-                state,
-                head_sha,
-                conflicting: document.get("mergeable").and_then(Value::as_str)
-                    == Some("CONFLICTING"),
-                merge_state: match document.get("mergeStateStatus").and_then(Value::as_str) {
-                    Some("DIRTY") => MergeState::Conflicted,
-                    Some("UNKNOWN") => MergeState::Unknown,
-                    _ => MergeState::Other,
-                },
-            })
-        }
-        ForgeKind::Forgejo => {
-            let merged = json_bool(document.get("merged")) == Some(true);
-            let state = match document.get("state").and_then(Value::as_str) {
-                _ if merged => PrState::Merged,
-                Some("open") => PrState::Open,
-                Some("closed") => PrState::ClosedUnmerged,
-                _ => return Err(missing("state")),
-            };
-            let head_sha = document
-                .get("head")
-                .and_then(|head| head.get("sha"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| missing("head.sha"))?
-                .to_string();
-            Ok(PrView {
-                state,
-                head_sha,
-                conflicting: json_bool(document.get("mergeable")) == Some(false),
-                merge_state: MergeState::Other,
-            })
-        }
-    }
-}
-
-/// Pages read before a Forgejo head's statuses are called unreadable.
-const FORGEJO_STATUS_MAX_PAGES: usize = 40;
-
-impl CliGateway {
-    /// Every status of a Forgejo head: the combined status is paged, so a
-    /// head with more contexts than a page (an aggregate posted last among
-    /// them) is read page by page until one comes back empty or repeats.
-    fn forgejo_checks(&self, head_sha: &str) -> Result<Vec<Report>, String> {
-        let mut records: Vec<CheckRecord> = Vec::new();
-        // One call's time for the whole read, so paging never outlasts the
-        // 25 s the verb's deadline arithmetic allows a checks read.
-        let started = Instant::now();
-        for page in 1..=FORGEJO_STATUS_MAX_PAGES {
-            let remaining = call_deadline().saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return Err(format!(
-                    "Forgejo statuses of {head_sha} took too long to read"
-                ));
-            }
-            let text = self.read_ok_within(
-                "curl",
-                &self.with_client_cert(forge::forgejo_status_argv(
-                    &self.remote.host,
-                    &self.remote.repo,
-                    head_sha,
-                    page,
-                    &self.netrc,
-                )),
-                remaining,
-            )?;
-            let got = forge::parse_forgejo_status(&text).map_err(|e| e.to_string())?;
-            let fresh: Vec<CheckRecord> =
-                got.into_iter().filter(|r| !records.contains(r)).collect();
-            if fresh.is_empty() {
-                return Ok(forgejo_reports(&records));
-            }
-            records.extend(fresh);
-        }
-        Err(format!(
-            "Forgejo statuses of {head_sha} run past {FORGEJO_STATUS_MAX_PAGES} pages"
-        ))
-    }
-}
-
-impl Gateway for CliGateway {
-    fn view(&self) -> Result<PrView, String> {
-        let text = match self.remote.kind {
-            ForgeKind::Github => {
-                self.read_ok("gh", &forge::gh_pr_view_argv(&self.remote.repo, self.pr))?
-            }
-            ForgeKind::Forgejo => self.read_ok(
-                "curl",
-                &self.with_client_cert(forge::forgejo_pr_view_argv(
-                    &self.remote.host,
-                    &self.remote.repo,
-                    self.pr,
-                    &self.netrc,
-                )),
-            )?,
-        };
-        parse_view(self.remote.kind, &text)
-    }
-
-    fn checks(&self, head_sha: &str) -> Result<Vec<Report>, String> {
-        match self.remote.kind {
-            ForgeKind::Github => {
-                let argv = forge::gh_checks_argv(&self.remote.repo, head_sha);
-                let text = self.read_ok("gh", &argv)?;
-                forge::parse_gh_checks(&text)
-                    .map(|records| github_reports(&records))
-                    .map_err(|e| e.to_string())
-            }
-            ForgeKind::Forgejo => self.forgejo_checks(head_sha),
-        }
-    }
-
-    fn merge_enabled(&self) -> bool {
-        self.merge_enabled
-    }
-
-    fn merge(&self, head_sha: &str) -> MergeReply {
-        let (program, argv, body) = match self.remote.kind {
-            ForgeKind::Github => (
-                "gh",
-                forge::gh_merge_argv(&self.remote.repo, self.pr, head_sha),
-                String::new(),
-            ),
-            ForgeKind::Forgejo => (
-                "curl",
-                self.with_client_cert(forge::forgejo_merge_argv(
-                    &self.remote.host,
-                    &self.remote.repo,
-                    self.pr,
-                    &self.netrc,
-                )),
-                forge::forgejo_merge_body(head_sha),
-            ),
-        };
-        let stdin = if body.is_empty() {
-            Stdin::Null
-        } else {
-            Stdin::Bytes(body.as_bytes())
-        };
-        match exec_within(program, &argv, stdin, None, self.merge_deadline()) {
-            Exec::Done { success: true, .. } => MergeReply::Accepted,
-            Exec::Done {
-                code,
-                stderr,
-                stdout,
-                ..
-            } => classify_merge_failure(self.remote.kind, code, &stderr, &stdout),
-            Exec::Lost(why) => MergeReply::Unknown(why),
-        }
-    }
-
-    fn merge_deadline(&self) -> Duration {
-        match self.remote.kind {
-            ForgeKind::Github => call_deadline(),
-            ForgeKind::Forgejo => deadline_of(FORGEJO_MERGE_DEADLINE_UNITS),
-        }
-    }
-
-    fn elapsed(&self) -> Duration {
-        self.started.elapsed()
-    }
-
-    fn pause(&self, how_long: Duration) {
-        let until = Instant::now() + how_long;
-        while self.signal().is_none() {
-            let remaining = until.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            std::thread::sleep(remaining.min(SIGNAL_SLICE));
-        }
-    }
-
-    fn clock_deadline(&self, wait: Duration) -> String {
-        let deadline = std::time::SystemTime::now() + wait;
-        let seconds = deadline
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let seconds_of_day = seconds % 86_400;
-        format!(
-            "{:02}:{:02}:{:02}+00:00",
-            seconds_of_day / 3600,
-            seconds_of_day % 3600 / 60,
-            seconds_of_day % 60
-        )
-    }
-
-    fn rerun_command(&self) -> String {
-        rerun_line(self.pr, self.rerun_wait)
-    }
-
-    fn note(&self, line: &str) {
-        say(line);
-    }
-
-    fn signal(&self) -> Option<i32> {
-        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
-            0 => None,
-            signal_number => Some(signal_number),
-        }
-    }
-
-    fn jitter(&self) -> f64 {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.subsec_nanos());
-        f64::from(nanos % 1000) / 1000.0
-    }
-}
-
-/// Say what became of a merge request that did not succeed. Only an HTTP 4xx
-/// answer is a rejection: curl's exit 22 (a 5xx reads as unknown) or a 4xx
-/// in `gh`'s stderr. Anything else (a timeout, a lost connection, a 5xx, a
-/// signal) leaves the outcome unknown until the pull request is read again.
-fn classify_merge_failure(
-    kind: ForgeKind,
-    code: Option<i32>,
-    stderr: &str,
-    stdout: &str,
-) -> MergeReply {
-    let detail = if stdout.is_empty() { stderr } else { stdout };
-    let status = http_status(stderr);
-    let client_error = status.is_some_and(|http_code| (400..500).contains(&http_code));
-    let rejected = match kind {
-        ForgeKind::Forgejo => code == Some(CURL_HTTP_ERROR) && (client_error || status.is_none()),
-        ForgeKind::Github => client_error,
-    };
-    if rejected && lost_race(kind, status, stderr, stdout) {
-        MergeReply::Raced(detail.to_string())
-    } else if rejected {
-        MergeReply::Rejected(detail.to_string())
-    } else {
-        MergeReply::Unknown(format!(
-            "the merge request failed without an answer: {detail}"
-        ))
-    }
-}
-
-/// Whether a 4xx refusal is one a sibling merge explains. Forgejo answers 409
-/// to a push that lost a race (`PushRejected`, `merge push out of date`), and
-/// 405 "Please try again later" while it re-tests a pull request whose base
-/// moved. GitHub answers 405 "Base branch was modified". A 409 for a real
-/// conflict or a moved head is caught by the read-back that follows.
-fn lost_race(kind: ForgeKind, status: Option<u16>, stderr: &str, stdout: &str) -> bool {
-    let text = format!("{stderr}\n{stdout}").to_lowercase();
-    let names = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
-    match (kind, status) {
-        (ForgeKind::Forgejo | ForgeKind::Github, Some(409)) => true,
-        (ForgeKind::Forgejo, Some(405)) => {
-            names(&["try again later", "mergeable state", "conflict checking"])
-        }
-        (ForgeKind::Github, Some(405)) => names(&["base branch was modified"]),
-        // Any other status, or none: the 4xx stays a plain rejection.
-        (ForgeKind::Forgejo | ForgeKind::Github, _) => false,
-    }
-}
-
-/// curl's exit status for an HTTP error answer under `--fail`.
-const CURL_HTTP_ERROR: i32 = 22;
-
-/// The HTTP status a failed `gh api` (`(HTTP 422)`) or curl (`returned error:
-/// 502`) names in its stderr.
-pub(crate) fn http_status(stderr: &str) -> Option<u16> {
-    ["(HTTP ", "returned error: "].iter().find_map(|marker| {
-        let rest = &stderr[stderr.find(marker)? + marker.len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        (digits.len() == 3).then(|| digits.parse().ok())?
-    })
 }
 
 pub(crate) const SIGNAL_SLICE: Duration = Duration::from_millis(200);
@@ -1619,25 +1280,6 @@ struct Report2<'a> {
     rerun: Option<&'a str>,
 }
 
-/// Whether a failed read says the pull request is not there: GitHub's
-/// "Could not resolve to a PullRequest" or an HTTP 404.
-fn names_no_such_pull_request(error: &str) -> bool {
-    error.contains("Could not resolve to a PullRequest") || http_status(error) == Some(404)
-}
-
-/// The contract's `state` for an exit.
-fn state_word(exit: i32) -> &'static str {
-    match exit {
-        EXIT_MERGED => "ok",
-        EXIT_RED => "bad",
-        EXIT_BLOCKED | EXIT_REFUSED | EXIT_UNKNOWN => "blocked",
-        EXIT_NOT_FOUND => "unknown",
-        EXIT_PENDING => "pending",
-        130 | 143 => "stopped",
-        _ => "error",
-    }
-}
-
 fn json_report(report: &Report2<'_>) -> String {
     let flow = report.flow;
     let checks: Vec<String> = flow
@@ -1653,15 +1295,15 @@ fn json_report(report: &Report2<'_>) -> String {
         .collect();
     json_object(
         &Contract {
-            state: state_word(flow.exit),
+            state: flow.status.state(),
             elapsed_s: flow.elapsed.as_secs(),
             cap_s: report.cap_s,
             polls: flow.polls,
             why: flow.why.as_deref().unwrap_or(""),
             rerun: report.rerun.unwrap_or(""),
         },
-        flow.status,
-        flow.exit,
+        flow.status.as_str(),
+        flow.status.exit(),
         report.pr,
         &flow.sha,
         &checks,
@@ -1712,240 +1354,30 @@ fn json_object(
     )
 }
 
-fn live_checkout() -> Option<String> {
-    let worktree_listing = git_output(&["worktree", "list", "--porcelain"])?;
-    let main_worktree_line = worktree_listing.lines().next()?;
-    main_worktree_line
-        .strip_prefix("worktree ")
-        .map(str::to_string)
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
-/// Fast-forward the live checkout; the text for the `live:` clause, and the
-/// full note for stderr when it was left alone.
-fn fast_forward() -> String {
-    let Some(dir) = live_checkout() else {
-        return "left alone (no live checkout found)".to_string();
-    };
-    match live_ff::fast_forward_live(Path::new(&dir)) {
-        live_ff::Outcome::FastForwarded => {
-            let short_head =
-                git_output(&["-C", &dir, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
-            format!("fast-forwarded to {short_head}")
-        }
-        live_ff::Outcome::LeftAlone(reason) => {
-            say(&format!(
-                "live: left alone ({reason}); run: git -C {} pull --ff-only",
-                shell_quote(&dir)
-            ));
-            format!("left alone ({reason})")
-        }
-    }
-}
-
-pub(crate) fn config(key: &str) -> Option<String> {
-    git_output(&["config", "--get", key])
-}
-
-/// The client certificate for a Forgejo behind mutual TLS: the git config
-/// pair wins, else `SSL_CLIENT_CERT` (one file, certificate and key
-/// together, as curl and npm read it). Nothing else is consulted.
-pub(crate) fn client_cert_from(
-    config: impl Fn(&str) -> Option<String>,
-    env: impl Fn(&str) -> Option<String>,
-) -> Option<(String, Option<String>)> {
-    if let Some(cert) = config("greengate.ship.client-cert") {
-        return Some((cert, config("greengate.ship.client-key")));
-    }
-    env("SSL_CLIENT_CERT")
-        .filter(|path| !path.is_empty())
-        .map(|path| (path, None))
-}
-
-/// What to do when a curl request fails in TLS and no client
-/// certificate was configured: a bare curl error does not say.
-const CLIENT_CERT_HINT: &str = "no client certificate is configured; if this forge needs one, run `git config --global greengate.ship.client-cert <crt>` and `git config --global greengate.ship.client-key <key>`, or export SSL_CLIENT_CERT=<pem file>";
-
-/// Whether a forge is reached with curl: GitHub goes through `gh`, which the
-/// client certificate settings do not touch; every other forge speaks the
-/// Forgejo API over curl, behind mutual TLS or not as its operator chose.
-pub(crate) fn over_curl(kind: ForgeKind) -> bool {
-    kind != ForgeKind::Github
-}
-
-pub(crate) fn with_cert_hint(error: String, over_curl: bool, has_cert: bool) -> String {
-    let tls = ["SSL", "TLS", "certificate", "handshake"]
-        .iter()
-        .any(|word| error.contains(word));
-    if over_curl && !has_cert && tls {
-        format!("{error} ({CLIENT_CERT_HINT})")
-    } else {
-        error
-    }
-}
-
-fn fail(options: &Options, why: &str, next: &str, exit: i32) -> i32 {
+fn fail(options: &Options, why: &str, next: &str, status: ShipStatus) -> i32 {
     say(&format!("why: {why}"));
     if !next.is_empty() {
         say(&format!("next: {next}"));
     }
     if options.json {
-        let status = if exit == EXIT_USAGE {
-            "usage"
-        } else if exit == EXIT_NOT_FOUND {
-            "unknown"
-        } else {
-            "environment"
-        };
         print_stdout(&json_object(
             &Contract {
-                state: if exit == EXIT_NOT_FOUND {
-                    "unknown"
-                } else {
-                    "error"
-                },
+                state: status.state(),
                 elapsed_s: 0,
                 cap_s: options.wait.unwrap_or(DEFAULT_WAIT_SECONDS),
                 polls: 0,
                 why,
                 rerun: "",
             },
-            status,
-            exit,
+            status.as_str(),
+            status.exit(),
             options.pr.unwrap_or(0),
             "",
             &[],
             "",
         ));
     }
-    exit
-}
-
-/// The smallest page the pull request list may be cut to by the forge.
-const FORGEJO_PAGE_FLOOR: usize = 50;
-
-/// Why the pull request of the current branch could not be named.
-enum Resolve {
-    /// The forge answered: this branch has no pull request. An unknown target.
-    NoPullRequest(String),
-    /// The question could not be asked or its answer not read.
-    Failed(String),
-}
-
-fn resolve_pr(remote: &Remote, netrc: &str, cert_argv: &[String]) -> Result<u64, Resolve> {
-    let branch = git_output(&["symbolic-ref", "--short", "HEAD"]).ok_or_else(|| {
-        Resolve::Failed("no pull request given and HEAD is not on a branch".to_string())
-    })?;
-    match remote.kind {
-        ForgeKind::Github => {
-            let argv: Vec<String> = [
-                "pr",
-                "view",
-                &branch,
-                "--repo",
-                &remote.repo,
-                "--json",
-                "number",
-            ]
-            .iter()
-            .map(|word| (*word).to_string())
-            .collect();
-            let stdout = match exec("gh", &argv, Stdin::Null, None) {
-                Exec::Done {
-                    success: true,
-                    stdout,
-                    ..
-                } => stdout,
-                Exec::Done { stderr, .. } if stderr.contains("no pull requests found") => {
-                    return Err(Resolve::NoPullRequest(format!(
-                        "no pull request found for branch {branch}"
-                    )));
-                }
-                Exec::Done { .. } | Exec::Lost(_) => {
-                    return Err(Resolve::Failed(format!(
-                        "cannot look up the pull request of branch {branch}"
-                    )));
-                }
-            };
-            json_read::parse(&stdout)
-                .and_then(|view| json_number(view.get("number")))
-                .ok_or_else(|| {
-                    Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
-                })
-        }
-        ForgeKind::Forgejo => {
-            let mut argv = forge::forgejo_pr_view_argv(&remote.host, &remote.repo, 0, netrc);
-            argv.pop();
-            argv.push(format!(
-                "https://{}/api/v1/repos/{}/pulls?state=open&limit=100",
-                remote.host, remote.repo
-            ));
-            argv.extend(cert_argv.iter().cloned());
-            let stdout = match exec("curl", &argv, Stdin::Null, None) {
-                Exec::Done {
-                    success: true,
-                    stdout,
-                    ..
-                } => stdout,
-                Exec::Done { .. } | Exec::Lost(_) => {
-                    return Err(Resolve::Failed(
-                        "cannot list pull requests on the forge".to_string(),
-                    ));
-                }
-            };
-            let pulls = match json_read::parse(&stdout) {
-                Some(Value::Arr(pulls)) => pulls,
-                Some(
-                    Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_),
-                )
-                | None => {
-                    return Err(Resolve::Failed(
-                        "pull request list is not a JSON array".to_string(),
-                    ));
-                }
-            };
-            let found = pulls.iter().find(|candidate| {
-                candidate
-                    .get("head")
-                    .and_then(|head| head.get("ref"))
-                    .and_then(Value::as_str)
-                    == Some(branch.as_str())
-            });
-            let Some(candidate) = found else {
-                // holds-until: the list is paged and Forgejo may cap a page at 50
-                // (MAX_RESPONSE_ITEMS): a page that long may hide the branch.
-                return Err(if pulls.len() >= FORGEJO_PAGE_FLOOR {
-                    Resolve::Failed(format!(
-                        "no pull request of branch {branch} among the first {FORGEJO_PAGE_FLOOR} open ones"
-                    ))
-                } else {
-                    Resolve::NoPullRequest(format!(
-                        "no open pull request found for branch {branch}"
-                    ))
-                });
-            };
-            json_number(candidate.get("number")).ok_or_else(|| {
-                Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
-            })
-        }
-    }
-}
-
-pub(crate) fn netrc_path() -> Result<String, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is not set, so ~/.netrc cannot be found")?;
-    Ok(Path::new(&home)
-        .join(".netrc")
-        .to_string_lossy()
-        .into_owned())
-}
-
-pub(crate) fn check_netrc(path: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    forge::check_netrc_mode(metadata.permissions().mode()).map_err(|e| e.to_string())
+    status.exit()
 }
 
 pub fn command(args: &[OsString]) -> i32 {
@@ -1954,16 +1386,16 @@ pub fn command(args: &[OsString]) -> i32 {
     install_signal_handlers();
     let mut options = match parse_options(args) {
         Ok(options) => options,
-        Err(why) => {
+        Err(error) => {
             let json = args.iter().any(|a| a == "--json");
             return fail(
                 &Options {
                     json,
                     ..Options::default()
                 },
-                &why,
+                &error.to_string(),
                 &usage_line(),
-                EXIT_USAGE,
+                ShipStatus::Usage,
             );
         }
     };
@@ -1976,7 +1408,7 @@ pub fn command(args: &[OsString]) -> i32 {
             &options,
             "cannot read the origin remote",
             "run inside a clone with an origin",
-            EXIT_ENVIRONMENT,
+            ShipStatus::Environment,
         );
     };
     let kind_override =
@@ -1988,7 +1420,7 @@ pub fn command(args: &[OsString]) -> i32 {
                 &options,
                 &e.to_string(),
                 "git config greengate.ship.forge github|forgejo",
-                EXIT_ENVIRONMENT,
+                ShipStatus::Environment,
             )
         }
     };
@@ -2002,7 +1434,14 @@ pub fn command(args: &[OsString]) -> i32 {
     if remote.kind == ForgeKind::Forgejo {
         netrc = match netrc_path().and_then(|path| check_netrc(&path).map(|()| path)) {
             Ok(path) => path,
-            Err(why) => return fail(&options, &why, "chmod 600 ~/.netrc", EXIT_ENVIRONMENT),
+            Err(why) => {
+                return fail(
+                    &options,
+                    &why,
+                    "chmod 600 ~/.netrc",
+                    ShipStatus::Environment,
+                )
+            }
         };
         if let Some((cert_path, key)) = client_cert_from(config, |name| std::env::var(name).ok()) {
             cert_argv.extend(["--cert".to_string(), cert_path.clone()]);
@@ -2017,7 +1456,12 @@ pub fn command(args: &[OsString]) -> i32 {
         match resolve_pr(&remote, &netrc, &cert_argv) {
             Ok(pr) => options.pr = Some(pr),
             Err(Resolve::NoPullRequest(why)) => {
-                return fail(&options, &why, &format!("{BIN} ship <pr>"), EXIT_NOT_FOUND);
+                return fail(
+                    &options,
+                    &why,
+                    &format!("{BIN} ship <pr>"),
+                    ShipStatus::NotFound,
+                );
             }
             Err(Resolve::Failed(why)) => {
                 let why = with_cert_hint(why, over_curl(remote.kind), !cert_argv.is_empty());
@@ -2025,7 +1469,7 @@ pub fn command(args: &[OsString]) -> i32 {
                     &options,
                     &why,
                     &format!("{BIN} ship <pr>"),
-                    EXIT_ENVIRONMENT,
+                    ShipStatus::Environment,
                 );
             }
         }
@@ -2040,22 +1484,23 @@ pub fn command(args: &[OsString]) -> i32 {
     );
     let first_interval = Duration::from_millis(FIRST_INTERVAL_UNITS * ms_per_unit);
     let max_interval = Duration::from_millis(MAX_INTERVAL_UNITS * ms_per_unit);
-    let gateway = CliGateway {
+    let gateway = CliGateway::new(
         remote,
         pr,
         netrc,
         merge_enabled,
         client_cert,
         started,
-        rerun_wait: options.wait,
-    };
+        options.wait,
+    );
     let verdict = flow(&gateway, wait, first_interval, max_interval);
-    conclude(&options, pr, &verdict)
+    conclude(&gateway, &options, pr, &verdict)
 }
 
-fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
-    let live = if verdict.exit == EXIT_MERGED {
-        fast_forward()
+fn conclude(gateway: &dyn Gateway, options: &Options, pr: u64, verdict: &Flow) -> i32 {
+    let exit = verdict.status.exit();
+    let live = if verdict.status == ShipStatus::Merged {
+        gateway.fast_forward()
     } else {
         String::new()
     };
@@ -2065,8 +1510,8 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
     for line in &verdict.next {
         say(&format!("next: {line}"));
     }
-    let rerun = (verdict.exit == EXIT_PENDING || verdict.exit > EXIT_SIGNAL_BASE)
-        .then(|| rerun_line(pr, options.wait));
+    let rerun =
+        (exit == EXIT_PENDING || exit > EXIT_SIGNAL_BASE).then(|| rerun_line(pr, options.wait));
     if options.json {
         print_stdout(&json_report(&Report2 {
             pr,
@@ -2075,7 +1520,7 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
             cap_s: options.wait.unwrap_or(DEFAULT_WAIT_SECONDS),
             rerun: rerun.as_deref(),
         }));
-    } else if verdict.exit == EXIT_MERGED {
+    } else if verdict.status == ShipStatus::Merged {
         let verb = if verdict.already_merged {
             "already merged"
         } else {
@@ -2088,11 +1533,11 @@ fn conclude(options: &Options, pr: u64, verdict: &Flow) -> i32 {
     if let Some(command) = &rerun {
         say_bare(&format!("rerun: {command}"));
     }
-    verdict.exit
+    exit
 }
 
 /// The exact command that waits again: `--wait` only when it is not the default.
-fn rerun_line(pr: u64, wait: Option<u64>) -> String {
+pub(crate) fn rerun_line(pr: u64, wait: Option<u64>) -> String {
     match wait {
         Some(seconds) if seconds != DEFAULT_WAIT_SECONDS => {
             format!("{BIN} ship {pr} --wait {seconds}")
@@ -2104,6 +1549,11 @@ fn rerun_line(pr: u64, wait: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forge::CheckRecord;
+    use crate::json_read;
+    use crate::ship_gateway::{
+        classify_merge_failure, forgejo_reports, github_reports, json_number,
+    };
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
@@ -2134,6 +1584,8 @@ mod tests {
         merged_heads: RefCell<Vec<String>>,
         /// What each `waiting on` line was given as the time left.
         deadlines: RefCell<Vec<Duration>>,
+        /// The calls of `fast_forward`.
+        forwards: RefCell<u32>,
     }
 
     impl Script {
@@ -2162,12 +1614,13 @@ mod tests {
                 checked: RefCell::new(Vec::new()),
                 merged_heads: RefCell::new(Vec::new()),
                 deadlines: RefCell::new(Vec::new()),
+                forwards: RefCell::new(0),
             }
         }
     }
 
     impl Gateway for Script {
-        fn view(&self) -> Result<PrView, String> {
+        fn view(&self) -> Result<PrView, GatewayError> {
             *self.clock.borrow_mut() += self.call_cost;
             *self.viewed.borrow_mut() += 1;
             if let Some((call, signal_number)) = self.signal_on_view {
@@ -2176,20 +1629,22 @@ mod tests {
                 }
             }
             let mut views = self.views.borrow_mut();
-            if views.len() > 1 {
+            let view = if views.len() > 1 {
                 views.remove(0)
             } else {
                 views[0].clone()
-            }
+            };
+            view.map_err(GatewayError::from_call)
         }
-        fn checks(&self, sha: &str) -> Result<Vec<Report>, String> {
+        fn checks(&self, sha: &str) -> Result<Vec<Report>, GatewayError> {
             self.checked.borrow_mut().push(sha.into());
             let mut rounds = self.rounds.borrow_mut();
-            if rounds.len() > 1 {
+            let round = if rounds.len() > 1 {
                 rounds.remove(0)
             } else {
                 rounds[0].clone()
-            }
+            };
+            round.map_err(GatewayError::from_call)
         }
         fn merge_enabled(&self) -> bool {
             self.merge_allowed
@@ -2235,6 +1690,10 @@ mod tests {
         fn signal(&self) -> Option<i32> {
             *self.signal.borrow()
         }
+        fn fast_forward(&self) -> String {
+            *self.forwards.borrow_mut() += 1;
+            "scripted".to_string()
+        }
     }
 
     fn open(sha: &str) -> Result<PrView, String> {
@@ -2268,7 +1727,10 @@ mod tests {
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "blocked"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_BLOCKED, "blocked")
+        );
         assert!(verdict.why.unwrap().contains("lint"));
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -2282,7 +1744,7 @@ mod tests {
         script.merge_allowed = false;
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_ENVIRONMENT, "environment")
         );
         assert_eq!(*script.merges.borrow(), 0);
@@ -2291,7 +1753,7 @@ mod tests {
             vec![open(SHA)],
         );
         red.merge_allowed = false;
-        assert_eq!(run_script(&red, 3600).exit, EXIT_RED);
+        assert_eq!(run_script(&red, 3600).status.exit(), EXIT_RED);
     }
 
     fn check(name: &str, outcome: Outcome) -> Report {
@@ -2333,7 +1795,7 @@ mod tests {
             vec![open(SHA)],
         );
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_RED);
+        assert_eq!(verdict.status.exit(), EXIT_RED);
         assert!(verdict.why.unwrap().contains("build"));
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -2345,7 +1807,7 @@ mod tests {
             vec![open(SHA)],
         );
         let verdict = run_script(&script, 60);
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.status.exit(), EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 0);
         assert!(*script.clock.borrow() >= Duration::from_secs(60));
     }
@@ -2356,7 +1818,7 @@ mod tests {
             vec![Ok(vec![check("build", Outcome::Pending)])],
             vec![open(SHA)],
         );
-        assert_eq!(run_script(&script, 0).exit, EXIT_PENDING);
+        assert_eq!(run_script(&script, 0).status.exit(), EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -2365,7 +1827,7 @@ mod tests {
         let script = Script::new(vec![Err("boom".into())], vec![open(SHA)]);
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_ENVIRONMENT, "environment")
         );
         assert_eq!(verdict.polls, 5);
@@ -2382,7 +1844,10 @@ mod tests {
             vec![open(SHA)],
         );
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_BLOCKED, "unreadable")
+        );
         assert_eq!(verdict.polls, 6);
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -2409,7 +1874,7 @@ mod tests {
         // The last sleep is cut to the time left, so the cap is never passed.
         assert_eq!(*script.clock.borrow(), Duration::from_secs(200));
         assert_eq!(verdict.elapsed, Duration::from_secs(200));
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.status.exit(), EXIT_PENDING);
     }
 
     #[test]
@@ -2421,10 +1886,13 @@ mod tests {
             )],
         );
         let verdict = run_script(&script, 60);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_NOT_FOUND, "unknown"));
-        assert_eq!(state_word(verdict.exit), "unknown");
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_NOT_FOUND, "unknown")
+        );
+        assert_eq!(verdict.status.state(), "unknown");
         let other = Script::new(vec![Ok(vec![])], vec![Err("dns failure".into())]);
-        assert_eq!(run_script(&other, 60).exit, EXIT_ENVIRONMENT);
+        assert_eq!(run_script(&other, 60).status.exit(), EXIT_ENVIRONMENT);
     }
 
     #[test]
@@ -2434,7 +1902,10 @@ mod tests {
             vec![open(SHA), Err("down".into())],
         );
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_BLOCKED, "unreadable")
+        );
         assert_eq!(script.pauses.borrow().len(), 4);
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -2449,7 +1920,10 @@ mod tests {
         script.call_cost = Duration::from_secs(25);
         *script.clock.borrow_mut() = Duration::from_secs(535);
         let verdict = run_script(&script, 570);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_PENDING, "pending")
+        );
         assert_eq!(*script.merges.borrow(), 0);
         assert!(script.elapsed() < Duration::from_secs(600));
     }
@@ -2466,7 +1940,10 @@ mod tests {
         script.call_cost = Duration::from_secs(30);
         *script.clock.borrow_mut() = Duration::from_secs(488);
         let verdict = run_script(&script, 570);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_PENDING, "pending")
+        );
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -2479,7 +1956,7 @@ mod tests {
         script.call_cost = Duration::from_secs(25);
         *script.clock.borrow_mut() = Duration::from_secs(300);
         let verdict = run_script(&script, 540);
-        assert_eq!(verdict.exit, EXIT_MERGED);
+        assert_eq!(verdict.status.exit(), EXIT_MERGED);
         assert!(script.elapsed() < Duration::from_secs(600));
     }
 
@@ -2494,7 +1971,7 @@ mod tests {
         // pause, no longer leaves room for the merge and the verify read.
         *script.clock.borrow_mut() = Duration::from_secs(495);
         let verdict = run_script(&script, 570);
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.status.exit(), EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 0);
         assert!(script.elapsed() < Duration::from_secs(600));
     }
@@ -2514,12 +1991,15 @@ mod tests {
         // 595 s less the re-read (25), the merge (305) and the verify read (25).
         let views = || vec![open(SHA), open(SHA), merged_at(SHA)];
         let fits = long_merge(views(), 240, 0);
-        assert_eq!(run_script(&fits, 570).exit, EXIT_MERGED);
+        assert_eq!(run_script(&fits, 570).status.exit(), EXIT_MERGED);
         assert_eq!(*fits.merges.borrow(), 1);
 
         let late = long_merge(views(), 241, 0);
         let verdict = run_script(&late, 570);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_PENDING, "pending")
+        );
         assert_eq!(*late.merges.borrow(), 0);
     }
 
@@ -2529,7 +2009,7 @@ mod tests {
         script.merge_allowed = false;
         let verdict = run_script(&script, 570);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_ENVIRONMENT, "environment")
         );
         assert_eq!(*script.merges.borrow(), 0);
@@ -2540,7 +2020,7 @@ mod tests {
         // The re-read starts at 240 s, in time, and ends at 270 s: the merge
         // and the verify read (330 s) no longer fit.
         let script = long_merge(vec![open(SHA), open(SHA), merged_at(SHA)], 210, 30);
-        assert_eq!(run_script(&script, 570).exit, EXIT_PENDING);
+        assert_eq!(run_script(&script, 570).status.exit(), EXIT_PENDING);
         assert_eq!(*script.viewed.borrow(), 2);
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -2549,7 +2029,7 @@ mod tests {
     fn a_long_merge_that_lost_a_race_is_not_asked_again_without_room() {
         let mut script = long_merge(vec![open(SHA)], 240, 0);
         script.reply = raced();
-        assert_eq!(run_script(&script, 570).exit, EXIT_PENDING);
+        assert_eq!(run_script(&script, 570).status.exit(), EXIT_PENDING);
         assert_eq!(*script.merges.borrow(), 1);
         assert!(script.pauses.borrow().is_empty());
     }
@@ -2557,7 +2037,7 @@ mod tests {
     #[test]
     fn the_note_before_a_long_merge_names_its_limit() {
         let merging = |script: &Script| {
-            assert_eq!(run_script(script, 570).exit, EXIT_MERGED);
+            assert_eq!(run_script(script, 570).status.exit(), EXIT_MERGED);
             let notes = script.notes.borrow();
             let found = notes.iter().find(|note| note.starts_with("merging "));
             found.expect("a note before the merge").clone()
@@ -2570,19 +2050,6 @@ mod tests {
         assert_eq!(
             merging(&Script::new(green(), views())),
             "merging 0123456 pinned to the judged head"
-        );
-    }
-
-    #[test]
-    fn only_a_forgejo_merge_gets_the_longer_deadline() {
-        let limit = |url: &str| {
-            let remote = forge::parse_remote(url, None).unwrap();
-            CliGateway::for_reading(remote, 7, String::new(), None).merge_deadline()
-        };
-        assert_eq!(limit("https://github.com/a/b"), call_deadline());
-        assert_eq!(
-            limit("https://git.example.org/a/b"),
-            Duration::from_secs(305)
         );
     }
 
@@ -2604,7 +2071,7 @@ mod tests {
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_MERGED);
+        assert_eq!(verdict.status.exit(), EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
         assert!(!verdict.already_merged);
     }
@@ -2613,7 +2080,10 @@ mod tests {
     fn an_already_merged_pr_is_not_merged_again() {
         let script = Script::new(vec![Ok(vec![])], vec![merged_at(SHA)]);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.already_merged), (EXIT_MERGED, true));
+        assert_eq!(
+            (verdict.status.exit(), verdict.already_merged),
+            (EXIT_MERGED, true)
+        );
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -2623,7 +2093,7 @@ mod tests {
             vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open("fedcba9876543210")],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_REFUSED);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -2633,7 +2103,7 @@ mod tests {
             vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), Err("down".into())],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_UNKNOWN);
         assert_eq!(*script.merges.borrow(), 1);
     }
 
@@ -2643,7 +2113,7 @@ mod tests {
             vec![Ok(vec![check("build", Outcome::Pass)])],
             vec![open(SHA), open(SHA), merged_at("fedcba9876543210")],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_REFUSED);
     }
 
     #[test]
@@ -2653,7 +2123,7 @@ mod tests {
             vec![open(SHA), open(SHA), open(SHA)],
         );
         script.reply = MergeReply::Rejected("policy".into());
-        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_REFUSED);
     }
 
     #[test]
@@ -2663,7 +2133,7 @@ mod tests {
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
         script.reply = MergeReply::Rejected("policy".into());
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
     }
 
     #[test]
@@ -2674,8 +2144,8 @@ mod tests {
         );
         script.reply = MergeReply::Rejected("policy".into());
         let flow = run_script(&script, 3600);
-        assert_eq!(flow.exit, EXIT_REFUSED);
-        assert_eq!(flow.status, "foreign-merge");
+        assert_eq!(flow.status.exit(), EXIT_REFUSED);
+        assert_eq!(flow.status.as_str(), "foreign-merge");
     }
 
     #[test]
@@ -2686,7 +2156,7 @@ mod tests {
         );
         *script.signal.borrow_mut() = Some(SIGTERM);
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, 143);
+        assert_eq!(verdict.status.exit(), 143);
         assert_eq!(*script.merges.borrow(), 0);
         assert!(verdict.next.is_empty());
     }
@@ -2698,7 +2168,7 @@ mod tests {
             vec![open(SHA)],
         );
         *script.signal.borrow_mut() = Some(SIGINT);
-        assert_eq!(run_script(&script, 3600).exit, 130);
+        assert_eq!(run_script(&script, 3600).status.exit(), 130);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -2710,7 +2180,7 @@ mod tests {
         );
         script.signal_on_merge = Some(SIGINT);
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_MERGED);
+        assert_eq!(verdict.status.exit(), EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
     }
 
@@ -2721,7 +2191,7 @@ mod tests {
             vec![open(SHA), open(SHA), Err("down".into())],
         );
         script.signal_on_merge = Some(SIGTERM);
-        assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_UNKNOWN);
     }
 
     #[test]
@@ -2732,8 +2202,8 @@ mod tests {
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_BLOCKED);
-        assert_eq!(verdict.status, "blocked");
+        assert_eq!(verdict.status.exit(), EXIT_BLOCKED);
+        assert_eq!(verdict.status.as_str(), "blocked");
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -2744,7 +2214,7 @@ mod tests {
             record("ci", "completed", Some("success"), 100),
         ]);
         let script = Script::new(vec![Ok(reports)], vec![open(SHA)]);
-        assert_eq!(run_script(&script, 3600).exit, EXIT_RED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_RED);
         let newer_success = github_reports(&[
             record("ci", "completed", Some("failure"), 100),
             record("ci", "completed", Some("success"), 200),
@@ -2753,60 +2223,7 @@ mod tests {
             vec![Ok(newer_success)],
             vec![open(SHA), open(SHA), merged_at(SHA)],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
-    }
-
-    #[test]
-    fn forgejo_statuses_go_through_forgejo_outcome() {
-        let reports = forgejo_reports(&[
-            record("ci", "success", None, 1),
-            record("lint", "bogus", None, 1),
-        ]);
-        assert_eq!(reports[0].outcome, Outcome::Pass);
-        assert_eq!(reports[1].outcome, Outcome::Blocked);
-        assert_eq!(reports[1].at, 1);
-    }
-
-    #[test]
-    fn a_failed_merge_request_is_unknown_unless_the_forge_answered_4xx() {
-        let rejected = |kind, code, stderr| {
-            matches!(
-                classify_merge_failure(kind, code, stderr, ""),
-                MergeReply::Rejected(_)
-            )
-        };
-        assert!(rejected(
-            ForgeKind::Forgejo,
-            Some(22),
-            "curl: (22) returned error: 405"
-        ));
-        assert!(rejected(ForgeKind::Forgejo, Some(22), ""));
-        assert!(rejected(
-            ForgeKind::Github,
-            Some(1),
-            "gh: Validation Failed (HTTP 422)"
-        ));
-        assert!(!rejected(
-            ForgeKind::Forgejo,
-            Some(22),
-            "curl: (22) returned error: 502"
-        ));
-        assert!(!rejected(
-            ForgeKind::Forgejo,
-            Some(28),
-            "curl: (28) timed out"
-        ));
-        assert!(!rejected(ForgeKind::Forgejo, None, ""));
-        assert!(!rejected(
-            ForgeKind::Github,
-            Some(1),
-            "gh: Bad Gateway (HTTP 502)"
-        ));
-        assert!(!rejected(
-            ForgeKind::Github,
-            Some(1),
-            "dial tcp: i/o timeout"
-        ));
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
     }
 
     #[test]
@@ -2814,10 +2231,10 @@ mod tests {
         let views = || vec![open(SHA), open(SHA), open(SHA)];
         let mut script = Script::new(vec![Ok(vec![check("build", Outcome::Pass)])], views());
         script.reply = classify_merge_failure(ForgeKind::Forgejo, Some(28), "timed out", "");
-        assert_eq!(run_script(&script, 3600).exit, EXIT_UNKNOWN);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_UNKNOWN);
         let mut script = Script::new(vec![Ok(vec![check("build", Outcome::Pass)])], views());
         script.reply = classify_merge_failure(ForgeKind::Forgejo, Some(22), "", "");
-        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_REFUSED);
     }
 
     fn unmergeable(sha: &str) -> Result<PrView, String> {
@@ -2855,7 +2272,7 @@ mod tests {
         );
         script.replies.borrow_mut().push_back(raced());
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_MERGED);
+        assert_eq!(verdict.status.exit(), EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 2);
         assert_eq!(race_notes(&script), 1);
         assert!(script
@@ -2870,7 +2287,10 @@ mod tests {
         let mut script = Script::new(green(), vec![open(SHA)]);
         script.reply = raced();
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
         assert_eq!(*script.merges.borrow(), 3);
         assert_eq!(race_notes(&script), 2);
         let why = verdict.why.unwrap();
@@ -2889,13 +2309,13 @@ mod tests {
     fn a_lost_race_read_back_as_merged_ends_0_or_foreign() {
         let mut script = Script::new(green(), vec![open(SHA), open(SHA), merged_at(SHA)]);
         script.reply = raced();
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
         let mut script = Script::new(green(), vec![open(SHA), open(SHA), merged_at(OTHER_SHA)]);
         script.reply = raced();
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_REFUSED, "foreign-merge")
         );
         assert_eq!(*script.merges.borrow(), 1);
@@ -2906,7 +2326,10 @@ mod tests {
         let mut script = Script::new(green(), vec![open(SHA), open(SHA), Err("down".into())]);
         script.reply = raced();
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
         assert_eq!(*script.merges.borrow(), 1);
     }
 
@@ -2916,7 +2339,10 @@ mod tests {
         script.reply = raced();
         script.signal_on_merge = Some(SIGTERM);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
         assert!(verdict.why.unwrap().starts_with(
             "signal 15 received between merge rounds; the forge refused the merge once"
         ));
@@ -2929,7 +2355,7 @@ mod tests {
             green(),
             vec![open(SHA), unmergeable(SHA), open(SHA), merged_at(SHA)],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
         assert!(script
             .notes
@@ -2943,7 +2369,7 @@ mod tests {
         let script = Script::new(green(), vec![open(SHA), unmergeable(SHA)]);
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_REFUSED, "conflicting")
         );
         assert!(verdict
@@ -2974,7 +2400,7 @@ mod tests {
         let script = Script::new(green(), vec![unmergeable(SHA)]);
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_REFUSED, "conflicting")
         );
         assert!(verdict.why.unwrap().contains("still re-testing it"));
@@ -2998,7 +2424,7 @@ mod tests {
         let script = Script::new(green(), vec![dirty(SHA)]);
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_REFUSED, "conflicting")
         );
         assert!(script.pauses.borrow().is_empty());
@@ -3015,7 +2441,7 @@ mod tests {
                 merged_at(OTHER_SHA),
             ],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
         assert_eq!(*script.checked.borrow(), vec![OTHER_SHA.to_string()]);
         assert_eq!(*script.merged_heads.borrow(), vec![OTHER_SHA.to_string()]);
     }
@@ -3026,7 +2452,7 @@ mod tests {
             vec![Ok(vec![check("build", Outcome::Red)])],
             vec![unmergeable(SHA), open(OTHER_SHA)],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_RED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_RED);
         assert_eq!(*script.checked.borrow(), vec![OTHER_SHA.to_string()]);
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -3034,7 +2460,7 @@ mod tests {
     #[test]
     fn a_re_read_showing_merged_or_closed_ends_without_reading_checks() {
         let script = Script::new(green(), vec![unmergeable(SHA), merged_at(SHA)]);
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
         assert!(script.checked.borrow().is_empty());
         let closed = unmergeable(SHA).map(|view| PrView {
             state: PrState::ClosedUnmerged,
@@ -3042,7 +2468,10 @@ mod tests {
         });
         let script = Script::new(green(), vec![unmergeable(SHA), closed]);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "closed"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "closed")
+        );
         assert!(script.checked.borrow().is_empty());
         assert_eq!(*script.merges.borrow(), 0);
     }
@@ -3059,7 +2488,7 @@ mod tests {
                 merged_at(SHA),
             ],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
         assert!(note_at(&script, "pull request read failed (2/3): down").is_some());
     }
 
@@ -3067,7 +2496,10 @@ mod tests {
     fn a_failed_last_re_read_ends_11_with_the_rerun_line() {
         let script = Script::new(green(), vec![unmergeable(SHA), Err("down".into())]);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_BLOCKED, "unreadable"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_BLOCKED, "unreadable")
+        );
         assert_eq!(
             verdict.why.unwrap(),
             "cannot re-read the pull request: down"
@@ -3080,7 +2512,7 @@ mod tests {
     fn a_signal_in_the_first_read_pause_ends_143() {
         let mut script = Script::new(green(), vec![unmergeable(SHA)]);
         script.signal_on_pause = Some(SIGTERM);
-        assert_eq!(run_script(&script, 3600).exit, 143);
+        assert_eq!(run_script(&script, 3600).status.exit(), 143);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -3089,7 +2521,7 @@ mod tests {
         for last in [unmergeable(SHA), Err("killed".into())] {
             let mut script = Script::new(green(), vec![unmergeable(SHA), unmergeable(SHA), last]);
             script.signal_on_view = Some((3, SIGTERM));
-            assert_eq!(run_script(&script, 3600).exit, 143);
+            assert_eq!(run_script(&script, 3600).status.exit(), 143);
             assert_eq!(*script.merges.borrow(), 0);
         }
     }
@@ -3098,7 +2530,7 @@ mod tests {
     fn a_signal_during_a_read_that_shows_merged_still_ends_0() {
         let mut script = Script::new(green(), vec![unmergeable(SHA), merged_at(SHA)]);
         script.signal_on_view = Some((2, SIGTERM));
-        assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
     }
 
     #[test]
@@ -3107,7 +2539,7 @@ mod tests {
             green(),
             vec![unmergeable(SHA), open(SHA), open(SHA), merged_at(SHA)],
         );
-        assert_eq!(run_script(&script, 0).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 0).status.exit(), EXIT_MERGED);
         assert_eq!(*script.merges.borrow(), 1);
         assert_eq!(*script.deadlines.borrow(), vec![Duration::ZERO]);
     }
@@ -3124,7 +2556,7 @@ mod tests {
                 merged_at(SHA),
             ],
         );
-        assert_eq!(run_script(&script, 540).exit, EXIT_MERGED);
+        assert_eq!(run_script(&script, 540).status.exit(), EXIT_MERGED);
         assert_eq!(*script.deadlines.borrow(), vec![Duration::from_secs(530)]);
         assert!(note_at(&script, "(530s left)").is_some());
     }
@@ -3165,7 +2597,7 @@ mod tests {
             script.jitter = jitter;
             script.replies.borrow_mut().push_back(raced());
             script.replies.borrow_mut().push_back(raced());
-            assert_eq!(run_script(&script, 3600).exit, EXIT_MERGED);
+            assert_eq!(run_script(&script, 3600).status.exit(), EXIT_MERGED);
             assert_eq!(*script.merged_heads.borrow(), vec![SHA.to_string(); 3]);
             let pauses = script.pauses.borrow();
             assert_eq!(pauses.len(), 4);
@@ -3182,7 +2614,7 @@ mod tests {
         script.reply = raced();
         let verdict = run_script(&script, 3600);
         assert_eq!(
-            (verdict.exit, verdict.status),
+            (verdict.status.exit(), verdict.status.as_str()),
             (EXIT_REFUSED, "conflicting")
         );
         assert!(verdict
@@ -3200,7 +2632,10 @@ mod tests {
         );
         script.reply = raced();
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
         assert!(verdict.why.unwrap().starts_with(
             "cannot re-read the pull request before the merge: down; the forge refused"
         ));
@@ -3212,7 +2647,10 @@ mod tests {
         let mut script = Script::new(green(), vec![open(SHA), open(SHA), open(OTHER_SHA)]);
         script.reply = raced();
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_REFUSED, "rejected"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
         assert!(verdict
             .why
             .unwrap()
@@ -3224,7 +2662,7 @@ mod tests {
     fn a_signal_in_a_pause_before_any_merge_request_ends_143() {
         let mut script = Script::new(green(), vec![open(SHA), unmergeable(SHA)]);
         script.signal_on_pause = Some(SIGTERM);
-        assert_eq!(run_script(&script, 3600).exit, 143);
+        assert_eq!(run_script(&script, 3600).status.exit(), 143);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -3235,7 +2673,10 @@ mod tests {
         // 520 s + 3 calls of 25 s fit 595 s; the 4 s pause before round 2 does not.
         *script.clock.borrow_mut() = Duration::from_secs(520);
         let verdict = run_script(&script, 3600);
-        assert_eq!((verdict.exit, verdict.status), (EXIT_PENDING, "pending"));
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_PENDING, "pending")
+        );
         assert_eq!(*script.merges.borrow(), 1);
         assert!(script.pauses.borrow().is_empty());
     }
@@ -3251,58 +2692,6 @@ mod tests {
         assert_eq!(line.chars().count(), MAX_DETAIL_CHARS + 3);
         assert!(line.ends_with("..."));
         assert_eq!(one_line("short  answer"), "short answer");
-    }
-
-    #[test]
-    fn a_refusal_a_sibling_merge_explains_is_raced() {
-        let raced = |kind, stderr: &str, stdout: &str| {
-            matches!(
-                classify_merge_failure(kind, Some(22), stderr, stdout),
-                MergeReply::Raced(_)
-            )
-        };
-        let curl = |code: u16| format!("curl: (22) The requested URL returned error: {code}");
-        assert!(raced(
-            ForgeKind::Forgejo,
-            &curl(409),
-            "{\"message\":\"PushRejected with remote message: incorrect old value provided\"}"
-        ));
-        assert!(raced(
-            ForgeKind::Forgejo,
-            &curl(405),
-            "{\"message\":\"Please try again later\",\"url\":\"https://forge/api/swagger\"}"
-        ));
-        assert!(!raced(
-            ForgeKind::Forgejo,
-            &curl(405),
-            "{\"message\":\"User not allowed to merge PR\"}"
-        ));
-        assert!(!raced(
-            ForgeKind::Forgejo,
-            &curl(405),
-            "{\"message\":\"Work in progress PRs cannot be merged\"}"
-        ));
-        assert!(!raced(
-            ForgeKind::Forgejo,
-            &curl(403),
-            "{\"message\":\"Please try again later\"}"
-        ));
-        let gh = |stderr: &str, stdout: &str| {
-            matches!(
-                classify_merge_failure(ForgeKind::Github, Some(1), stderr, stdout),
-                MergeReply::Raced(_)
-            )
-        };
-        assert!(gh(
-            "gh: Base branch was modified. Review and try the merge again. (HTTP 405)",
-            ""
-        ));
-        assert!(gh(
-            "gh: Base branch was modified. Review and try the merge again. (HTTP 405)",
-            "{\"message\":\"Base branch was modified.\",\"status\":\"405\"}"
-        ));
-        assert!(gh("gh: Head branch was modified. (HTTP 409)", ""));
-        assert!(!gh("gh: Pull Request is not mergeable (HTTP 405)", ""));
     }
 
     fn view_in(merge_state: MergeState) -> Result<PrView, String> {
@@ -3321,7 +2710,7 @@ mod tests {
             vec![open(SHA), view_in(MergeState::Conflicted)],
         );
         let verdict = run_script(&script, 3600);
-        assert_eq!(verdict.exit, EXIT_REFUSED);
+        assert_eq!(verdict.status.exit(), EXIT_REFUSED);
         assert_eq!(*script.merges.borrow(), 0);
     }
 
@@ -3335,7 +2724,7 @@ mod tests {
                 view_in(MergeState::Conflicted),
             ],
         );
-        assert_eq!(run_script(&script, 3600).exit, EXIT_REFUSED);
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_REFUSED);
         assert!(*script.clock.borrow() >= UNKNOWN_REREAD);
     }
 
@@ -3343,7 +2732,7 @@ mod tests {
     fn zero_checks_at_the_deadline_say_so_and_exit_75() {
         let script = Script::new(vec![Ok(vec![])], vec![open(SHA)]);
         let verdict = run_script(&script, 30);
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.status.exit(), EXIT_PENDING);
         assert!(verdict.why.unwrap().contains("no checks reported"));
     }
 
@@ -3378,16 +2767,6 @@ mod tests {
     }
 
     #[test]
-    fn http_status_reads_gh_and_curl_stderr() {
-        assert_eq!(http_status("gh: Not Mergeable (HTTP 405)"), Some(405));
-        assert_eq!(
-            http_status("curl: (22) The requested URL returned error: 502"),
-            Some(502)
-        );
-        assert_eq!(http_status("timeout"), None);
-    }
-
-    #[test]
     fn options_parse() {
         let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
         assert_eq!(
@@ -3405,7 +2784,9 @@ mod tests {
             parse_options(&args(&["--wait", "570"])).unwrap().wait,
             Some(570)
         );
-        let over = parse_options(&args(&["--wait", "571"])).unwrap_err();
+        let over = parse_options(&args(&["--wait", "571"]))
+            .unwrap_err()
+            .to_string();
         assert!(over.contains("above 570"), "{over}");
         assert!(parse_options(&args(&["x"])).is_err());
         assert!(parse_options(&args(&["1", "2"])).is_err());
@@ -3419,7 +2800,9 @@ mod tests {
         assert_eq!(parse_options(&args(&["--", "#7"])).unwrap().pr, Some(7));
         // After `--` a dash word is an operand, so it is refused as a PR number,
         // never as an unknown flag.
-        let after = parse_options(&args(&["--", "--json"])).unwrap_err();
+        let after = parse_options(&args(&["--", "--json"]))
+            .unwrap_err()
+            .to_string();
         assert!(after.contains("is not a pull request number"), "{after}");
         assert!(!parse_options(&args(&["--", "3"])).unwrap().json);
     }
@@ -3457,7 +2840,7 @@ mod tests {
             vec![open(SHA)],
         );
         let verdict = run_script(&script, 20);
-        assert_eq!(verdict.exit, EXIT_PENDING);
+        assert_eq!(verdict.status.exit(), EXIT_PENDING);
         let text = json_report(&Report2 {
             pr: 7,
             flow: &verdict,
@@ -3491,19 +2874,121 @@ mod tests {
 
     #[test]
     fn each_exit_maps_to_the_contracts_state() {
-        for (exit, state) in [
-            (0, "ok"),
-            (10, "bad"),
-            (11, "blocked"),
-            (12, "blocked"),
-            (13, "blocked"),
-            (75, "pending"),
-            (130, "stopped"),
-            (143, "stopped"),
-            (1, "error"),
-            (2, "error"),
+        for (status, exit, state) in [
+            (ShipStatus::Merged, 0, "ok"),
+            (ShipStatus::Red, 10, "bad"),
+            (ShipStatus::Blocked, 11, "blocked"),
+            (ShipStatus::Rejected, 12, "blocked"),
+            (ShipStatus::OutcomeUnknown, 13, "blocked"),
+            (ShipStatus::Pending, 75, "pending"),
+            (ShipStatus::Interrupted(2), 130, "stopped"),
+            (ShipStatus::Interrupted(15), 143, "stopped"),
+            (ShipStatus::Environment, 1, "error"),
+            (ShipStatus::Usage, 2, "error"),
         ] {
-            assert_eq!(state_word(exit), state, "exit {exit}");
+            assert_eq!((status.exit(), status.state()), (exit, state), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn every_status_has_its_exit_word_and_state() {
+        for (status, exit, word, state) in [
+            (ShipStatus::Merged, 0, "merged", "ok"),
+            (ShipStatus::Environment, 1, "environment", "error"),
+            (ShipStatus::Usage, 2, "usage", "error"),
+            (ShipStatus::NotFound, 3, "unknown", "unknown"),
+            (ShipStatus::Red, 10, "red", "bad"),
+            (ShipStatus::Blocked, 11, "blocked", "blocked"),
+            (ShipStatus::Unreadable, 11, "unreadable", "blocked"),
+            (ShipStatus::ForeignMerge, 12, "foreign-merge", "blocked"),
+            (ShipStatus::Rejected, 12, "rejected", "blocked"),
+            (ShipStatus::HeadMoved, 12, "head-moved", "blocked"),
+            (ShipStatus::Conflicting, 12, "conflicting", "blocked"),
+            (ShipStatus::Closed, 12, "closed", "blocked"),
+            (ShipStatus::OutcomeUnknown, 13, "unknown", "blocked"),
+            (ShipStatus::Pending, 75, "pending", "pending"),
+            (ShipStatus::Interrupted(2), 130, "interrupted", "stopped"),
+            (ShipStatus::Interrupted(15), 143, "interrupted", "stopped"),
+        ] {
+            assert_eq!(
+                (status.exit(), status.as_str(), status.state()),
+                (exit, word, state),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gateway_error_prints_its_message_and_only_a_missing_pr_is_not_found() {
+        for (error, text) in [
+            (GatewayError::NotFound("gone".into()), "gone"),
+            (GatewayError::Call("down".into()), "down"),
+            (GatewayError::Response("garbled".into()), "garbled"),
+        ] {
+            assert_eq!(error.to_string(), text);
+        }
+        for gone in ["Could not resolve to a PullRequest", "gh: x (HTTP 404)"] {
+            assert_eq!(
+                GatewayError::from_call(gone.into()),
+                GatewayError::NotFound(gone.into())
+            );
+        }
+        assert_eq!(
+            GatewayError::from_call("gh: x (HTTP 422)".into()),
+            GatewayError::Call("gh: x (HTTP 422)".into())
+        );
+    }
+
+    #[test]
+    fn each_options_error_prints_what_was_wrong() {
+        for (error, text) in [
+            (
+                OptionsError::WaitNotSeconds("x".into()),
+                "--wait needs a non-negative integer, got `x`",
+            ),
+            (
+                OptionsError::WaitAboveCap(571),
+                "--wait 571 is above 570: the Bash tool ends a call at 600 s, so a longer cap is no cap",
+            ),
+            (
+                OptionsError::WaitWithoutValue,
+                "--wait needs a number of seconds",
+            ),
+            (
+                OptionsError::UnknownArgument("--x".into()),
+                "unknown argument `--x`; takes [<pr>] [--wait SECONDS] [--json]",
+            ),
+            (
+                OptionsError::SecondPullRequest,
+                "takes at most one pull request",
+            ),
+            (
+                OptionsError::NotAPullRequest("x".into()),
+                "`x` is not a pull request number",
+            ),
+        ] {
+            assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn only_a_merged_run_fast_forwards_the_live_checkout() {
+        let forwards_of = |status| {
+            let script = Script::new(vec![Ok(vec![])], vec![open(SHA)]);
+            let verdict = ended(status, SHA, &[], "why", vec![]);
+            conclude(&script, &Options::default(), 7, &verdict);
+            script.forwards.into_inner()
+        };
+        assert_eq!(forwards_of(ShipStatus::Merged), 1);
+        for status in [
+            ShipStatus::Environment,
+            ShipStatus::Red,
+            ShipStatus::Rejected,
+            ShipStatus::OutcomeUnknown,
+            ShipStatus::Pending,
+            ShipStatus::Interrupted(15),
+        ] {
+            assert_eq!(forwards_of(status), 0, "{status:?}");
         }
     }
 
@@ -3522,62 +3007,7 @@ mod tests {
         );
         *script.signal.borrow_mut() = Some(2);
         let verdict = run_script(&script, 60);
-        assert_eq!(verdict.exit, 130);
+        assert_eq!(verdict.status.exit(), 130);
         assert!(verdict.next.is_empty());
-    }
-
-    fn env_with(var: Option<&'static str>) -> impl Fn(&str) -> Option<String> {
-        move |name| {
-            if name == "SSL_CLIENT_CERT" {
-                var.map(String::from)
-            } else {
-                None
-            }
-        }
-    }
-
-    #[test]
-    fn the_git_config_pair_wins_over_ssl_client_cert() {
-        let config = |key: &str| match key {
-            "greengate.ship.client-cert" => Some("/c.crt".to_string()),
-            "greengate.ship.client-key" => Some("/c.key".to_string()),
-            _ => None,
-        };
-        assert_eq!(
-            client_cert_from(config, env_with(Some("/env.pem"))),
-            Some(("/c.crt".to_string(), Some("/c.key".to_string())))
-        );
-    }
-
-    #[test]
-    fn ssl_client_cert_is_one_file_with_no_key() {
-        assert_eq!(
-            client_cert_from(|_| None, env_with(Some("/env.pem"))),
-            Some(("/env.pem".to_string(), None))
-        );
-    }
-
-    #[test]
-    fn nothing_configured_or_an_empty_variable_is_no_certificate() {
-        assert_eq!(client_cert_from(|_| None, env_with(None)), None);
-        assert_eq!(client_cert_from(|_| None, env_with(Some(""))), None);
-    }
-
-    #[test]
-    fn a_forgejo_tls_failure_without_a_certificate_says_what_to_do() {
-        let error = "curl: (56) LibreSSL SSL_read: error".to_string();
-        let hinted = with_cert_hint(error.clone(), true, false);
-        assert!(hinted.starts_with(&error), "{hinted}");
-        assert!(hinted.contains("greengate.ship.client-cert"), "{hinted}");
-        assert!(hinted.contains("SSL_CLIENT_CERT"), "{hinted}");
-    }
-
-    #[test]
-    fn the_hint_stays_off_when_it_would_mislead() {
-        let tls = "curl: (56) LibreSSL SSL_read: error".to_string();
-        assert_eq!(with_cert_hint(tls.clone(), true, true), tls);
-        assert_eq!(with_cert_hint(tls.clone(), false, false), tls);
-        let other = "curl: (22) The requested URL returned error: 404".to_string();
-        assert_eq!(with_cert_hint(other.clone(), true, false), other);
     }
 }

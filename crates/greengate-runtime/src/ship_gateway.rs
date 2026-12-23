@@ -1,0 +1,921 @@
+//! `ship`'s adapter to the outside: [`CliGateway`], the one place that spawns
+//! `gh`, `curl` and `git` for the forge and fast-forwards the live checkout
+//! (`live_ff.rs`), with what it reads them with: child processes, git config,
+//! the client certificate, `~/.netrc`, the pull request of a branch, and the
+//! parsers of the forge's answers. `ci wait` reads the forge through it too.
+//!
+//! The flow that drives it, and the [`Gateway`] trait it implements, are in
+//! `ship_run.rs`.
+
+use crate::bounded_child::{run, ChildRead, Limits, Stdin};
+use crate::forge::{self, CheckRecord, ForgeKind, Remote};
+use crate::json_read::{self, Value};
+use crate::live_ff;
+use crate::ship::{self, Report};
+use crate::ship_run::{
+    call_deadline, deadline_of, rerun_line, say, Gateway, GatewayError, MergeReply, MergeState,
+    PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
+};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// The Forgejo merge request is cut off after this many units: 5 past curl's
+/// own `--max-time`, so curl reports its timeout before it is killed.
+const FORGEJO_MERGE_DEADLINE_UNITS: u64 = forge::FORGEJO_MERGE_MAX_TIME_SECONDS + 5;
+const MAX_STREAM_BYTES: usize = 4 << 20;
+
+/// GitHub check runs through `ship::github_outcome`.
+pub(crate) fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
+    records
+        .iter()
+        .map(|record| {
+            ship::github_report(
+                &record.context,
+                &record.status,
+                record.conclusion.as_deref(),
+                record.at,
+            )
+        })
+        .collect()
+}
+
+/// Forgejo commit statuses through `ship::forgejo_outcome`.
+pub(crate) fn forgejo_reports(records: &[CheckRecord]) -> Vec<Report> {
+    records
+        .iter()
+        .map(|record| ship::forgejo_report(&record.context, &record.status, record.at))
+        .collect()
+}
+
+pub(crate) enum Exec {
+    Done {
+        success: bool,
+        /// The exit code; absent when a signal ended the child.
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    },
+    /// Did not run, timed out or overflowed.
+    Lost(String),
+}
+
+pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option<&Path>) -> Exec {
+    exec_within(program, args, stdin, dir, call_deadline())
+}
+
+/// [`exec`] with its own deadline: a read of several calls that share one, or
+/// the merge request.
+fn exec_within(
+    program: &str,
+    args: &[String],
+    stdin: Stdin<'_>,
+    dir: Option<&Path>,
+    deadline: Duration,
+) -> Exec {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1");
+    live_ff::never_prompt(&mut command);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let limits = Limits {
+        deadline,
+        max_stream_bytes: MAX_STREAM_BYTES,
+    };
+    match run(&mut command, stdin, limits) {
+        Ok(ChildRead::Exited { status, captured }) => Exec::Done {
+            success: status.success(),
+            code: status.code(),
+            stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
+            stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
+        },
+        Ok(ChildRead::TimedOut(_)) => Exec::Lost(format!("{program} did not finish in time")),
+        Ok(ChildRead::Overflowed(_)) => Exec::Lost(format!("{program} printed too much")),
+        Err(e) => Exec::Lost(format!("{program} did not run: {e}")),
+    }
+}
+
+pub(crate) fn git_output(args: &[&str]) -> Option<String> {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+    match exec("git", &args, Stdin::Null, None) {
+        Exec::Done {
+            success: true,
+            stdout,
+            ..
+        } if !stdout.is_empty() => Some(stdout),
+        Exec::Done { .. } | Exec::Lost(_) => None,
+    }
+}
+
+fn json_bool(field: Option<&Value>) -> Option<bool> {
+    match field? {
+        Value::Bool(flag) => Some(*flag),
+        Value::Null | Value::Num(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
+    }
+}
+
+pub(crate) fn json_number(field: Option<&Value>) -> Option<u64> {
+    match field? {
+        Value::Num(text) => text.parse().ok(),
+        Value::Null | Value::Bool(_) | Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
+    }
+}
+
+/// The forge through `gh`, `curl` and `git`.
+pub struct CliGateway {
+    remote: Remote,
+    pr: u64,
+    netrc: String,
+    merge_enabled: bool,
+    client_cert: Option<(String, Option<String>)>,
+    started: Instant,
+    /// `--wait` as typed, for the re-run line.
+    rerun_wait: Option<u64>,
+}
+
+impl CliGateway {
+    /// The gateway of `greengate ship` for pull request `pr`. `started` is the
+    /// verb's first line, and `rerun_wait` the `--wait` as typed.
+    pub(crate) fn new(
+        remote: Remote,
+        pr: u64,
+        netrc: String,
+        merge_enabled: bool,
+        client_cert: Option<(String, Option<String>)>,
+        started: Instant,
+        rerun_wait: Option<u64>,
+    ) -> Self {
+        CliGateway {
+            remote,
+            pr,
+            netrc,
+            merge_enabled,
+            client_cert,
+            started,
+            rerun_wait,
+        }
+    }
+
+    /// A gateway for reading only (`ci wait`): no merge is ever asked of it.
+    pub(crate) fn for_reading(
+        remote: Remote,
+        pr: u64,
+        netrc: String,
+        client_cert: Option<(String, Option<String>)>,
+    ) -> Self {
+        CliGateway::new(remote, pr, netrc, false, client_cert, Instant::now(), None)
+    }
+
+    pub(crate) fn netrc(&self) -> &str {
+        &self.netrc
+    }
+
+    /// One read through `gh`, or through `curl` with the client certificate.
+    pub(crate) fn read_forge(
+        &self,
+        program: &str,
+        argv: Vec<String>,
+    ) -> Result<String, GatewayError> {
+        if program == "curl" {
+            self.read_ok(program, &self.with_client_cert(argv))
+        } else {
+            self.read_ok(program, &argv)
+        }
+    }
+
+    fn with_client_cert(&self, mut argv: Vec<String>) -> Vec<String> {
+        if let Some((cert_path, key)) = &self.client_cert {
+            argv.extend(["--cert".to_string(), cert_path.clone()]);
+            if let Some(key) = key {
+                argv.extend(["--key".to_string(), key.clone()]);
+            }
+        }
+        argv
+    }
+
+    fn read_ok(&self, program: &str, argv: &[String]) -> Result<String, GatewayError> {
+        self.read_ok_within(program, argv, call_deadline())
+    }
+
+    fn read_ok_within(
+        &self,
+        program: &str,
+        argv: &[String],
+        deadline: Duration,
+    ) -> Result<String, GatewayError> {
+        let hinted = |error: String| {
+            GatewayError::from_call(with_cert_hint(
+                error,
+                over_curl(self.remote.kind),
+                self.client_cert.is_some(),
+            ))
+        };
+        match exec_within(program, argv, Stdin::Null, None, deadline) {
+            Exec::Done {
+                success: true,
+                stdout,
+                ..
+            } => Ok(stdout),
+            Exec::Done { stderr, stdout, .. } => {
+                Err(hinted(if stderr.is_empty() { stdout } else { stderr }))
+            }
+            Exec::Lost(why) => Err(hinted(why)),
+        }
+    }
+}
+
+pub(crate) fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, GatewayError> {
+    let document = json_read::parse(text)
+        .ok_or_else(|| GatewayError::Response("pull request response is not JSON".to_string()))?;
+    let missing = |field: &str| {
+        GatewayError::Response(format!("pull request response has no usable `{field}`"))
+    };
+    match kind {
+        ForgeKind::Github => {
+            let state = match document.get("state").and_then(Value::as_str) {
+                Some("OPEN") => PrState::Open,
+                Some("MERGED") => PrState::Merged,
+                Some("CLOSED") => PrState::ClosedUnmerged,
+                _ => return Err(missing("state")),
+            };
+            let head_sha = document
+                .get("headRefOid")
+                .and_then(Value::as_str)
+                .ok_or_else(|| missing("headRefOid"))?
+                .to_string();
+            Ok(PrView {
+                state,
+                head_sha,
+                conflicting: document.get("mergeable").and_then(Value::as_str)
+                    == Some("CONFLICTING"),
+                merge_state: match document.get("mergeStateStatus").and_then(Value::as_str) {
+                    Some("DIRTY") => MergeState::Conflicted,
+                    Some("UNKNOWN") => MergeState::Unknown,
+                    _ => MergeState::Other,
+                },
+            })
+        }
+        ForgeKind::Forgejo => {
+            let merged = json_bool(document.get("merged")) == Some(true);
+            let state = match document.get("state").and_then(Value::as_str) {
+                _ if merged => PrState::Merged,
+                Some("open") => PrState::Open,
+                Some("closed") => PrState::ClosedUnmerged,
+                _ => return Err(missing("state")),
+            };
+            let head_sha = document
+                .get("head")
+                .and_then(|head| head.get("sha"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| missing("head.sha"))?
+                .to_string();
+            Ok(PrView {
+                state,
+                head_sha,
+                conflicting: json_bool(document.get("mergeable")) == Some(false),
+                merge_state: MergeState::Other,
+            })
+        }
+    }
+}
+
+/// Pages read before a Forgejo head's statuses are called unreadable.
+const FORGEJO_STATUS_MAX_PAGES: usize = 40;
+
+impl CliGateway {
+    /// Every status of a Forgejo head: the combined status is paged, so a
+    /// head with more contexts than a page (an aggregate posted last among
+    /// them) is read page by page until one comes back empty or repeats.
+    fn forgejo_checks(&self, head_sha: &str) -> Result<Vec<Report>, GatewayError> {
+        let mut records: Vec<CheckRecord> = Vec::new();
+        // One call's time for the whole read, so paging never outlasts the
+        // 25 s the verb's deadline arithmetic allows a checks read.
+        let started = Instant::now();
+        for page in 1..=FORGEJO_STATUS_MAX_PAGES {
+            let remaining = call_deadline().saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(GatewayError::from_call(format!(
+                    "Forgejo statuses of {head_sha} took too long to read"
+                )));
+            }
+            let text = self.read_ok_within(
+                "curl",
+                &self.with_client_cert(forge::forgejo_status_argv(
+                    &self.remote.host,
+                    &self.remote.repo,
+                    head_sha,
+                    page,
+                    &self.netrc,
+                )),
+                remaining,
+            )?;
+            let got = forge::parse_forgejo_status(&text)
+                .map_err(|e| GatewayError::Response(e.to_string()))?;
+            let fresh: Vec<CheckRecord> =
+                got.into_iter().filter(|r| !records.contains(r)).collect();
+            if fresh.is_empty() {
+                return Ok(forgejo_reports(&records));
+            }
+            records.extend(fresh);
+        }
+        Err(GatewayError::Response(format!(
+            "Forgejo statuses of {head_sha} run past {FORGEJO_STATUS_MAX_PAGES} pages"
+        )))
+    }
+}
+
+impl Gateway for CliGateway {
+    fn view(&self) -> Result<PrView, GatewayError> {
+        let text = match self.remote.kind {
+            ForgeKind::Github => {
+                self.read_ok("gh", &forge::gh_pr_view_argv(&self.remote.repo, self.pr))?
+            }
+            ForgeKind::Forgejo => self.read_ok(
+                "curl",
+                &self.with_client_cert(forge::forgejo_pr_view_argv(
+                    &self.remote.host,
+                    &self.remote.repo,
+                    self.pr,
+                    &self.netrc,
+                )),
+            )?,
+        };
+        parse_view(self.remote.kind, &text)
+    }
+
+    fn checks(&self, head_sha: &str) -> Result<Vec<Report>, GatewayError> {
+        match self.remote.kind {
+            ForgeKind::Github => {
+                let argv = forge::gh_checks_argv(&self.remote.repo, head_sha);
+                let text = self.read_ok("gh", &argv)?;
+                forge::parse_gh_checks(&text)
+                    .map(|records| github_reports(&records))
+                    .map_err(|e| GatewayError::Response(e.to_string()))
+            }
+            ForgeKind::Forgejo => self.forgejo_checks(head_sha),
+        }
+    }
+
+    fn merge_enabled(&self) -> bool {
+        self.merge_enabled
+    }
+
+    fn merge(&self, head_sha: &str) -> MergeReply {
+        let (program, argv, body) = match self.remote.kind {
+            ForgeKind::Github => (
+                "gh",
+                forge::gh_merge_argv(&self.remote.repo, self.pr, head_sha),
+                String::new(),
+            ),
+            ForgeKind::Forgejo => (
+                "curl",
+                self.with_client_cert(forge::forgejo_merge_argv(
+                    &self.remote.host,
+                    &self.remote.repo,
+                    self.pr,
+                    &self.netrc,
+                )),
+                forge::forgejo_merge_body(head_sha),
+            ),
+        };
+        let stdin = if body.is_empty() {
+            Stdin::Null
+        } else {
+            Stdin::Bytes(body.as_bytes())
+        };
+        match exec_within(program, &argv, stdin, None, self.merge_deadline()) {
+            Exec::Done { success: true, .. } => MergeReply::Accepted,
+            Exec::Done {
+                code,
+                stderr,
+                stdout,
+                ..
+            } => classify_merge_failure(self.remote.kind, code, &stderr, &stdout),
+            Exec::Lost(why) => MergeReply::Unknown(why),
+        }
+    }
+
+    fn merge_deadline(&self) -> Duration {
+        match self.remote.kind {
+            ForgeKind::Github => call_deadline(),
+            ForgeKind::Forgejo => deadline_of(FORGEJO_MERGE_DEADLINE_UNITS),
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn pause(&self, how_long: Duration) {
+        let until = Instant::now() + how_long;
+        while self.signal().is_none() {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(SIGNAL_SLICE));
+        }
+    }
+
+    fn clock_deadline(&self, wait: Duration) -> String {
+        let deadline = std::time::SystemTime::now() + wait;
+        let seconds = deadline
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let seconds_of_day = seconds % 86_400;
+        format!(
+            "{:02}:{:02}:{:02}+00:00",
+            seconds_of_day / 3600,
+            seconds_of_day % 3600 / 60,
+            seconds_of_day % 60
+        )
+    }
+
+    fn rerun_command(&self) -> String {
+        rerun_line(self.pr, self.rerun_wait)
+    }
+
+    fn note(&self, line: &str) {
+        say(line);
+    }
+
+    fn signal(&self) -> Option<i32> {
+        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
+            0 => None,
+            signal_number => Some(signal_number),
+        }
+    }
+
+    fn jitter(&self) -> f64 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        f64::from(nanos % 1000) / 1000.0
+    }
+
+    /// Fast-forward the live checkout; the text for the `live:` clause, and the
+    /// full note for stderr when it was left alone.
+    fn fast_forward(&self) -> String {
+        let Some(dir) = live_checkout() else {
+            return "left alone (no live checkout found)".to_string();
+        };
+        match live_ff::fast_forward_live(Path::new(&dir)) {
+            live_ff::Outcome::FastForwarded => {
+                let short_head =
+                    git_output(&["-C", &dir, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
+                format!("fast-forwarded to {short_head}")
+            }
+            live_ff::Outcome::LeftAlone(reason) => {
+                say(&format!(
+                    "live: left alone ({reason}); run: git -C {} pull --ff-only",
+                    shell_quote(&dir)
+                ));
+                format!("left alone ({reason})")
+            }
+        }
+    }
+}
+
+/// Say what became of a merge request that did not succeed. Only an HTTP 4xx
+/// answer is a rejection: curl's exit 22 (a 5xx reads as unknown) or a 4xx
+/// in `gh`'s stderr. Anything else (a timeout, a lost connection, a 5xx, a
+/// signal) leaves the outcome unknown until the pull request is read again.
+pub(crate) fn classify_merge_failure(
+    kind: ForgeKind,
+    code: Option<i32>,
+    stderr: &str,
+    stdout: &str,
+) -> MergeReply {
+    let detail = if stdout.is_empty() { stderr } else { stdout };
+    let status = http_status(stderr);
+    let client_error = status.is_some_and(|http_code| (400..500).contains(&http_code));
+    let rejected = match kind {
+        ForgeKind::Forgejo => code == Some(CURL_HTTP_ERROR) && (client_error || status.is_none()),
+        ForgeKind::Github => client_error,
+    };
+    if rejected && lost_race(kind, status, stderr, stdout) {
+        MergeReply::Raced(detail.to_string())
+    } else if rejected {
+        MergeReply::Rejected(detail.to_string())
+    } else {
+        MergeReply::Unknown(format!(
+            "the merge request failed without an answer: {detail}"
+        ))
+    }
+}
+
+/// Whether a 4xx refusal is one a sibling merge explains. Forgejo answers 409
+/// to a push that lost a race (`PushRejected`, `merge push out of date`), and
+/// 405 "Please try again later" while it re-tests a pull request whose base
+/// moved. GitHub answers 405 "Base branch was modified". A 409 for a real
+/// conflict or a moved head is caught by the read-back that follows.
+fn lost_race(kind: ForgeKind, status: Option<u16>, stderr: &str, stdout: &str) -> bool {
+    let text = format!("{stderr}\n{stdout}").to_lowercase();
+    let names = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+    match (kind, status) {
+        (ForgeKind::Forgejo | ForgeKind::Github, Some(409)) => true,
+        (ForgeKind::Forgejo, Some(405)) => {
+            names(&["try again later", "mergeable state", "conflict checking"])
+        }
+        (ForgeKind::Github, Some(405)) => names(&["base branch was modified"]),
+        // Any other status, or none: the 4xx stays a plain rejection.
+        (ForgeKind::Forgejo | ForgeKind::Github, _) => false,
+    }
+}
+
+/// curl's exit status for an HTTP error answer under `--fail`.
+const CURL_HTTP_ERROR: i32 = 22;
+
+/// The HTTP status a failed `gh api` (`(HTTP 422)`) or curl (`returned error:
+/// 502`) names in its stderr.
+pub(crate) fn http_status(stderr: &str) -> Option<u16> {
+    ["(HTTP ", "returned error: "].iter().find_map(|marker| {
+        let rest = &stderr[stderr.find(marker)? + marker.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (digits.len() == 3).then(|| digits.parse().ok())?
+    })
+}
+
+fn live_checkout() -> Option<String> {
+    let worktree_listing = git_output(&["worktree", "list", "--porcelain"])?;
+    let main_worktree_line = worktree_listing.lines().next()?;
+    main_worktree_line
+        .strip_prefix("worktree ")
+        .map(str::to_string)
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+pub(crate) fn config(key: &str) -> Option<String> {
+    git_output(&["config", "--get", key])
+}
+
+/// The client certificate for a Forgejo behind mutual TLS: the git config
+/// pair wins, else `SSL_CLIENT_CERT` (one file, certificate and key
+/// together, as curl and npm read it). Nothing else is consulted.
+pub(crate) fn client_cert_from(
+    config: impl Fn(&str) -> Option<String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<(String, Option<String>)> {
+    if let Some(cert) = config("greengate.ship.client-cert") {
+        return Some((cert, config("greengate.ship.client-key")));
+    }
+    env("SSL_CLIENT_CERT")
+        .filter(|path| !path.is_empty())
+        .map(|path| (path, None))
+}
+
+/// What to do when a curl request fails in TLS and no client
+/// certificate was configured: a bare curl error does not say.
+const CLIENT_CERT_HINT: &str = "no client certificate is configured; if this forge needs one, run `git config --global greengate.ship.client-cert <crt>` and `git config --global greengate.ship.client-key <key>`, or export SSL_CLIENT_CERT=<pem file>";
+
+/// Whether a forge is reached with curl: GitHub goes through `gh`, which the
+/// client certificate settings do not touch; every other forge speaks the
+/// Forgejo API over curl, behind mutual TLS or not as its operator chose.
+pub(crate) fn over_curl(kind: ForgeKind) -> bool {
+    kind != ForgeKind::Github
+}
+
+pub(crate) fn with_cert_hint(error: String, over_curl: bool, has_cert: bool) -> String {
+    let tls = ["SSL", "TLS", "certificate", "handshake"]
+        .iter()
+        .any(|word| error.contains(word));
+    if over_curl && !has_cert && tls {
+        format!("{error} ({CLIENT_CERT_HINT})")
+    } else {
+        error
+    }
+}
+
+/// The smallest page the pull request list may be cut to by the forge.
+const FORGEJO_PAGE_FLOOR: usize = 50;
+
+/// Why the pull request of the current branch could not be named.
+pub(crate) enum Resolve {
+    /// The forge answered: this branch has no pull request. An unknown target.
+    NoPullRequest(String),
+    /// The question could not be asked or its answer not read.
+    Failed(String),
+}
+
+pub(crate) fn resolve_pr(
+    remote: &Remote,
+    netrc: &str,
+    cert_argv: &[String],
+) -> Result<u64, Resolve> {
+    let branch = git_output(&["symbolic-ref", "--short", "HEAD"]).ok_or_else(|| {
+        Resolve::Failed("no pull request given and HEAD is not on a branch".to_string())
+    })?;
+    match remote.kind {
+        ForgeKind::Github => {
+            let argv: Vec<String> = [
+                "pr",
+                "view",
+                &branch,
+                "--repo",
+                &remote.repo,
+                "--json",
+                "number",
+            ]
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect();
+            let stdout = match exec("gh", &argv, Stdin::Null, None) {
+                Exec::Done {
+                    success: true,
+                    stdout,
+                    ..
+                } => stdout,
+                Exec::Done { stderr, .. } if stderr.contains("no pull requests found") => {
+                    return Err(Resolve::NoPullRequest(format!(
+                        "no pull request found for branch {branch}"
+                    )));
+                }
+                Exec::Done { .. } | Exec::Lost(_) => {
+                    return Err(Resolve::Failed(format!(
+                        "cannot look up the pull request of branch {branch}"
+                    )));
+                }
+            };
+            json_read::parse(&stdout)
+                .and_then(|view| json_number(view.get("number")))
+                .ok_or_else(|| {
+                    Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
+                })
+        }
+        ForgeKind::Forgejo => {
+            let mut argv = forge::forgejo_pr_view_argv(&remote.host, &remote.repo, 0, netrc);
+            argv.pop();
+            argv.push(format!(
+                "https://{}/api/v1/repos/{}/pulls?state=open&limit=100",
+                remote.host, remote.repo
+            ));
+            argv.extend(cert_argv.iter().cloned());
+            let stdout = match exec("curl", &argv, Stdin::Null, None) {
+                Exec::Done {
+                    success: true,
+                    stdout,
+                    ..
+                } => stdout,
+                Exec::Done { .. } | Exec::Lost(_) => {
+                    return Err(Resolve::Failed(
+                        "cannot list pull requests on the forge".to_string(),
+                    ));
+                }
+            };
+            let pulls = match json_read::parse(&stdout) {
+                Some(Value::Arr(pulls)) => pulls,
+                Some(
+                    Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_),
+                )
+                | None => {
+                    return Err(Resolve::Failed(
+                        "pull request list is not a JSON array".to_string(),
+                    ));
+                }
+            };
+            let found = pulls.iter().find(|candidate| {
+                candidate
+                    .get("head")
+                    .and_then(|head| head.get("ref"))
+                    .and_then(Value::as_str)
+                    == Some(branch.as_str())
+            });
+            let Some(candidate) = found else {
+                // holds-until: the list is paged and Forgejo may cap a page at 50
+                // (MAX_RESPONSE_ITEMS): a page that long may hide the branch.
+                return Err(if pulls.len() >= FORGEJO_PAGE_FLOOR {
+                    Resolve::Failed(format!(
+                        "no pull request of branch {branch} among the first {FORGEJO_PAGE_FLOOR} open ones"
+                    ))
+                } else {
+                    Resolve::NoPullRequest(format!(
+                        "no open pull request found for branch {branch}"
+                    ))
+                });
+            };
+            json_number(candidate.get("number")).ok_or_else(|| {
+                Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
+            })
+        }
+    }
+}
+
+pub(crate) fn netrc_path() -> Result<String, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set, so ~/.netrc cannot be found")?;
+    Ok(Path::new(&home)
+        .join(".netrc")
+        .to_string_lossy()
+        .into_owned())
+}
+
+pub(crate) fn check_netrc(path: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    forge::check_netrc_mode(metadata.permissions().mode()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ship::Outcome;
+
+    fn record(name: &str, status: &str, conclusion: Option<&str>, at: u64) -> CheckRecord {
+        CheckRecord {
+            context: name.into(),
+            status: status.into(),
+            conclusion: conclusion.map(str::to_string),
+            at: Some(at),
+        }
+    }
+
+    #[test]
+    fn only_a_forgejo_merge_gets_the_longer_deadline() {
+        let limit = |url: &str| {
+            let remote = forge::parse_remote(url, None).unwrap();
+            CliGateway::for_reading(remote, 7, String::new(), None).merge_deadline()
+        };
+        assert_eq!(limit("https://github.com/a/b"), call_deadline());
+        assert_eq!(
+            limit("https://git.example.org/a/b"),
+            Duration::from_secs(305)
+        );
+    }
+
+    #[test]
+    fn forgejo_statuses_go_through_forgejo_outcome() {
+        let reports = forgejo_reports(&[
+            record("ci", "success", None, 1),
+            record("lint", "bogus", None, 1),
+        ]);
+        assert_eq!(reports[0].outcome, Outcome::Pass);
+        assert_eq!(reports[1].outcome, Outcome::Blocked);
+        assert_eq!(reports[1].at, 1);
+    }
+
+    #[test]
+    fn a_failed_merge_request_is_unknown_unless_the_forge_answered_4xx() {
+        let rejected = |kind, code, stderr| {
+            matches!(
+                classify_merge_failure(kind, code, stderr, ""),
+                MergeReply::Rejected(_)
+            )
+        };
+        assert!(rejected(
+            ForgeKind::Forgejo,
+            Some(22),
+            "curl: (22) returned error: 405"
+        ));
+        assert!(rejected(ForgeKind::Forgejo, Some(22), ""));
+        assert!(rejected(
+            ForgeKind::Github,
+            Some(1),
+            "gh: Validation Failed (HTTP 422)"
+        ));
+        assert!(!rejected(
+            ForgeKind::Forgejo,
+            Some(22),
+            "curl: (22) returned error: 502"
+        ));
+        assert!(!rejected(
+            ForgeKind::Forgejo,
+            Some(28),
+            "curl: (28) timed out"
+        ));
+        assert!(!rejected(ForgeKind::Forgejo, None, ""));
+        assert!(!rejected(
+            ForgeKind::Github,
+            Some(1),
+            "gh: Bad Gateway (HTTP 502)"
+        ));
+        assert!(!rejected(
+            ForgeKind::Github,
+            Some(1),
+            "dial tcp: i/o timeout"
+        ));
+    }
+
+    #[test]
+    fn a_refusal_a_sibling_merge_explains_is_raced() {
+        let raced = |kind, stderr: &str, stdout: &str| {
+            matches!(
+                classify_merge_failure(kind, Some(22), stderr, stdout),
+                MergeReply::Raced(_)
+            )
+        };
+        let curl = |code: u16| format!("curl: (22) The requested URL returned error: {code}");
+        assert!(raced(
+            ForgeKind::Forgejo,
+            &curl(409),
+            "{\"message\":\"PushRejected with remote message: incorrect old value provided\"}"
+        ));
+        assert!(raced(
+            ForgeKind::Forgejo,
+            &curl(405),
+            "{\"message\":\"Please try again later\",\"url\":\"https://forge/api/swagger\"}"
+        ));
+        assert!(!raced(
+            ForgeKind::Forgejo,
+            &curl(405),
+            "{\"message\":\"User not allowed to merge PR\"}"
+        ));
+        assert!(!raced(
+            ForgeKind::Forgejo,
+            &curl(405),
+            "{\"message\":\"Work in progress PRs cannot be merged\"}"
+        ));
+        assert!(!raced(
+            ForgeKind::Forgejo,
+            &curl(403),
+            "{\"message\":\"Please try again later\"}"
+        ));
+        let gh = |stderr: &str, stdout: &str| {
+            matches!(
+                classify_merge_failure(ForgeKind::Github, Some(1), stderr, stdout),
+                MergeReply::Raced(_)
+            )
+        };
+        assert!(gh(
+            "gh: Base branch was modified. Review and try the merge again. (HTTP 405)",
+            ""
+        ));
+        assert!(gh(
+            "gh: Base branch was modified. Review and try the merge again. (HTTP 405)",
+            "{\"message\":\"Base branch was modified.\",\"status\":\"405\"}"
+        ));
+        assert!(gh("gh: Head branch was modified. (HTTP 409)", ""));
+        assert!(!gh("gh: Pull Request is not mergeable (HTTP 405)", ""));
+    }
+
+    #[test]
+    fn http_status_reads_gh_and_curl_stderr() {
+        assert_eq!(http_status("gh: Not Mergeable (HTTP 405)"), Some(405));
+        assert_eq!(
+            http_status("curl: (22) The requested URL returned error: 502"),
+            Some(502)
+        );
+        assert_eq!(http_status("timeout"), None);
+    }
+
+    fn env_with(var: Option<&'static str>) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            if name == "SSL_CLIENT_CERT" {
+                var.map(String::from)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn the_git_config_pair_wins_over_ssl_client_cert() {
+        let config = |key: &str| match key {
+            "greengate.ship.client-cert" => Some("/c.crt".to_string()),
+            "greengate.ship.client-key" => Some("/c.key".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            client_cert_from(config, env_with(Some("/env.pem"))),
+            Some(("/c.crt".to_string(), Some("/c.key".to_string())))
+        );
+    }
+
+    #[test]
+    fn ssl_client_cert_is_one_file_with_no_key() {
+        assert_eq!(
+            client_cert_from(|_| None, env_with(Some("/env.pem"))),
+            Some(("/env.pem".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn nothing_configured_or_an_empty_variable_is_no_certificate() {
+        assert_eq!(client_cert_from(|_| None, env_with(None)), None);
+        assert_eq!(client_cert_from(|_| None, env_with(Some(""))), None);
+    }
+
+    #[test]
+    fn a_forgejo_tls_failure_without_a_certificate_says_what_to_do() {
+        let error = "curl: (56) LibreSSL SSL_read: error".to_string();
+        let hinted = with_cert_hint(error.clone(), true, false);
+        assert!(hinted.starts_with(&error), "{hinted}");
+        assert!(hinted.contains("greengate.ship.client-cert"), "{hinted}");
+        assert!(hinted.contains("SSL_CLIENT_CERT"), "{hinted}");
+    }
+
+    #[test]
+    fn the_hint_stays_off_when_it_would_mislead() {
+        let tls = "curl: (56) LibreSSL SSL_read: error".to_string();
+        assert_eq!(with_cert_hint(tls.clone(), true, true), tls);
+        assert_eq!(with_cert_hint(tls.clone(), false, false), tls);
+        let other = "curl: (22) The requested URL returned error: 404".to_string();
+        assert_eq!(with_cert_hint(other.clone(), true, false), other);
+    }
+}
