@@ -17,7 +17,7 @@ This repository's slice of the canonical plan in decisions: Phase 3.
 
 | Input | Expected | Observed |
 |---|---|---|
-| `cargo test --no-fail-fast` on `origin/main`, empty `TMPDIR` | entries left | 137 entries, 13 MB |
+| `cargo test --no-fail-fast` on `origin/main`, empty `TMPDIR` | entries left | 137 entries, 13 MB; exit 101 with 42 tests red under a load of 170 to 490, cause not looked into |
 | the same on the branch | 0 entries, a runner directory seen during the run | 0 entries, directory seen |
 | that run had 1 failing test | red, 0 entries | exit 101, 0 entries |
 | that test, `cluster_gates::every_non_pass_reruns_the_gate_locally`, alone | green | passed; in the full run its stub `kubectl` timed out under a load near 400 |
