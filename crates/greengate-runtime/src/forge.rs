@@ -167,15 +167,21 @@ pub fn gh_merge_argv(repo: &str, pr: u64, head_sha: &str) -> Vec<String> {
     argv
 }
 
+/// curl's `--max-time`, in seconds, for every Forgejo call but the merge.
+const FORGEJO_MAX_TIME_SECONDS: u64 = 30;
+
+/// curl's `--max-time`, in seconds, for the Forgejo merge: Forgejo aborts a
+/// merge whose client hangs up, and the pull request can then answer 405.
+pub const FORGEJO_MERGE_MAX_TIME_SECONDS: u64 = 300;
+
 fn curl_base(netrc_file: &str) -> Vec<String> {
-    let mut argv = strings(&[
-        "--silent",
-        "--show-error",
-        "--fail-with-body",
-        "--max-time",
-        "30",
-        "--netrc-file",
-    ]);
+    curl_base_within(netrc_file, FORGEJO_MAX_TIME_SECONDS)
+}
+
+fn curl_base_within(netrc_file: &str, max_time_seconds: u64) -> Vec<String> {
+    let mut argv = strings(&["--silent", "--show-error", "--fail-with-body", "--max-time"]);
+    argv.push(max_time_seconds.to_string());
+    argv.push("--netrc-file".to_string());
     argv.push(netrc_file.to_string());
     argv
 }
@@ -216,7 +222,7 @@ pub fn forgejo_pr_view_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -
 
 /// Merge on Forgejo; the body comes from stdin, see [`forgejo_merge_body`].
 pub fn forgejo_merge_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -> Vec<String> {
-    let mut argv = curl_base(netrc_file);
+    let mut argv = curl_base_within(netrc_file, FORGEJO_MERGE_MAX_TIME_SECONDS);
     argv.extend(strings(&[
         "--request",
         "POST",
@@ -537,6 +543,28 @@ mod tests {
         assert!(gh.windows(2).any(|w| w == ["-f", "sha=abc123"]));
         assert!(gh.windows(2).any(|w| w == ["-f", "merge_method=merge"]));
         assert!(gh.contains(&"PUT".to_string()));
+    }
+
+    #[test]
+    fn only_the_forgejo_merge_gets_the_longer_max_time() {
+        let (host, repo, netrc) = ("git.example.org", "a/b", "/home/u/.netrc");
+        let max_times = |argv: &[String]| -> Vec<String> {
+            argv.windows(2)
+                .filter(|pair| pair[0] == "--max-time")
+                .map(|pair| pair[1].clone())
+                .collect()
+        };
+        assert_eq!(
+            max_times(&forgejo_merge_argv(host, repo, 7, netrc)),
+            ["300"]
+        );
+        for argv in [
+            forgejo_status_argv(host, repo, "abc123", 1, netrc),
+            forgejo_pr_view_argv(host, repo, 7, netrc),
+            forgejo_run_argv(host, repo, "12", netrc),
+        ] {
+            assert_eq!(max_times(&argv), ["30"], "{argv:?}");
+        }
     }
 
     #[test]

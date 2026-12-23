@@ -10,8 +10,9 @@ fast-forwards the live checkout. `<pr>` is a number (a leading `#` is
 accepted); without it, `ship` finds the open pull request whose head branch is
 the current branch. `--wait` is the deadline in seconds for the checks to
 settle (default 540; `--wait 0` reads the checks once; above 570 is a usage
-error, since the Bash tool ends a call at 600 s). Give the call a timeout of at
-least the cap plus 45 s, or 600 s if that is less: the verb ends by 595 s. The verb keeps the wait contract of decisions
+error, since the Bash tool ends a call at 600 s). Give the call a timeout of
+600 s whatever `--wait` is: a merge asked just after a short wait can still
+take minutes on Forgejo, and the merge is verified by 595 s. The verb keeps the wait contract of decisions
 ADR-0114 (greengate ADR-0026): it polls at 5 s, growing by 1.5 to 30 s with 20 %
 jitter, and never detaches, in the foreground or under `run_in_background`.
 
@@ -31,6 +32,18 @@ moved after the checks were read is refused by the forge. It never runs
 (`PUT repos/<repo>/pulls/<n>/merge` through `gh api`, or `POST` with
 `{"Do":"merge","head_commit_id":...}` to Forgejo) made only after every check
 is green, and the pull request is read back right after it.
+
+Forgejo aborts a merge whose client hangs up, and the pull request can then
+answer 405. So the Forgejo merge request may take up to 300 s, where every
+other forge call gets 25 s, and `ship` says so before it asks:
+
+```
+greengate: ship: merging 0123456 pinned to the judged head; this can take up to 305s, and a signal waits for it
+```
+
+It is asked only while all of it still fits the verb's 595 s: on Forgejo the
+checks must be green within about 240 s of the start. Later than that, `ship`
+exits 75 with nothing merged, and the `rerun:` command merges at once.
 
 ## Losing a race with a sibling merge
 
@@ -94,7 +107,7 @@ still ends at the first such read.
 | 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), or the pull request could not be re-read before the merge. Nothing was merged. |
 | 12 | Not mergeable: closed, conflicting, head moved, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
 | 13 | Outcome unknown: the merge was requested and the result could not be read, or the pull request does not read as merged. |
-| 75 | Checks still pending at the cap. The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
+| 75 | Checks still pending at the cap, or green with too little time left in this call to merge (on Forgejo, from about 240 s). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
 | 130 | SIGINT before any merge request. Nothing was merged. |
 | 143 | SIGTERM before any merge request. Nothing was merged. |
 
@@ -149,5 +162,8 @@ which must not be readable by group or others.
 
 ## Time and signals
 
-Every child process runs under a 45 second deadline and a 4 MiB output cap.
+Every forge call runs under a 25 second deadline and a 4 MiB output cap; the
+Forgejo merge request gets 305 seconds. The fast-forward's git calls have their
+own limits. A signal that arrives during a merge request takes effect once the
+request and its verification are over, up to 330 seconds later on Forgejo.
 SIGINT and SIGTERM stop the poll loop between rounds.

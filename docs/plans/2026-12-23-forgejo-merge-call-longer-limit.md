@@ -82,11 +82,11 @@ both move for the merge call.
 
 ## Phases
 
-- [ ] Phase 1 — the two limits, with their tests:
+- [x] Phase 1 — the two limits, with their tests:
   `crates/greengate-runtime/src/forge.rs`,
   `crates/greengate-runtime/src/ship_run.rs`,
   `crates/greengate/tests/it/ship.rs`
-- [ ] Phase 2 — docs and release note: `docs/ship.md`,
+- [x] Phase 2 — docs and release note: `docs/ship.md`,
   `changes/t27-forgejo-merge-limit.md`
 
 The ticket's Resolution is a separate docs PR in skills, after this one merges.
@@ -95,13 +95,13 @@ The ticket's Resolution is a separate docs PR in skills, after this one merges.
 
 | input | expected | actual |
 |---|---|---|
-| unit: `--max-time` of every Forgejo argv | merge 300; status, view and run 30 | |
-| unit: merge deadline of a Forgejo and of a GitHub gateway | 305 s; 25 s | |
-| unit: 305 s merge deadline, green with room, and past each room check | merged; exit 75, no (further) merge request | |
-| unit: the note before a 305 s merge, and a 25 s one | names the limit; unchanged | |
-| end-to-end: fake `curl` whose merge sleeps 3 s (old deadline 2 s, new 6.1 s in 20 ms units; a real wait, since the deadline kills a process), code before the fix | exit 13, not merged | |
-| same test after the fix | exit 0, one merge request | |
-| `ship` tests, clippy, fmt | pass | |
+| unit: `--max-time` of every Forgejo argv | merge 300; status, view and run 30 | passed: `only_the_forgejo_merge_gets_the_longer_max_time` |
+| unit: merge deadline of a Forgejo and of a GitHub gateway | 305 s; 25 s | passed: `only_a_forgejo_merge_gets_the_longer_deadline` |
+| unit: 305 s merge deadline, green with room, and past each room check | merged; exit 75, no (further) merge request | passed: merged at 240 s, exit 75 at 241 s, after a slow re-read, and before a second round |
+| unit: the note before a 305 s merge, and a 25 s one | names the limit; unchanged | passed |
+| end-to-end: fake `curl` whose merge sleeps 3 s (old deadline 2 s, new 6.1 s in 20 ms units; a real wait, since the deadline kills a process), code before the fix | exit 13, not merged | exit 13, `does not read as merged` |
+| same test after the fix | exit 0, one merge request | passed: `a_slow_forgejo_merge_is_not_hung_up_on` |
+| `ship` tests, clippy, fmt | pass | passed: 106 unit, 35 end-to-end, clippy `-D warnings` |
 
 ## Decision log
 
@@ -110,6 +110,8 @@ The ticket's Resolution is a separate docs PR in skills, after this one merges.
   getting a shorter limit: a cut call aborts the merge and is never asked
   again, while a rerun merges at once. The cost is one rerun when the checks
   take over 240 s.
+- 2026-12-23: implemented by hand: relais refused the run (`native_unpriced`,
+  no price for claude-sonnet-5-6 in `machine.toml`).
 - 2026-12-23: no new ADR. ADR-0030 bounds rounds and the verb, not one call.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix,codex body-sha=c4821437f658 -->
