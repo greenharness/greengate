@@ -1583,6 +1583,24 @@ fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, B
     ]) else {
         return Ok(report);
     };
+    if !branch.is_empty()
+        && git::stdout(&[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/remotes/{remote}/{branch}"),
+        ])
+        .is_none()
+    {
+        let why = format!(
+            "greengate.releaseBranch is {branch:?} but {remote}/{branch} is not a known ref"
+        );
+        return Err(Box::new(refuse(
+            report,
+            &why,
+            &[&format!("git fetch {remote}")],
+        )));
+    }
     let Some((line, verdict)) = crate::land_base::tag_line(remote, &branch, &commit) else {
         return Ok(report);
     };

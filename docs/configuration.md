@@ -508,7 +508,7 @@ tag is never moved. A tag on the merge commit, or on a commit pushed straight to
 the line, lands. `--detach` refuses the same way, in the worker's receipt.
 `greengate.releaseBranch` (git config) names another line to judge against, for
 a repository that releases from a branch other than the default; `any` turns the
-check off. Without a remote ref to judge by, the tag passes.
+check off; a name with no `<remote>/<name>` ref is refused. Without a remote ref for the default line, the tag passes.
 
 `greengate land --json` reports what the pre-stage did in a `gates` object:
 `owed` (the gates the push owed) and `prestage` — `stamped` (nothing left to
