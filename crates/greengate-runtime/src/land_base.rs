@@ -488,25 +488,60 @@ fn patch_id(from: &str, to: &str, deadline: Instant) -> Option<String> {
     Some(id.split_whitespace().next().unwrap_or("").to_string())
 }
 
+/// What `rev-parse --verify -q <ref>` said about a ref.
+#[derive(Debug, PartialEq, Eq)]
+enum Lookup {
+    Found,
+    /// git answered that there is no such ref (exit 1).
+    Missing,
+    /// No answer: another exit code, a timeout, or git did not run.
+    Unanswered,
+}
+
+fn lookup_of(ran: &Ran) -> Lookup {
+    match ran {
+        Ran::Exited(0, _) => Lookup::Found,
+        Ran::Exited(1, _) => Lookup::Missing,
+        Ran::Exited(..) | Ran::TimedOut | Ran::Failed => Lookup::Unanswered,
+    }
+}
+
+fn lookup(refname: &str, deadline: Instant) -> Lookup {
+    lookup_of(&run_git(
+        &["rev-parse", "--verify", "-q", refname],
+        None,
+        deadline,
+    ))
+}
+
 /// The first of `<remote>/HEAD`, `<remote>/main` and `<remote>/master` that exists.
 fn find_base(remote: &str, deadline: Instant) -> Option<Base> {
+    search_base(remote, deadline).0
+}
+
+/// [`find_base`], plus the first candidate ref whose lookup went unanswered.
+/// The search goes on past it, so a branch land still finds a later base.
+fn search_base(remote: &str, deadline: Instant) -> (Option<Base>, Option<String>) {
     let prefix = format!("refs/remotes/{remote}/");
+    let mut unanswered = None;
     for name in ["HEAD", "main", "master"] {
         let refname = format!("{prefix}{name}");
-        let exists = matches!(
-            exit_of(run_git(
-                &["rev-parse", "--verify", "-q", &refname],
-                None,
-                deadline
-            )),
-            Some((0, _))
-        );
-        if !exists {
-            continue;
+        match lookup(&refname, deadline) {
+            Lookup::Found => {}
+            Lookup::Missing => continue,
+            Lookup::Unanswered => {
+                unanswered.get_or_insert(refname);
+                continue;
+            }
         }
         let branch = if name == "HEAD" {
-            let Some(target) = text(&["symbolic-ref", "-q", &refname], deadline) else {
-                continue;
+            let target = match run_git(&["symbolic-ref", "-q", &refname], None, deadline) {
+                Ran::Exited(0, out) => String::from_utf8_lossy(&out).trim().to_string(),
+                Ran::Exited(1, _) => continue,
+                Ran::Exited(..) | Ran::TimedOut | Ran::Failed => {
+                    unanswered.get_or_insert(refname);
+                    continue;
+                }
             };
             let Some(branch) = target.strip_prefix(&prefix) else {
                 continue;
@@ -515,13 +550,14 @@ fn find_base(remote: &str, deadline: Instant) -> Option<Base> {
         } else {
             name.to_string()
         };
-        return Some(Base {
+        let base = Base {
             display: format!("{remote}/{branch}"),
             refname: format!("{prefix}{branch}"),
             branch,
-        });
+        };
+        return (Some(base), unanswered);
     }
-    None
+    (None, unanswered)
 }
 
 /// Where a release tag's commit sits against the release line's first-parent
@@ -532,7 +568,7 @@ pub(crate) enum TagLine {
     On,
     /// Off the line, and the line's merge whose second parent is the commit.
     Off(Option<String>),
-    /// The line's history could not be read: no verdict.
+    /// The line's ref or history could not be read: no verdict.
     Unreadable,
 }
 
@@ -553,17 +589,40 @@ pub(crate) fn tag_line_verdict(log: &str, commit: &str) -> TagLine {
 }
 
 /// The release line `refs/remotes/<remote>/<branch>` of a `v*` tag, judged
-/// from local refs only: `None` when there is no such ref. `branch` is the base (`remote/HEAD`, `main`, `master`) when
-/// empty. Returns the display name too.
+/// from local refs only: `None` when there is no such ref. `branch` is the base
+/// (`remote/HEAD`, `main`, `master`) when empty. A ref lookup git does not
+/// answer is `Unreadable`, never `None`. Returns the display name too.
 pub(crate) fn tag_line(remote: &str, branch: &str, commit: &str) -> Option<(String, TagLine)> {
     let deadline = Instant::now() + Duration::from_secs(10);
+    tag_line_until(remote, branch, commit, deadline)
+}
+
+fn tag_line_until(
+    remote: &str,
+    branch: &str,
+    commit: &str,
+    deadline: Instant,
+) -> Option<(String, TagLine)> {
     let (display, refname) = if branch.is_empty() {
-        let base = find_base(remote, deadline)?;
+        let (base, unanswered) = search_base(remote, deadline);
+        // A later base may not be the default line: the unanswered one might be.
+        if let Some(refname) = unanswered {
+            let display = refname
+                .strip_prefix("refs/remotes/")
+                .unwrap_or(&refname)
+                .to_string();
+            return Some((display, TagLine::Unreadable));
+        }
+        let base = base?;
         (base.display, base.refname)
     } else {
         let refname = format!("refs/remotes/{remote}/{branch}");
-        text(&["rev-parse", "--verify", "-q", &refname], deadline)?;
-        (format!("{remote}/{branch}"), refname)
+        let display = format!("{remote}/{branch}");
+        match lookup(&refname, deadline) {
+            Lookup::Found => (display, refname),
+            Lookup::Missing => return None,
+            Lookup::Unanswered => return Some((display, TagLine::Unreadable)),
+        }
     };
     let verdict = match text(
         &["log", "--first-parent", "--format=%H %P", &refname],
@@ -823,6 +882,36 @@ mod tests {
             Verdict::Clean { carry, .. } => (Vec::new(), carry, false),
             other => panic!("not behind: {other:?}"),
         }
+    }
+
+    #[test]
+    fn tag_line_lookup_exit_0_is_found() {
+        assert_eq!(lookup_of(&Ran::Exited(0, Vec::new())), Lookup::Found);
+    }
+
+    #[test]
+    fn tag_line_lookup_exit_1_is_missing() {
+        assert_eq!(lookup_of(&Ran::Exited(1, Vec::new())), Lookup::Missing);
+    }
+
+    #[test]
+    fn tag_line_lookup_without_an_answer_is_unanswered() {
+        for ran in [Ran::Exited(128, Vec::new()), Ran::TimedOut, Ran::Failed] {
+            assert_eq!(lookup_of(&ran), Lookup::Unanswered);
+        }
+    }
+
+    #[test]
+    fn tag_line_past_its_deadline_is_unreadable() {
+        let expired = Instant::now();
+        assert_eq!(
+            tag_line_until("origin", "", "abc", expired),
+            Some(("origin/HEAD".to_string(), TagLine::Unreadable))
+        );
+        assert_eq!(
+            tag_line_until("origin", "release", "abc", expired),
+            Some(("origin/release".to_string(), TagLine::Unreadable))
+        );
     }
 
     #[test]

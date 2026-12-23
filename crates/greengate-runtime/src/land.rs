@@ -1693,7 +1693,7 @@ pub(crate) fn resolve_tag(name: &str) -> Result<(Report, String, String), Box<Re
 /// `<remote>/<default branch>`, or `greengate.releaseBranch` (`any` turns the
 /// check off). Judged from local refs, so a stale one is refused with a fetch
 /// hint. No ref for the default line passes; a configured branch with no ref,
-/// or a history git cannot read, is refused.
+/// or a ref lookup or history git cannot read, is refused.
 fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, Box<Report>> {
     if !name.starts_with('v') {
         return Ok(report);
@@ -1710,15 +1710,10 @@ fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, B
     ]) else {
         return Ok(report);
     };
-    if !branch.is_empty()
-        && git::stdout(&[
-            "rev-parse",
-            "--verify",
-            "-q",
-            &format!("refs/remotes/{remote}/{branch}"),
-        ])
-        .is_none()
-    {
+    let Some((line, verdict)) = crate::land_base::tag_line(remote, &branch, &commit) else {
+        if branch.is_empty() {
+            return Ok(report);
+        }
         let why = format!(
             "greengate.releaseBranch is {branch:?} but {remote}/{branch} is not a known ref"
         );
@@ -1727,18 +1722,18 @@ fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, B
             &why,
             &[&format!("git fetch {remote}")],
         )));
-    }
-    let Some((line, verdict)) = crate::land_base::tag_line(remote, &branch, &commit) else {
-        return Ok(report);
     };
     let merge = match verdict {
         crate::land_base::TagLine::On => return Ok(report),
         crate::land_base::TagLine::Unreadable => {
-            let why = format!("could not read {line}'s history to place {name}");
+            let why = format!(
+                "could not read {line} to place {name} (git failed or did not answer in 10s)"
+            );
+            let again = again_for(&report.dst);
             return Err(Box::new(refuse(
                 report,
                 &why,
-                &[&format!("git log --first-parent {line}")],
+                &[&format!("git log --first-parent {line}"), &again],
             )));
         }
         crate::land_base::TagLine::Off(merge) => merge,

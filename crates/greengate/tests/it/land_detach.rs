@@ -621,3 +621,104 @@ fn a_release_branch_other_than_the_default_is_the_line() {
     let off = run(&fx, &["--tag", "v2.0.1"], None);
     assert_eq!(off.code, 1, "{}{}", off.stdout, off.stderr);
 }
+
+/// A `git` that exits 128 for any command line matching the `case` pattern.
+fn failing_shim(fx: &Fx, pattern: &str) -> PathBuf {
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("sh")
+            .stdout,
+    )
+    .expect("utf8");
+    let dir = fx.r.path(".git/failshim");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    common::fixture_exec(
+        &dir.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  {pattern}) exit 128 ;;\nesac\nexec {} \"$@\"\n",
+            real.trim()
+        ),
+    );
+    dir
+}
+
+/// `--tag` on an off-line tag under a failing lookup: refused as unreadable,
+/// with both next commands, and nothing pushed.
+fn assert_tag_line_unreadable(fx: &Fx, pattern: &str, line: &str) {
+    let shim = failing_shim(fx, pattern);
+    let ran = run(fx, &["--tag", "v1.2.3"], Some(&shim));
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    for expected in [
+        format!("could not read {line} to place v1.2.3"),
+        format!("git log --first-parent {line}"),
+        "greengate land --tag v1.2.3".to_string(),
+    ] {
+        assert!(ran.stderr.contains(&expected), "{expected}: {}", ran.stderr);
+    }
+    let remote = Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "refs/tags/v1.2.3"])
+        .current_dir(&fx.bare)
+        .output()
+        .expect("git");
+    assert!(!remote.status.success(), "nothing pushed");
+}
+
+/// A tag on a merged PR's branch commit, with a healthy `origin/HEAD`.
+fn off_line_tag() -> Fx {
+    let fx = ahead();
+    let (branch_commit, _merge) = merged_pr(&fx);
+    plain_git(&fx.r.dir, &["remote", "set-head", "origin", "main"]);
+    plain_git(&fx.r.dir, &["tag", "v1.2.3", &branch_commit]);
+    fx
+}
+
+#[test]
+fn a_tag_line_whose_lookups_all_fail_is_refused() {
+    assert_tag_line_unreadable(
+        &off_line_tag(),
+        "'rev-parse --verify -q refs/remotes/origin/'*",
+        "origin/HEAD",
+    );
+}
+
+#[test]
+fn a_tag_line_whose_head_lookup_alone_fails_is_refused() {
+    assert_tag_line_unreadable(
+        &off_line_tag(),
+        "'rev-parse --verify -q refs/remotes/origin/HEAD'",
+        "origin/HEAD",
+    );
+}
+
+#[test]
+fn a_tag_line_whose_head_target_cannot_be_read_is_refused() {
+    assert_tag_line_unreadable(
+        &off_line_tag(),
+        "'symbolic-ref -q refs/remotes/origin/HEAD'",
+        "origin/HEAD",
+    );
+}
+
+#[test]
+fn a_tag_line_on_a_release_branch_whose_lookup_fails_is_refused() {
+    let fx = off_line_tag();
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "main"]);
+    assert_tag_line_unreadable(
+        &fx,
+        "'rev-parse --verify -q refs/remotes/origin/main'",
+        "origin/main",
+    );
+}
+
+#[test]
+fn a_tag_line_whose_history_cannot_be_read_is_refused() {
+    let fx = off_line_tag();
+    std::fs::write(
+        fx.r.path(".git/refs/remotes/origin/main"),
+        "0123456789012345678901234567890123456789\n",
+    )
+    .expect("dangling ref");
+    assert_tag_line_unreadable(&fx, "no-such-command", "origin/main");
+}
