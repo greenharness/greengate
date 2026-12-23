@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -33,3 +33,72 @@ Rounds per PR over two weeks, from the land journal, with how many of them had n
 ## Done when
 
 The journal count is on record and one option is chosen, or all three are dropped with the numbers that justify it.
+
+## Resolution
+
+gist: keep (a): accept a behind head when the trial merge is clean and no path overlaps; 57% of rebase rounds in two weeks had no overlap.
+
+decided-by: agent (ADR-0080); reopen: set status = "open" in docs/programmes/follow-ups/f96-behind-base-refusal-restarts-the-gate-for-no-overlap.md
+
+### Rounds per PR, two weeks
+
+Pull requests merged from 2026-12-09 to 2026-12-23 in greengate, greenbelay,
+grh, greenrack, relais and decisions. A round is a force-push that moved the
+branch's fork point (GitHub `HeadRefForcePushedEvent`). It overlaps when a path
+changed between the two fork points is also a path of the branch.
+
+| Merged PRs | 0 rounds | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| 1550 | 1228 | 218 | 65 | 31 | 4 | 3 | 1 |
+
+322 PRs (21%) took at least one round, 478 rounds in all. **274 of the 478
+(57%) had no path overlap**; 204 overlapped. No-overlap rounds per repository:
+relais 181, decisions 39, greenrack 23, greenbelay 17, greengate 12, grh 2.
+
+### The land journal
+
+The journal starts with the refusal (2026-12-19 to 2026-12-23, ten
+repositories), so it cannot cover two weeks alone. It holds 108 `behind-base`
+refusals on 98 branches; 97 matched a merged PR, and **85 of those (88%) had no
+path overlap**. `carry` was `yes` on 99 of the 108. In the six GitHub
+repositories, 58 of 74 refusals came before the branch had a pull request
+(cheap: no gate had run), 16 on an open one, 13 of them with no overlap.
+
+### Not counted
+
+- Rebases before a branch's first push leave no force-push event.
+- A force-push that moved the base for another reason counts as a round.
+- The four Forgejo repositories are in the journal figures only: the client
+  certificate expired on 2026-12-22 (homelab ticket
+  `t182-renew-daddyshome-client-certificate`).
+- How often a no-overlap merge would break the default branch is not measured.
+
+Queue cost over 2026-12-11 to 2026-12-23 (`waits.jsonl`, 2164 waits of
+`greenspotter-cli-probe`): median 465 s, 90th percentile 1145 s.
+
+### Option kept: (a)
+
+A branch behind its base goes on when `git merge-tree` is clean and no path
+changed on the base since the fork point is a path of the branch. Any overlap,
+conflict or unreadable answer refuses as today.
+
+- It removes the round itself, for up to 57% of the rounds measured.
+- `greengate ship` needs no change: it has no base check. Only `greengate land`
+  and merge-when-green step 1d refuse.
+- The risk is a semantic conflict between different files. All six
+  repositories run CI on a push to `main`, on the merged tree, which no pull
+  request leg can stand in for (`ci.pr-proof-reuse` needs an identical tree).
+  A break shows there and is fixed forward.
+- It changes `cli.land-refuses-behind-base` (ADR-0029), so the change writes a
+  replacing record. The refusal stays for every other behind branch.
+
+(b) dropped: it shortens the queue wait and removes no round (the rebased tree
+still owes its gates and CI), and skipping admission adds load to a host
+already over it.
+
+(c) dropped: GitHub's merge queue needs an organisation-owned repository that
+is public, or Enterprise Cloud
+([source](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/merge-queue.md)).
+relais and decisions belong to a user account and hold 220 of the 274
+no-overlap rounds. A queue of our own would still run every round.
+
