@@ -517,7 +517,25 @@ fn tracking_main(fx: &Fx) -> String {
     plain_git(&fx.r.dir, &["rev-parse", "refs/remotes/origin/main"])
 }
 
+/// The tail of the headline `land` prints when it judged the head it refuses.
+const REBASE_FIRST: &str = "; rebase first";
+
+/// A refusal of a commit the base check judged: the shared facts, and the
+/// headline.
 fn assert_behind_refusal(ran: &Ran, fx: &Fx) {
+    assert_behind_common(ran, fx);
+    let tail = format!("behind origin/main{REBASE_FIRST}");
+    assert!(
+        ran.stderr
+            .lines()
+            .any(|l| l.starts_with("greengate: land: the branch is ") && l.ends_with(&tail)),
+        "{}",
+        ran.stderr
+    );
+}
+
+/// What every `behind-base` refusal carries, judged commit or not.
+fn assert_behind_common(ran: &Ran, fx: &Fx) {
     assert_eq!(ran.code, 1, "{}", ran.stderr);
     assert_eq!(status_of(ran), "refused");
     assert_eq!(field(ran, "reason"), "behind-base");
@@ -1081,14 +1099,14 @@ fn a_hook_retry_whose_recheck_cannot_fetch_refuses() {
     );
     common::fixture_exec(&hook_path, &body);
     let ran = land(&fx, &["--json"]);
-    assert_behind_refusal(&ran, &fx);
+    assert_behind_common(&ran, &fx);
     assert!(
         ran.stderr.contains("the new commit was not checked"),
         "{}",
         ran.stderr
     );
     assert!(ran.stderr.contains("nothing was pushed"), "{}", ran.stderr);
-    assert!(!ran.stderr.contains("; rebase first"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains(REBASE_FIRST), "{}", ran.stderr);
     assert!(!on_bare(&fx, "feat"), "the hook's commit was pushed");
     // Nothing judged the new commit: no fact of the old one is kept.
     assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
@@ -1122,13 +1140,13 @@ fn a_head_that_moves_after_the_check_is_refused() {
         ),
     );
     let ran = land_with(&fx, &["--json"], Some(&shim));
-    assert_behind_refusal(&ran, &fx);
+    assert_behind_common(&ran, &fx);
     assert!(
         ran.stderr.contains("HEAD moved since the base check"),
         "{}",
         ran.stderr
     );
-    assert!(!ran.stderr.contains("; rebase first"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains(REBASE_FIRST), "{}", ran.stderr);
     assert!(!on_bare(&fx, "feat"));
     // Nothing judged the new commit: no fact of the old one is kept.
     assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
