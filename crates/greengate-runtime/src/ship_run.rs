@@ -73,7 +73,8 @@ const MAX_FAILED_ROUNDS: u32 = 5;
 /// One forge or git call is cut off after this many time units (25 seconds
 /// unless `GREENGATE_SHIP_TIME_UNIT_MS` shrinks the unit in a debug build),
 /// but never in under [`CALL_DEADLINE_FLOOR`], so a loaded machine does not
-/// time out an honest call.
+/// time out an honest call. The Forgejo merge request has its own limit,
+/// [`FORGEJO_MERGE_DEADLINE_UNITS`].
 /// 570 s (the largest cap) plus one last read of 25 s stays inside the Bash
 /// tool's 600 s, so `rerun:` is printed before the tool could kill the verb.
 const CALL_DEADLINE_UNITS: u64 = 25;
@@ -186,9 +187,15 @@ fn room_for(gateway: &dyn Gateway, calls: u32) -> bool {
 }
 
 /// Whether `reads` forge reads and one merge request still fit before
-/// [`VERB_DEADLINE`], after a pause of `wait`.
+/// [`VERB_DEADLINE`], after a pause of `wait`. With merging off no request
+/// follows, so no more than a read's time is kept for it.
 fn room_to_merge(gateway: &dyn Gateway, wait: Duration, reads: u32) -> bool {
-    gateway.elapsed() + wait + call_deadline() * reads + gateway.merge_deadline() <= VERB_DEADLINE
+    let request = if gateway.merge_enabled() {
+        gateway.merge_deadline()
+    } else {
+        call_deadline()
+    };
+    gateway.elapsed() + wait + call_deadline() * reads + request <= VERB_DEADLINE
 }
 
 /// The green checks were judged but too little of the tool limit is left to
@@ -536,7 +543,7 @@ fn request_merge(
     let limit = gateway.merge_deadline();
     let patience = if limit > call_deadline() {
         format!(
-            "; this can take up to {}s, and a signal waits for it",
+            "; this can take up to {}s, and a signal waits for it and its read-back",
             limit.as_secs()
         )
     } else {
@@ -1074,7 +1081,8 @@ pub(crate) fn exec(program: &str, args: &[String], stdin: Stdin<'_>, dir: Option
     exec_within(program, args, stdin, dir, call_deadline())
 }
 
-/// [`exec`] with its own deadline, for a read of several calls that share one.
+/// [`exec`] with its own deadline: a read of several calls that share one, or
+/// the merge request.
 fn exec_within(
     program: &str,
     args: &[String],
@@ -2516,6 +2524,18 @@ mod tests {
     }
 
     #[test]
+    fn with_merging_off_no_time_is_kept_for_a_long_merge() {
+        let mut script = long_merge(vec![open(SHA)], 241, 0);
+        script.merge_allowed = false;
+        let verdict = run_script(&script, 570);
+        assert_eq!(
+            (verdict.exit, verdict.status),
+            (EXIT_ENVIRONMENT, "environment")
+        );
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
     fn a_reread_that_overruns_leaves_no_room_for_a_long_merge() {
         // The re-read starts at 240 s, in time, and ends at 270 s: the merge
         // and the verify read (330 s) no longer fit.
@@ -2545,7 +2565,7 @@ mod tests {
         let views = || vec![open(SHA), open(SHA), merged_at(SHA)];
         assert_eq!(
             merging(&long_merge(views(), 0, 0)),
-            "merging 0123456 pinned to the judged head; this can take up to 305s, and a signal waits for it"
+            "merging 0123456 pinned to the judged head; this can take up to 305s, and a signal waits for it and its read-back"
         );
         assert_eq!(
             merging(&Script::new(green(), views())),

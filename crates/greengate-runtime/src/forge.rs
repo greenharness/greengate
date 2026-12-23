@@ -172,7 +172,7 @@ const FORGEJO_MAX_TIME_SECONDS: u64 = 30;
 
 /// curl's `--max-time`, in seconds, for the Forgejo merge: Forgejo aborts a
 /// merge whose client hangs up, and the pull request can then answer 405.
-pub const FORGEJO_MERGE_MAX_TIME_SECONDS: u64 = 300;
+pub(crate) const FORGEJO_MERGE_MAX_TIME_SECONDS: u64 = 300;
 
 fn curl_base(netrc_file: &str) -> Vec<String> {
     curl_base_within(netrc_file, FORGEJO_MAX_TIME_SECONDS)

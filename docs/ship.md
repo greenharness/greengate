@@ -38,7 +38,7 @@ answer 405. So the Forgejo merge request may take up to 300 s, where every
 other forge call gets 25 s, and `ship` says so before it asks:
 
 ```
-greengate: ship: merging 0123456 pinned to the judged head; this can take up to 305s, and a signal waits for it
+greengate: ship: merging 0123456 pinned to the judged head; this can take up to 305s, and a signal waits for it and its read-back
 ```
 
 It is asked only while all of it still fits the verb's 595 s: on Forgejo the

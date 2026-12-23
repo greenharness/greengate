@@ -101,7 +101,7 @@ The ticket's Resolution is a separate docs PR in skills, after this one merges.
 | unit: the note before a 305 s merge, and a 25 s one | names the limit; unchanged | passed |
 | end-to-end: fake `curl` whose merge sleeps 3 s (old deadline 2 s, new 6.1 s in 20 ms units; a real wait, since the deadline kills a process), code before the fix | exit 13, not merged | exit 13, `does not read as merged` |
 | same test after the fix | exit 0, one merge request | passed: `a_slow_forgejo_merge_is_not_hung_up_on` |
-| `ship` tests, clippy, fmt | pass | passed: 106 unit, 35 end-to-end, clippy `-D warnings` |
+| unit: merging off on Forgejo, green at 241 s (added by the implementation review) | exit 1 as before, not 75 | |
 
 ## Decision log
 
@@ -112,6 +112,9 @@ The ticket's Resolution is a separate docs PR in skills, after this one merges.
   take over 240 s.
 - 2026-12-23: implemented by hand: relais refused the run (`native_unpriced`,
   no price for claude-sonnet-5-6 in `machine.toml`).
+- 2026-12-23: from the implementation review: with Forgejo merging off the room
+  checks keep 25 s, so exit 1 is not turned into 75; the note ends 
+  `and its read-back`; `docs/ci-wait.md` had the same stale 45 s.
 - 2026-12-23: no new ADR. ADR-0030 bounds rounds and the verb, not one call.
 
 <!-- panel: repos=greengate reviewers=backend,lang:rust,tui,unix,codex body-sha=c4821437f658 -->
