@@ -588,7 +588,8 @@ pub(crate) fn tag_line_verdict(log: &str, commit: &str) -> TagLine {
     TagLine::Off(merge)
 }
 
-/// How long git has to answer every read that places a release tag.
+/// The time shared by the lookup of the release line's ref and the read of its
+/// history.
 pub(crate) const TAG_LINE_WINDOW: Duration = Duration::from_secs(10);
 
 /// The release line `refs/remotes/<remote>/<branch>` of a `v*` tag, judged
