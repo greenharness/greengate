@@ -181,7 +181,7 @@ name, when:
 | Limit | When |
 |---|---|
 | `no-reason` | the reason is empty |
-| `no-session` | the caller has no session id (`CLAUDE_CODE_SESSION_ID`, `RELAIS_SESSION_ID`, `CLAUDE_SESSION_ID`) |
+| `no-session` | the caller has no session id (`CLAUDE_CODE_SESSION_ID`, `GREENLIFT_SESSION_ID`, `RELAIS_SESSION_ID`, `CLAUDE_SESSION_ID`) |
 | `not-queued`, `ambiguous` | no live ticket has the id, or two do (waiters in two pid namespaces) |
 | `old-client` | the ticket is empty: an older client's, which finds itself by path |
 | `own-session` | the job belongs to another session, the person's included |

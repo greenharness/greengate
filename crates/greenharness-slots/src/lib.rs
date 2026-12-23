@@ -2993,20 +2993,12 @@ mod tests {
         assert_eq!(Holder::from_json(&old.to_json()), Some(old));
     }
 
-    /// Claude Code's session wins, then relais's, then the old name; an
-    /// empty value counts as unset.
+    /// Claude Code's session wins, then greenlift's, then relais's, then the
+    /// old name; an empty value counts as unset.
     #[test]
     fn the_session_comes_from_the_first_set_variable() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
         assert_eq!(
-            session_from(env(&[
+            session_from(env_of(&[
                 ("CLAUDE_SESSION_ID", "old"),
                 ("RELAIS_SESSION_ID", "r"),
                 ("CLAUDE_CODE_SESSION_ID", "cc")
@@ -3014,31 +3006,23 @@ mod tests {
             "cc"
         );
         assert_eq!(
-            session_from(env(&[
+            session_from(env_of(&[
                 ("CLAUDE_CODE_SESSION_ID", ""),
                 ("RELAIS_SESSION_ID", "r")
             ])),
             "r"
         );
-        assert_eq!(session_from(env(&[("CLAUDE_SESSION_ID", "old")])), "old");
-        assert_eq!(session_from(env(&[])), "");
+        assert_eq!(session_from(env_of(&[("CLAUDE_SESSION_ID", "old")])), "old");
+        assert_eq!(session_from(env_of(&[])), "");
     }
 
     /// relais's variable is read under its old and new name; the new one wins.
     #[test]
     fn the_session_is_read_under_both_spellings_of_relais() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        assert_eq!(session_from(env(&[("GREENLIFT_SESSION_ID", "g")])), "g");
-        assert_eq!(session_from(env(&[("RELAIS_SESSION_ID", "r")])), "r");
+        assert_eq!(session_from(env_of(&[("GREENLIFT_SESSION_ID", "g")])), "g");
+        assert_eq!(session_from(env_of(&[("RELAIS_SESSION_ID", "r")])), "r");
         assert_eq!(
-            session_from(env(&[
+            session_from(env_of(&[
                 ("RELAIS_SESSION_ID", "r"),
                 ("GREENLIFT_SESSION_ID", "g")
             ])),
