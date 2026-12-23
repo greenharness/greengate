@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/eager-marsh-assert-the-rebase-first-headline-in-the-behind-r
 repos: [greengate]
 adrs: []
@@ -57,7 +57,7 @@ the behind-refusal tests fail when it does.
 
 ## Phases
 
-- [ ] Phase 1: split the helper in `crates/greengate/tests/it/flows/land.rs`
+- [x] Phase 1: split the helper in `crates/greengate/tests/it/flows/land.rs`
   and close the ticket in
   `docs/programmes/follow-ups/eager-marsh-assert-the-rebase-first-headline-in-the-behind-r.md`.
 
@@ -70,14 +70,27 @@ the behind-refusal tests fail when it does.
 
 ## Verification
 
-- `cargo test -p greengate --test it flows::land` → all pass.
+- Baseline: `cargo test -p greengate --test it flows::land` → all pass.
+  Observed: 20 passed, 0 failed.
 - Change `; rebase first` in `crates/greengate-runtime/src/land.rs` to
   `; rebase now`, rerun → exactly 12 `flows::land` tests (those calling
   `assert_behind_refusal`) fail on the headline assertion, and
   `a_hook_retry_whose_recheck_cannot_fetch_refuses` and
   `a_head_that_moves_after_the_check_is_refused` pass; restore.
+  Observed: 8 passed, 12 failed, each panicking at the headline assertion
+  (`flows/land.rs:528`); both named tests passed; `land.rs` restored.
+- `cargo clippy -p greengate --all-targets -- -D warnings` → observed: pass.
+
+## Implementation review
+
+- implementation-review: approve-with-changes; plan record and baseline label, both fixed; 83k, 38 s.
+- backend: approve; no findings; 46k, 17 s.
+- lang:rust: approve; no findings; 36k, 8 s.
 
 ## Outcome
+
+The behind-refusal tests now require the rebase-first headline. Nothing under
+`src/` changed.
 
 ## Full reviews (reference)
 
