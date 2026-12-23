@@ -36,3 +36,18 @@ reached through `Gateway::fast_forward`.
 
 The existing `ship` tests pass unchanged in what they assert, and the flow file
 no longer defines `CliGateway` or `fast_forward`.
+
+## Handoff
+
+2026-12-23, held: relais run `run-6634a393d0190-546c` ended `interrupted`.
+Another session (the homelab offload one) marked it so by mistake during a disk
+cleanup while it was still verifying, as that session reported.
+
+- Plan: `docs/plans/2026-12-23-ship-typed-errors-and-split.md`, panel passed.
+- Code: commit `a75a3c51e` holds the run's candidate, complete as the worker
+  left it. The run's `cargo fmt` and `clippy` checks had passed; its
+  `cargo test` checks never ran, and nobody has read the diff yet.
+- Next: verify it (a relais `verify` run naming `candidate {run}` above, or the
+  repository's checks on this branch), then the plan's Verification section,
+  implementation review, push, merge. Do not redo the implementation.
+- The host slot queue was hours long that day.
