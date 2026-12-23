@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/t27-greengate-forgejo-merge-time-limit
 repos: [greengate]
 adrs: [ADR-0030]
@@ -70,7 +70,8 @@ both move for the merge call.
   today with no room: nothing merged, `rerun:` printed, and the rerun sees green
   checks and merges at once. This keeps the wait contract (decisions ADR-0119).
 - The stderr note before a Forgejo request becomes `merging <sha> pinned to the
-  judged head; this can take up to 305s, and a signal waits for it`.
+  judged head; this can take up to 305s, and a signal waits for it and
+  its read-back`.
 - A merge that still times out is an unknown outcome, as today: read back,
   exit 13 if it does not read merged, never asked again.
 - A signal during the merge request still lets it finish first, which can now
@@ -87,7 +88,7 @@ both move for the merge call.
   `crates/greengate-runtime/src/ship_run.rs`,
   `crates/greengate/tests/it/ship.rs`
 - [x] Phase 2 — docs and release note: `docs/ship.md`,
-  `changes/t27-forgejo-merge-limit.md`
+  `changes/t27-forgejo-merge-limit.md`, `docs/ci-wait.md`
 
 The ticket's Resolution is a separate docs PR in skills, after this one merges.
 
@@ -101,7 +102,14 @@ The ticket's Resolution is a separate docs PR in skills, after this one merges.
 | unit: the note before a 305 s merge, and a 25 s one | names the limit; unchanged | passed |
 | end-to-end: fake `curl` whose merge sleeps 3 s (old deadline 2 s, new 6.1 s in 20 ms units; a real wait, since the deadline kills a process), code before the fix | exit 13, not merged | exit 13, `does not read as merged` |
 | same test after the fix | exit 0, one merge request | passed: `a_slow_forgejo_merge_is_not_hung_up_on` |
-| unit: merging off on Forgejo, green at 241 s (added by the implementation review) | exit 1 as before, not 75 | |
+| unit: merging off on Forgejo, green at 241 s (added by the implementation review) | exit 1 as before, not 75 | passed: exit 1 `environment`, no merge request |
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes, Delta the same; exit 1 kept with merging off, comments and plan records fixed. 148k, 88 s.
+- backend (sonnet): approve. 73k, 83 s.
+- lang:rust (sonnet): approve-with-changes, then approve; comments and visibility fixed. 66k, 39 s.
+- unix (sonnet): approve-with-changes, then approve; `deliberate:` a second Ctrl-C does not end a merge early (follow-up). 82k, 62 s.
 
 ## Decision log
 
