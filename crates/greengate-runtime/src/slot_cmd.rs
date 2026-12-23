@@ -409,8 +409,9 @@ pub const QUEUE_FAILED_EXIT: i32 = 74;
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
 /// Set in a detached worker's environment: its log is read later, so it does
-/// not advise the reader to detach. The wrapped command and any nested
-/// `slot run` inherit it.
+/// not advise the reader to detach, and it takes the stall window. It marks
+/// the worker alone: [`spawn`] removes it from the command, so a nested
+/// `slot run` that queues on its own keeps the foreground rules (f95).
 const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
 
 /// The `--wait` of a detached worker: a safety bound, not the usual end. A
@@ -1286,7 +1287,8 @@ fn spawn(
     // Every path that runs the command comes through here, queued or not.
     watch.restore_interrupt();
     let mut cmd = Command::new(program);
-    cmd.args(rest);
+    // The detached marker is the worker's, never its command's (f95).
+    cmd.args(rest).env_remove(DETACHED_ENV);
     if let Some(jobs) = jobs {
         greenharness_slots::bound_width(&mut cmd, jobs);
     }

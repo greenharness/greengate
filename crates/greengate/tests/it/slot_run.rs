@@ -43,6 +43,9 @@ fn configure(cmd: &mut Command, slots: &Path) {
     default_signals(cmd);
     cmd.current_dir(crate::common::sandbox().join("cwd"))
         .env_remove("GREENHARNESS_HOST_SLOT")
+        // A run under `slot run --detach` must not make each test a detached
+        // worker, whatever the launcher's environment holds (f95).
+        .env_remove("GREENGATE_SLOT_DETACHED")
         .env("GREENHARNESS_SLOT_DIR", slots)
         .env("GREENGATE_HOST_SLOTS", "1")
         // Pinned so every width and cap here is the same on any host.
@@ -1513,6 +1516,40 @@ fn a_detached_worker_ends_on_a_stalled_line() {
     );
     let _ = holder.kill(); // best-effort: the holder is not under test
     let _ = holder.wait(); // best-effort: reap the killed holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// f95: the command a detached worker runs does not see the worker's marker,
+/// so a nested `slot run` that queues on its own (no held marker) keeps its
+/// own `--wait` and has no stall window. It queues behind its worker, which
+/// holds the only slot; with the marker leaked it would end on the 1 s stall.
+#[test]
+fn a_detached_workers_command_does_not_see_the_marker() {
+    let slots = slot_dir("detach-marker");
+    let out = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--detach",
+            "--",
+            "sh",
+            "-c",
+            "echo \"marker=${GREENGATE_SLOT_DETACHED-unset}\"; \
+             exec env -u GREENHARNESS_HOST_SLOT \"$0\" slot run --max-wait 4 -- true",
+            env!("CARGO_BIN_EXE_greengate"),
+        ],
+    )
+    .env("GREENHARNESS_SLOT_STALL_S", "1")
+    .output()
+    .expect("detach");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let log = detached_log(&path);
+    assert!(log.contains("\nmarker=unset\n"), "{log}");
+    assert!(log.contains("no host slot within --wait 4s\n"), "{log}");
+    assert!(!log.contains("no progress in the host slot line"), "{log}");
+    assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 

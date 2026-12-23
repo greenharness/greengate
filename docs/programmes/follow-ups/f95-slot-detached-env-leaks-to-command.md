@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -24,3 +24,9 @@ The spawn site that hands the variable to the command, a fix that removes it fro
 ## Done when
 
 The command a detached worker runs does not see `GREENGATE_SLOT_DETACHED`, and the three tests pass when the suite runs under `greengate slot run --detach`.
+
+## Resolution
+
+gist: `spawn` drops `GREENGATE_SLOT_DETACHED`, so a detached worker's command and any nested `slot run` see the foreground rules.
+
+Yes, the worker exported it: `detach` sets the variable on the worker, and `spawn` in `crates/greengate-runtime/src/slot_cmd.rs`, the one path that runs the command, built the command from the worker's environment unchanged. It now calls `env_remove(DETACHED_ENV)`; the worker keeps the marker, its stall window and its log wording. The `it` tests' `configure` also removes the variable. A nested `slot run` that queues on its own now waits to its own `--wait`; any `slot run` inside a detached command also follows the foreground cap, so a `--wait` above 570 s exits 2 there (decided-by: agent (ADR-0080), ADR-0028's foreground contract). Regression test: `slot_run::a_detached_workers_command_does_not_see_the_marker`, which fails on the 1 s stall with the `spawn` change taken out. With both changes reverted and the marker set, the three f91 tests and the new one failed (33 of 37 passed); with the change, 37 of 37 passed under a detached worker of the built binary. Plan: `docs/plans/2026-12-23-slot-detached-env-stays-in-worker.md`.
