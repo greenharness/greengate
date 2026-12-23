@@ -174,8 +174,9 @@ fn the_advisory_uses_the_branch_s_own_remote() {
         "the advisory looked for a remote this repo does not have:\n{}",
         run.output()
     );
-    // The advisory names a rebase, never a merge (ADR-0029: land refuses a
-    // branch behind its base), one command per line, the rebase first.
+    // The advisory names a rebase, never a merge (ADR-0031: land refuses a
+    // branch behind its base that overlaps or conflicts with it), one
+    // command per line, the rebase first.
     // holds-until: land leases its own rebase (the plan's Phase 3); then the
     // second line is a plain `greengate land`.
     let out = run.output();

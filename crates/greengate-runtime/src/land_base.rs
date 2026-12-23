@@ -235,7 +235,7 @@ pub(crate) fn base_verdict(answers: &Answers) -> Verdict {
             Vec::new(),
             Carry::Unknown,
             false,
-            Some("git merge-tree did not answer in time"),
+            Some("git merge-tree gave no answer"),
         ),
         Some((0, out)) => {
             let carry = carry_of(answers);
@@ -256,7 +256,7 @@ pub(crate) fn base_verdict(answers: &Answers) -> Verdict {
                     Vec::new(),
                     carry,
                     false,
-                    Some("the paths changed on both sides"),
+                    Some("git did not list the paths changed on both sides"),
                 ),
             }
         }
@@ -265,7 +265,7 @@ pub(crate) fn base_verdict(answers: &Answers) -> Verdict {
             Vec::new(),
             Carry::Unknown,
             true,
-            Some("git merge-tree --write-tree (git older than 2.38)"),
+            Some("this git has no merge-tree --write-tree (older than 2.38)"),
         ),
         Some((code, _)) => {
             let why = format!("git merge-tree exited {code}");
@@ -737,8 +737,12 @@ fn gather_behind(base: &str, head: &str, deadline: Instant) -> Answers {
         deadline,
     )
     .and_then(|n| n.parse().ok());
+    // A directory the base renamed is a conflict whatever the user's config
+    // says, never a silent move of the branch's new file.
     answers.merge_tree = exit_of(run_git(
         &[
+            "-c",
+            "merge.directoryRenames=conflict",
             "merge-tree",
             "--write-tree",
             "--name-only",
@@ -770,6 +774,10 @@ fn gather_behind(base: &str, head: &str, deadline: Instant) -> Answers {
 }
 
 /// The paths changed on both sides since the merge-base, plans included.
+/// holds-until: CI on the default branch runs on every merged tree. A path
+/// overlap stands in for "safe to merge without a rebase"; a break between
+/// two different files is CI's to catch (f96), and without that CI this
+/// check is not enough.
 fn overlap(merge_base: &str, base: &str, head: &str, deadline: Instant) -> Option<Vec<String>> {
     let theirs = changed_paths(&[merge_base, base], deadline)?;
     let ours = changed_paths(&[merge_base, head], deadline)?;
@@ -973,7 +981,10 @@ mod tests {
         answers.overlap = None;
         let (overlap, unread) = refusal(&answers);
         assert_eq!(overlap, None);
-        assert_eq!(unread.as_deref(), Some("the paths changed on both sides"));
+        assert_eq!(
+            unread.as_deref(),
+            Some("git did not list the paths changed on both sides")
+        );
     }
 
     #[test]

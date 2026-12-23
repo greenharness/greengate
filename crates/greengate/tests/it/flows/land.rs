@@ -1089,11 +1089,14 @@ fn a_hook_retry_whose_recheck_cannot_fetch_refuses() {
     );
     assert!(ran.stderr.contains("nothing was pushed"), "{}", ran.stderr);
     assert!(
-        !ran.stderr.contains("a merge would refuse it"),
+        !ran.stderr.contains("rebase before landing"),
         "{}",
         ran.stderr
     );
     assert!(!on_bare(&fx, "feat"), "the hook's commit was pushed");
+    // Nothing judged the new commit: no fact of the old one is kept.
+    assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "unknown");
     assert!(accepted_lines(&fx).is_empty(), "{:?}", journal_lines(&fx));
 }
 
@@ -1130,10 +1133,42 @@ fn a_head_that_moves_after_the_check_is_refused() {
         ran.stderr
     );
     assert!(
-        !ran.stderr.contains("a merge would refuse it"),
+        !ran.stderr.contains("rebase before landing"),
         "{}",
         ran.stderr
     );
     assert!(!on_bare(&fx, "feat"));
+    // Nothing judged the new commit: no fact of the old one is kept.
+    assert!(ran.stdout.contains("\"overlap\":null"), "{}", ran.stdout);
+    assert_eq!(field(&ran, "carry"), "unknown");
     assert!(accepted_lines(&fx).is_empty(), "{:?}", journal_lines(&fx));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hook_retry_with_no_overlap_is_judged_again_and_lands() {
+    let fx = map_fixture();
+    advance_main(&fx, &[("elsewhere.txt", "far away\n")]);
+    hook_commits_once(&fx, "mine.txt", "mine\n");
+    let ran = land(&fx, &["--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stderr.contains("retrying once"), "{}", ran.stderr);
+    assert_eq!(tip(&fx, "feat"), head(&fx));
+    let tree = field(&ran, "trial_merge");
+    let base_sha = field(&ran, "base_sha");
+    assert_eq!(
+        plain_git(
+            &fx.r.dir,
+            &["merge-tree", "--write-tree", &head(&fx), &base_sha]
+        ),
+        tree,
+        "the facts are the hook commit's"
+    );
+    let accepted = accepted_lines(&fx);
+    assert_eq!(accepted.len(), 1, "{:?}", journal_lines(&fx));
+    assert!(
+        accepted[0].contains(&format!("\"pushed\":\"{}\"", head(&fx))),
+        "{}",
+        accepted[0]
+    );
 }

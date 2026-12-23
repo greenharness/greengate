@@ -998,11 +998,11 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Pr
                     crate::land_base::Outcome::Behind(facts) => {
                         return refuse_behind(report, facts, launch);
                     }
-                    crate::land_base::Outcome::Go(facts) if facts.skipped.is_some() => {
-                        let why = format!(
-                            "the pre-push hook moved HEAD and {}",
-                            facts.skipped.as_deref().unwrap_or("the check was skipped")
-                        );
+                    crate::land_base::Outcome::Go(crate::land_base::BaseFacts {
+                        skipped: Some(skip),
+                        ..
+                    }) => {
+                        let why = format!("the pre-push hook moved HEAD and {skip}");
                         return refuse_unjudged(report, judged, &why, launch);
                     }
                     crate::land_base::Outcome::Go(facts) => {
@@ -1158,7 +1158,7 @@ fn say_accepted(facts: &crate::land_base::BaseFacts, launch: Launch) {
 /// `next`, and, for a real land, the journal line.
 fn refuse_behind(report: Report, facts: crate::land_base::BaseFacts, launch: Launch) -> Report {
     eprintln!(
-        "{BIN}: land: the branch is {} {}; a merge would refuse it",
+        "{BIN}: land: the branch is {} {}; rebase before landing",
         behind_words(&facts),
         facts.base
     );
@@ -1196,9 +1196,14 @@ fn refuse_unjudged(
         facts.base
     );
     eprintln!("{BIN}: land: nothing was pushed");
+    // Every answer of the check was about the commit judged, not this one.
     facts.trial_merge = None;
     facts.head = report.pushed.clone();
     facts.unread = Some(why.to_string());
+    facts.overlap = None;
+    facts.behind = None;
+    facts.conflicts.clear();
+    facts.carry = crate::land_base::Carry::Unknown;
     refused_behind(report, facts, launch)
 }
 
@@ -1268,7 +1273,9 @@ fn append_journal(line: &str) -> Result<(), String> {
         .append(true)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(file, "{line}").map_err(|e| format!("{}: {e}", path.display()))
+    // One write, so lands from sibling worktrees never interleave a line.
+    file.write_all(format!("{line}\n").as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The refusal of a detached land whose HEAD is no longer the sha it judged.
