@@ -29,3 +29,18 @@ YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
 LWVkMjU1MTkAAABABEnrfBRhlG2Dr0dWcss5YBbq/ihkgdBNWRLg9XcxNDbxFqEwjDg//b
 1EPwsaaRBM1WQNrn51eunxVw+gvGO9AA==
 -----END SSH SIGNATURE-----
+
+greensummit-v2
+tree cf312564f3faaf9212ac18f3b29a44dea93704d0
+gates ci-load-ubuntu
+platform x86_64-linux
+input ci-load-ubuntu aef72ece38abe15ddaf7e4dc7bba16dc1d2afccf
+canon 0f05789470732feb3d9ca2a27cf69bbe3dd62e56
+greengate attest-sign-linux
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgUpKx1QTdCdwZEjcw/MK/JGWqft
+YBCaiDmnUdMyQ1dZAAAAALZ3JlZW5zdW1taXQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No
+LWVkMjU1MTkAAABAh99O9No6P/Qf+VuZjwzt7Wr2hLuwqhKzpDgL/AXQumnm5uOvLksUuy
+mGs0Rkq9yVzSGEWOEydVohNGLkK1EwCQ==
+-----END SSH SIGNATURE-----
