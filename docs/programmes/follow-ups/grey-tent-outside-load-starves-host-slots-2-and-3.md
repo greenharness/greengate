@@ -36,9 +36,9 @@ is the person's decision, put to them as options.
 
 ## Resolution
 
-gist: open the second host slot without the load test unless memory is under pressure; the third slot keeps today's rule.
+gist: recommends opening the second host slot without the load test unless memory is under pressure; the rule change is not yet decided.
 
-decided-by: agent (ADR-0080); reopen: set status = "open" in docs/programmes/follow-ups/grey-tent-outside-load-starves-host-slots-2-and-3.md. The question calls a change of the admission rule the person's decision; this drive took it under ADR-0080, and the options are below. Nothing changes until the build lands.
+This ticket answers the question and lists the options. It does not take the decision: the question reserves a change of the admission rule for the person, and no code changes here.
 
 ### Recommendation
 
@@ -57,7 +57,7 @@ Admit a second holder whenever one slot is held and the ramp has passed, whateve
 
 | Candidate | Lost slot time recovered | Why |
 |---|---|---|
-| CPU share instead of load | the journal cannot say (no CPU field); about none while saturated | at load 316 to 667 the CPU was 82 to 92% busy of 12 threads, above 6 cores, so `busy + reserve < cores` (Phase 2 of the light-lane plan, not built) also refuses |
+| CPU share instead of load | the journal cannot say (no CPU field); about none while saturated | in `top` samples at load 560 to 670 the CPU was 82 to 92% busy of 12 threads, more than 6 cores' worth, so `busy + reserve < cores` (Phase 2 of the light-lane plan, not built) also refuses |
 | Outside heavy commands go through the queue | none directly | it adds waiters and opens no slot; in one 30 s sample, Rust and C builds were 0.66 of the 4.2 cores `ps` could attribute (greengate, relais and greenbelay processes 1.48, claude 0.84, macOS daemons 0.77) |
 | Memory as an input | none | it can only refuse; it is used above as the guard |
 
@@ -70,7 +70,7 @@ Admit a second holder whenever one slot is held and the ramp has passed, whateve
 
 ### Options
 
-1. Floor of 2 with the memory guard (taken).
+1. Floor of 2 with the memory guard (recommended).
 2. Raise the load limit: recovers the shares above (27% under 30, 59% under 100) only with a limit so high that it tests nothing.
 3. CPU admission: record the CPU share for a week first, then decide.
 4. Keep the rule: waits keep ending deferred to CI (234 of 473 on 12-23).
