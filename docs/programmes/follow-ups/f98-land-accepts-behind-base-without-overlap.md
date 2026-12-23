@@ -26,4 +26,4 @@ A merged change to `land` with a test for each case: a behind head with no overl
 
 ## Done when
 
-`land` accepts a clean no-overlap behind head in a test, refuses the other three cases in tests, and the replacing record is merged. The merge-when-green step 1d change is tracked in the skills map (`t34`), not here.
+`land` accepts a clean no-overlap behind head in a test, refuses the other three cases in tests, and the replacing record is merged. The merge-when-green step 1d change is tracked in the skills map (`t35`), not here.
