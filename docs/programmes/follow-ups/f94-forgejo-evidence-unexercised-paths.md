@@ -28,6 +28,8 @@ Each of the three paths has a recorded run with its conclusion and log evidence,
 
 ## Handoff
 
+held: the Forgejo client certificate `~/.config/mtls/daddyshome-client.crt` expired on 2026-12-22 16:22:40 GMT, so no scratch repository can be created; renewing it needs the person's Authelia login (homelab follow-ups t182-renew-daddyshome-client-certificate, `hitl`). Once its Step 4 probe answers 200, from the greengate checkout: `relais programme relaunch follow-ups f94-forgejo-evidence-unexercised-paths`.
+
 2026-12-23, held before any run: the Forgejo client certificate (`~/.config/mtls/daddyshome-client.crt`) expired on 2026-12-22 16:22:40 GMT, and every API call now ends in `HTTP 000`, "certificate expired". Creating the scratch repository, setting its `ATTEST_SIGNING_KEY` secret and deleting it all need that API. The renewal is homelab's `follow-ups/t182-renew-daddyshome-client-certificate` (its Steps 1 to 4 hold the exact commands); the download is behind the person's Authelia login. The internal listener that asks for no certificate was not used: the standing rule is certificate and token both.
 
 Nothing was created on Forgejo, and none of the three paths has run. Relaunch once t182's Step 4 probe answers 200.
