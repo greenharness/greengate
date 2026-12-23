@@ -596,3 +596,28 @@ fn a_release_branch_with_no_ref_is_refused() {
     assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stderr.contains("nosuch"), "{}", ran.stderr);
 }
+
+#[test]
+fn a_release_branch_other_than_the_default_is_the_line() {
+    let fx = ahead();
+    // `ahead` sits on the feature branch, one commit past main.
+    let on_release = plain_git(&fx.r.dir, &["rev-parse", "HEAD"]);
+    plain_git(
+        &fx.r.dir,
+        &["push", "-q", "origin", "HEAD:refs/heads/release"],
+    );
+    plain_git(&fx.r.dir, &["fetch", "-q", "origin"]);
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "release"]);
+    plain_git(&fx.r.dir, &["tag", "v2.0.0", &on_release]);
+    let ran = run(&fx, &["--tag", "v2.0.0"], None);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    plain_git(&fx.r.dir, &["switch", "-q", "main"]);
+    plain_git(
+        &fx.r.dir,
+        &["commit", "-q", "--allow-empty", "-m", "main only"],
+    );
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    plain_git(&fx.r.dir, &["tag", "v2.0.1", "main"]);
+    let off = run(&fx, &["--tag", "v2.0.1"], None);
+    assert_eq!(off.code, 1, "{}{}", off.stdout, off.stderr);
+}

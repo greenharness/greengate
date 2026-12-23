@@ -1566,7 +1566,8 @@ pub(crate) fn resolve_tag(name: &str) -> Result<(Report, String, String), Box<Re
 /// finds nothing for it and a tag is never moved. The line is
 /// `<remote>/<default branch>`, or `greengate.releaseBranch` (`any` turns the
 /// check off). Judged from local refs, so a stale one is refused with a fetch
-/// hint; no ref to judge by passes.
+/// hint. No ref for the default line passes; a configured branch with no ref,
+/// or a history git cannot read, is refused.
 fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, Box<Report>> {
     if !name.starts_with('v') {
         return Ok(report);
@@ -1604,8 +1605,17 @@ fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, B
     let Some((line, verdict)) = crate::land_base::tag_line(remote, &branch, &commit) else {
         return Ok(report);
     };
-    let crate::land_base::TagLine::Off(merge) = verdict else {
-        return Ok(report);
+    let merge = match verdict {
+        crate::land_base::TagLine::On => return Ok(report),
+        crate::land_base::TagLine::Unreadable => {
+            let why = format!("could not read {line}'s history to place {name}");
+            return Err(Box::new(refuse(
+                report,
+                &why,
+                &[&format!("git log --first-parent {line}")],
+            )));
+        }
+        crate::land_base::TagLine::Off(merge) => merge,
     };
     let short = |sha: &str| sha.chars().take(12).collect::<String>();
     let mut next = Vec::new();

@@ -429,6 +429,8 @@ pub(crate) enum TagLine {
     On,
     /// Off the line, and the line's merge whose second parent is the commit.
     Off(Option<String>),
+    /// The line's history could not be read: no verdict.
+    Unreadable,
 }
 
 /// Reads `git log --first-parent --format='%H %P'` of the release line.
@@ -448,8 +450,7 @@ pub(crate) fn tag_line_verdict(log: &str, commit: &str) -> TagLine {
 }
 
 /// The release line `refs/remotes/<remote>/<branch>` of a `v*` tag, judged
-/// from local refs only: `None` when there is no such ref or git cannot read
-/// its history. `branch` is the base (`remote/HEAD`, `main`, `master`) when
+/// from local refs only: `None` when there is no such ref. `branch` is the base (`remote/HEAD`, `main`, `master`) when
 /// empty. Returns the display name too.
 pub(crate) fn tag_line(remote: &str, branch: &str, commit: &str) -> Option<(String, TagLine)> {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -461,11 +462,14 @@ pub(crate) fn tag_line(remote: &str, branch: &str, commit: &str) -> Option<(Stri
         text(&["rev-parse", "--verify", "-q", &refname], deadline)?;
         (format!("{remote}/{branch}"), refname)
     };
-    let log = text(
+    let verdict = match text(
         &["log", "--first-parent", "--format=%H %P", &refname],
         deadline,
-    )?;
-    Some((display, tag_line_verdict(&log, commit)))
+    ) {
+        Some(log) => tag_line_verdict(&log, commit),
+        None => TagLine::Unreadable,
+    };
+    Some((display, verdict))
 }
 
 /// Fetches the base into its remote-tracking ref. `Err` is why it did not.
