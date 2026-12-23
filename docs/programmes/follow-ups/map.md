@@ -105,6 +105,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-23: f97 closed (greengate#846, merged 2026-12-23; unreleased): `land --tag v*` (and `--detach`) refuses a tag off `<remote>/<default>`'s first-parent line, naming the merge commit; `greengate.releaseBranch` overrides, `any` disables. Filed from its leftovers: sugary-cape (afk: the suggested re-tag keeps an annotated tag), fast-ocean (afk: a failed ref lookup in `tag_line` refuses as `Unreadable`, with a test) and sober-newt (afk: a dry run on relais `v0.117.0` names its merge commit, once released).
 
+2026-12-23: grey-tent-outside-load-starves-host-slots-2-and-3 closed (greengate#856, merged 2026-12-23; no code change). Decided-by: agent (ADR-0080): take its recommendation, a floor of 2 holders with a memory guard. Filed exact-plow (afk: build it, with a `git config` off switch), obtuse-zephyr (afk: journal CPU busy share, memory pressure and CPU speed limit in `waits.jsonl`) and tidal-mirror (afk: why `CPU_Speed_Limit` read 51 to 53 on AC power).
+
 ## Not yet specified
 
 (none)
