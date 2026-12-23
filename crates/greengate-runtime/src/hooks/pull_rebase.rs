@@ -371,7 +371,8 @@ pub fn run(
                 warning_sign()
             );
             // A rebase, never a merge: `greengate land` refuses a branch
-            // behind its base (ADR-0029), and a branch behind its base is
+            // behind its base that overlaps or conflicts with it (ADR-0031;
+            // it lands the rest), and a branch behind its base is
             // brought up to date by a rebase, not by merging the base in.
             // `--force` matches land's own `behind-base` next step: step 2
             // returned early for a branch with no upstream, so this branch

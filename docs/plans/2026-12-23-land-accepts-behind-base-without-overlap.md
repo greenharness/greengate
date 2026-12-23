@@ -91,6 +91,23 @@ A branch behind its base used to be refused every time. Now `greengate land` pus
 - Pilot: in a scratch clone with a bare remote, advance `main` with an unrelated file, then `./target/debug/greengate land --json` on a branch behind it: exit 0, the remote branch is HEAD, `trial_merge` set, the journal holds one `behind-base-accepted` line. Then advance `main` on a branch file: exit 1, `behind-base`.
 - `cargo fmt --check`, `cargo clippy -p greengate -p greengate-runtime --all-targets -- -D warnings`, `greentopo check` (or the repository's ADR lint): exit 0.
 
+## Verification results
+
+Observed 2026-12-23 on `0be41061e` plus the working tree.
+
+- `cargo test -p greengate-runtime land_base` → pass expected → passed (with the 7 new unit tests); `cargo test -p greengate-runtime land` → passed.
+- `cargo test -p greengate --test it -- flows::land` → all pass expected → 18 passed after fixing two test fixtures (the hook test's content made a conflict, not an overlap; the gitlink test picked one sha twice). `cargo test -p greengate --test it -- land` → 73 passed.
+- Mutation: `--ignore-submodules=none` removed → `a_gitlink_bumped_on_both_sides_refuses_despite_ignore_submodules` fails expected → failed, and the head was pushed; the sha binding disabled → `a_head_that_moves_after_the_check_is_refused` fails expected → failed, and the head was pushed. Both restored.
+- Pilot, built binary, scratch bare remote, base moved by an unrelated file → exit 0 expected → exit 0, the two lines, remote = HEAD, `trial_merge` set, one `behind-base-accepted` journal line with `base_sha` and `pushed`. Base then edits the branch's file → exit 1 `behind-base` expected → exit 1, `conflicts (1): f.txt`, `overlap: null` (not read on a conflict).
+- `cargo fmt`, `cargo clippy -p greengate -p greengate-runtime --all-targets -- -D warnings`, `cargo check -p greengate-runtime --target x86_64-pc-windows-gnu`, `greentopo check` (151 records, no findings), `relais programme check docs/programmes/follow-ups` → exit 0 each.
+
+## Carried findings, done in implementation
+
+- The skipped re-check and the moved HEAD print their own lines (`the new commit was not checked`, `nothing was pushed`) and never `a merge would refuse it` (tui); both tests assert it.
+- The non-unix read decision is `read_complete`, built for tests on every platform, reading cap + 1, with a unit test (backend, lang:rust).
+- The gitlink test (lang:rust); the hook-retry overlap test asserts the journal (lang:rust); ADR-0031 names the two unjudged-head refusals (architect); the comments citing ADR-0029 cite ADR-0031 (architect).
+- Not done here: holding the merge until skills `t35` (architect, deliberate: the ticket's Done-when requires this merge; t35 is open and unstarted). The release hold and the two-week count go to the fold as a follow-up ticket blocked by `t35` (po, backend).
+
 ## Decision log
 
 - Overlap counts plan files and renames (`--no-renames`), stricter than `carry`'s list: the rule is "no path of the branch", and a missed overlap pushes a head that was not merged by a person. decided-by: agent (ADR-0080).

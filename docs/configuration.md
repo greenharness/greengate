@@ -275,6 +275,33 @@ HEAD and said `push again`, the new HEAD descends from the tip that was read,
 and the first push failed. The hook only brings a strictly-behind branch up to
 date, so the retry lands nothing new; a diverged branch is a refusal.
 
+### A branch behind its base
+
+Before any gate runs, land fetches its base (the first of `<remote>/HEAD`,
+`<remote>/main` and `<remote>/master`) and checks the branch against it
+(ADR-0031). A branch whose base is an ancestor of HEAD goes on with
+`behind: 0`. A branch behind its base goes on only when `git merge-tree` is
+clean and no path changed on the base since the fork point is a path the
+branch changed (plans and both paths of a rename included). Stderr then says
+`the branch is N commits behind origin/main` and
+`trial merge clean (tree <short>), no path overlaps; landing` (`; would land`
+on a dry run), and the JSON carries `behind`, `trial_merge` (the merged tree)
+and `overlap: []`. Once the push is accepted, a line with
+`reason: "behind-base-accepted"`, `trial_merge`, `base_sha` and `pushed` goes
+to `<git-common-dir>/greengate/land-journal.jsonl`.
+
+Every other behind branch is refused, exit 1, `reason: "behind-base"`: a
+conflict (`conflicts`), a path changed on both sides (`overlap`, and a
+`changed on both sides` line), or an answer git did not give in time
+(`overlap: null` when the paths were not read, and a
+`could not judge the trial merge` line). So is an accepted head whose commit
+moved before the push: a HEAD that moved after the check, or a commit the
+pre-push hook made that the re-check could not judge. `next` holds the rebase
+and the re-land. When the fetch fails, or there is no base, the check is
+skipped with one line (`base_check: "skipped"`) and the land goes on. A
+semantic conflict between two different files is not caught here; CI on the
+default branch is the net.
+
 The push has no deadline of its own, because its hook runs the whole gate.
 Without a terminal it runs with the no-prompt environment, which bounds the
 network legs only; a custom ssh command, a credential helper or an
