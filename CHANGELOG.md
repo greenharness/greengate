@@ -8,7 +8,48 @@ missing here.
 
 ## Unreleased
 
+## v6.25.0
+
 `greengate land --tag v<x>` (and `--detach`) now refuses a `v*` tag whose commit is not on the default branch's first-parent line, naming the merge commit to tag instead; `greengate.releaseBranch` names another release line, or `any` turns the check off.
+
+- The GitHub CI templates skip, on a push to `main` in `maintenance` mode,
+  the checks the merged pull request passed on the same tree, and sign them
+  (ADR-0110). The suite job now needs `actions: read`, `checks: read` and
+  `pull-requests: read`. greengate's own CI does the same per leg.
+
+- `greengate ship` no longer exits 12 `conflicting` at its first read on a
+  pull request Forgejo is still re-testing: it reads it up to 3 times, about
+  5 s then 7.5 s apart. A real conflict is reported about 12.5 s later, unless
+  GitHub already reads it `DIRTY`.
+
+- The `sign evidence` CI block parses in bash again: the apostrophe in its
+  `GATE` hint made it a syntax error with `GATE` set, and garbled the hint with
+  it unset (never in a release). Re-run `greengate ci-snippets` on a copy taken from `main`.
+
+- The go CI templates' format step now fails when `gofmt` is missing or cannot
+  run; it passed before. If you copied a go template, replace the step's command
+  with `out=$(gofmt -l .) && test -z "$out"`. A `.go` file that `gofmt` cannot
+  parse, a fixture under `testdata/` included, now fails the step too.
+
+- A command run by `greengate slot run --detach` no longer sees
+  `GREENGATE_SLOT_DETACHED`. A `slot run` inside it that queues on its own now
+  waits to its own `--wait` instead of ending on the detached worker's stall
+  window. It also follows the foreground rules: a `--wait` above 570 s now exits
+  2, even under a held slot.
+
+- `greengate ship` waits up to 300 s for a Forgejo merge instead of hanging up
+  after 25 s, which made Forgejo abort the merge and could leave the pull
+  request answering 405. Give the call a 600 s timeout whatever `--wait` is. On
+  Forgejo, checks that turn green after about 240 s now end exit 75 with the
+  `rerun:` command, which merges at once.
+
+- `greengate land` now lands a branch behind its base when `git merge-tree` is
+  clean and the base changed no path the branch changed since the fork point
+  (ADR-0031). It says so on stderr, the JSON carries `trial_merge`, `base_sha`
+  and `overlap`, and the land journal records a `behind-base-accepted` line
+  once the push is accepted. A conflict, an overlap or an answer git did not
+  give still refuses with `behind-base`, now naming the overlapping paths or
+  the missing answer.
 
 ## v6.24.0
 
