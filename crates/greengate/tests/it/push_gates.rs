@@ -1028,6 +1028,8 @@ fn a_branch_record_does_not_answer_for_a_release_tag() {
 fn land_tag_runs_release_audits_on_the_tagged_commit_and_blocks_a_vulnerability() {
     let (fx, bin, log) = audit_fixture();
     fx.r.git(&["tag", "v1.0.0"]);
+    // These tests tag a feature branch; the release-line check has its own.
+    fx.r.git(&["config", "greengate.releaseBranch", "any"]);
     std::fs::write(fx.r.path(".git/VULN"), "").expect("mark");
     let ran = crate::land::land_with(&fx, &["--tag", "v1.0.0"], Some(&bin));
     assert_eq!(
@@ -1052,6 +1054,7 @@ fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
     fx.r.stage("later.md", "after the tag\n");
     fx.r.commit("docs: after");
     fx.r.git(&["tag", "v1.0.0", &tagged]);
+    fx.r.git(&["config", "greengate.releaseBranch", "any"]);
     // A dry run reads nothing from the network and pushes nothing: it would
     // land, it did not.
     let dry = crate::land::land_with(&fx, &["--tag", "v1.0.0", "--dry-run", "--json"], Some(&bin));

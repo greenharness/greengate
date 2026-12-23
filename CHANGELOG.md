@@ -8,6 +8,8 @@ missing here.
 
 ## Unreleased
 
+`greengate land --tag v<x>` (and `--detach`) now refuses a `v*` tag whose commit is not on the default branch's first-parent line, naming the merge commit to tag instead; `greengate.releaseBranch` names another release line, or `any` turns the check off.
+
 ## v6.24.0
 
 The CI templates no longer float the tools they install: `govulncheck` is

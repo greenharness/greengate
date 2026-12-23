@@ -403,6 +403,7 @@ fn a_dry_run_cannot_be_detached_and_wait_stands_alone() {
 fn an_annotated_tag_lands_detached() {
     let fx = ahead();
     plain_git(&fx.r.dir, &["tag", "-a", "v9", "-m", "release v9"]);
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "any"]);
     let launched = run(&fx, &["--detach", "--json", "--tag", "v9"], None);
     assert_eq!(launched.code, 0, "{}", launched.stderr);
     let waited = wait_for(&fx, &receipt_of(&launched));
@@ -508,4 +509,115 @@ fn the_foreground_json_keeps_its_keys() {
         at += found;
     }
     assert!(!ran.stdout.contains("\"judged\""), "{}", ran.stdout);
+}
+
+/// A repository whose `origin/main` has a merged PR: the PR's branch commit
+/// and the merge commit on main.
+fn merged_pr(fx: &Fx) -> (String, String) {
+    let branch_commit = plain_git(&fx.r.dir, &["rev-parse", "HEAD"]);
+    plain_git(&fx.r.dir, &["switch", "-q", "main"]);
+    plain_git(
+        &fx.r.dir,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge pull request #1",
+            &branch_commit,
+        ],
+    );
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    let merge = plain_git(&fx.r.dir, &["rev-parse", "HEAD"]);
+    (branch_commit, merge)
+}
+
+#[test]
+fn a_tag_on_a_pr_branch_commit_is_refused_naming_the_merge_commit() {
+    let fx = ahead();
+    let (branch_commit, merge) = merged_pr(&fx);
+    plain_git(&fx.r.dir, &["tag", "v1.2.3", &branch_commit]);
+    let foreground = run(&fx, &["--tag", "v1.2.3"], None);
+    assert_eq!(
+        foreground.code, 1,
+        "{}{}",
+        foreground.stdout, foreground.stderr
+    );
+    assert!(
+        foreground.stderr.contains(&merge[..12]),
+        "{}",
+        foreground.stderr
+    );
+    let launched = run(&fx, &["--detach", "--json", "--tag", "v1.2.3"], None);
+    assert_eq!(launched.code, 0, "{}", launched.stderr);
+    let waited = wait_for(&fx, &receipt_of(&launched));
+    assert_eq!(waited.code, 1, "{}{}", waited.stdout, waited.stderr);
+    let body = receipt_text(&receipt_of(&launched));
+    assert_eq!(receipt_field(&body, "status"), "refused", "{body}");
+    let log = std::fs::read_to_string(receipt_field(&body, "log")).expect("worker log");
+    assert!(log.contains(&merge[..12]), "the log names the merge: {log}");
+    let remote = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "refs/tags/v1.2.3"])
+        .current_dir(&fx.bare)
+        .output()
+        .expect("git");
+    assert!(!remote.status.success(), "nothing pushed");
+}
+
+#[test]
+fn a_tag_on_the_merge_commit_or_on_a_direct_push_lands() {
+    let fx = ahead();
+    let (_branch_commit, merge) = merged_pr(&fx);
+    plain_git(&fx.r.dir, &["tag", "v1.2.3", &merge]);
+    let ran = run(&fx, &["--tag", "v1.2.3"], None);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    plain_git(&fx.r.dir, &["tag", "v1.0.0", "main~1"]);
+    let direct = run(&fx, &["--tag", "v1.0.0"], None);
+    assert_eq!(direct.code, 0, "{}{}", direct.stdout, direct.stderr);
+}
+
+#[test]
+fn the_release_branch_override_lets_an_off_line_tag_land() {
+    let fx = ahead();
+    let (branch_commit, _merge) = merged_pr(&fx);
+    plain_git(&fx.r.dir, &["tag", "v1.2.3", &branch_commit]);
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "any"]);
+    let ran = run(&fx, &["--tag", "v1.2.3"], None);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+}
+
+#[test]
+fn a_release_branch_with_no_ref_is_refused() {
+    let fx = ahead();
+    let (branch_commit, _merge) = merged_pr(&fx);
+    plain_git(&fx.r.dir, &["tag", "v1.2.3", &branch_commit]);
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "nosuch"]);
+    let ran = run(&fx, &["--tag", "v1.2.3"], None);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stderr.contains("nosuch"), "{}", ran.stderr);
+}
+
+#[test]
+fn a_release_branch_other_than_the_default_is_the_line() {
+    let fx = ahead();
+    // `ahead` sits on the feature branch, one commit past main.
+    let on_release = plain_git(&fx.r.dir, &["rev-parse", "HEAD"]);
+    plain_git(
+        &fx.r.dir,
+        &["push", "-q", "origin", "HEAD:refs/heads/release"],
+    );
+    plain_git(&fx.r.dir, &["fetch", "-q", "origin"]);
+    plain_git(&fx.r.dir, &["config", "greengate.releaseBranch", "release"]);
+    plain_git(&fx.r.dir, &["tag", "v2.0.0", &on_release]);
+    let ran = run(&fx, &["--tag", "v2.0.0"], None);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    plain_git(&fx.r.dir, &["switch", "-q", "main"]);
+    plain_git(
+        &fx.r.dir,
+        &["commit", "-q", "--allow-empty", "-m", "main only"],
+    );
+    plain_git(&fx.r.dir, &["push", "-q", "origin", "main"]);
+    plain_git(&fx.r.dir, &["tag", "v2.0.1", "main"]);
+    let off = run(&fx, &["--tag", "v2.0.1"], None);
+    assert_eq!(off.code, 1, "{}{}", off.stdout, off.stderr);
 }
