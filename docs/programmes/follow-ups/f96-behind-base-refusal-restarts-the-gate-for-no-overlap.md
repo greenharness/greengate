@@ -19,6 +19,8 @@ How many rounds does a typical PR take, and which fix removes the rounds that pr
 
 ## Look at
 
+- `docs/plans/2026-12-18-land-refuses-branch-behind-base.md` (active): the refusal this ticket measures. Its Phase 3 removes the `--force` re-land after a rebase, and its Non-goals leave `ship` and `merge-when-green` unchanged, so option (a) is new ground for both. Build on that plan; do not reopen its refusal.
+- `docs/plans/2026-12-22-main-reuses-pr-legs.md`, Stock option: GitHub's merge queue needs a paid plan on private repositories, which bounds option (c).
 - The `behind-base` refusal in `greengate land` (`reason: "behind-base"`, `carry`, `carry_files`).
 - Step 1d in `~/.claude/skills/merge-when-green/SKILL.md` and the `greengate ship` pre-check.
 - The land receipts for greenrack#406: `.git/worktrees/greenrack-wt-map-attrs/greengate/land/` in `/Users/fredericrous/Developer/Perso/greenrack` (they go when the worktree is swept; the rounds are recorded here).
