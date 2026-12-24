@@ -1439,26 +1439,75 @@ fn source_label(source: greenharness_slots::host::Source, key: &str, env: &str) 
     }
 }
 
+/// `host second slot: off (<source>)`: the switch with its own source, said
+/// only when it changed the sizing.
+fn second_slot_off_line(
+    sizing: Option<greenharness_slots::Sizing>,
+    off: Option<greenharness_slots::host::OffBy>,
+) -> Option<String> {
+    use greenharness_slots::host::{OffBy, Source, SECOND_SLOT_ENV, SECOND_SLOT_KEY};
+    if sizing != Some(greenharness_slots::Sizing::AutoLoad) {
+        return None;
+    }
+    let source = match off? {
+        OffBy::Env => Source::Env,
+        OffBy::Global => Source::Global,
+        OffBy::System => Source::System,
+    };
+    Some(format!(
+        "host second slot: off ({})",
+        source_label(source, SECOND_SLOT_KEY, SECOND_SLOT_ENV)
+    ))
+}
+
+/// The line `slots` puts under its header about the floor of 2: that it is
+/// off, or, while it is on, a memory pressure that shuts it.
+fn second_slot_line(
+    sizing: greenharness_slots::Sizing,
+    off: Option<greenharness_slots::host::OffBy>,
+    memory: Option<greenharness_slots::MemoryPressure>,
+) -> Option<String> {
+    use greenharness_slots::{MemoryPressure, Sizing};
+    match sizing {
+        Sizing::Auto => match memory {
+            Some(MemoryPressure::Normal) => None,
+            level => Some(format!(
+                "memory pressure: {}",
+                level.map_or("unreadable", MemoryPressure::name)
+            )),
+        },
+        Sizing::AutoLoad => second_slot_off_line(Some(sizing), off),
+        Sizing::Fixed(_) => None,
+    }
+}
+
 /// The host sizing lines `doctor` prints, one per key so each fits in 80
 /// columns: the core count and the slot count, each with the source that set
-/// it. Any warning about either key is printed separately, once, by
-/// `host_slots::host_sizing`.
+/// it, then the second-slot switch when it is off. Any warning about a key is
+/// printed separately, once, by `host_slots::host_sizing`.
 pub fn doctor_line() -> String {
     use greenharness_slots::host::{CORES_ENV, CORES_KEY, SLOTS_ENV, SLOTS_KEY};
     let settings = crate::config::Settings::default();
     let host = crate::host_slots::host_sizing(&settings);
     let slots = match host.slots.value {
         None => "off".to_string(),
-        Some(greenharness_slots::Sizing::Auto) => "auto".to_string(),
+        Some(greenharness_slots::Sizing::Auto | greenharness_slots::Sizing::AutoLoad) => {
+            "auto".to_string()
+        }
         Some(greenharness_slots::Sizing::Fixed(n)) => n.to_string(),
     };
-    format!(
+    let mut lines = format!(
         "host cores: {}, {} threads ({})\nhost slots: {slots} ({})",
         host.cores.value,
         greenharness_slots::logical_cores(),
         source_label(host.cores.source, CORES_KEY, CORES_ENV),
         source_label(host.slots.source, SLOTS_KEY, SLOTS_ENV),
-    )
+    );
+    if let Some(line) = second_slot_off_line(host.slots.value, host.second_slot_off) {
+        lines.push('\n');
+        lines.push_str(&line);
+    }
+    lines
 }
 
 pub fn slots_command(args: &[OsString]) -> i32 {
@@ -1526,7 +1575,7 @@ pub fn slots_command(args: &[OsString]) -> i32 {
         openers_of(&files, std::process::id(), OPENERS_BUDGET, &mut run_capped)
     };
     let mode = match sizing {
-        greenharness_slots::Sizing::Auto => format!(
+        greenharness_slots::Sizing::Auto | greenharness_slots::Sizing::AutoLoad => format!(
             "auto: load {}, {}",
             greenharness_slots::load1().map_or("?".to_string(), |l| format!("{l:.1}")),
             cores_phrase(
@@ -1557,6 +1606,13 @@ pub fn slots_command(args: &[OsString]) -> i32 {
         return 0;
     }
     println!("host slots: {held} of {} held ({mode})", status.cap);
+    if let Some(line) = second_slot_line(
+        sizing,
+        host.second_slot_off,
+        greenharness_slots::memory_pressure(),
+    ) {
+        println!("{line}");
+    }
     if !status.complete {
         println!("incomplete: admission lock busy; unrecorded holds not counted; retry shortly");
     }

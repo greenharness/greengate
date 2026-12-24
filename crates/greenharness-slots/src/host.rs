@@ -1,4 +1,5 @@
-//! The two host sizing keys, resolved once for every client (ADR-0021).
+//! The host sizing keys and switches, resolved once for every client
+//! (ADR-0021).
 //! `resolve` is pure: the environment, the `git config --show-scope` rows and
 //! the detected core count are passed in, and it returns the values, where
 //! each came from, and the warnings. The caller prints the warnings, so this
@@ -27,6 +28,11 @@ pub const SLOTS_ENV: &str = "GREENGATE_HOST_SLOTS";
 /// environment name. The environment can only turn promotion off.
 pub const PROMOTE_KEY: &str = "greengate.hostPromote";
 pub const PROMOTE_ENV: &str = "GREENGATE_HOST_PROMOTE";
+
+/// The git key for the floor of 2 under automatic sizing (`0` off, `1` or
+/// unset on), and its environment name. The environment can only turn it off.
+pub const SECOND_SLOT_KEY: &str = "greengate.hostSecondSlot";
+pub const SECOND_SLOT_ENV: &str = "GREENGATE_HOST_SECOND_SLOT";
 
 /// Accepted range of the core count.
 pub const CORES_RANGE: RangeInclusive<i64> = 1..=1024;
@@ -97,12 +103,15 @@ pub struct Resolved<T> {
     pub source: Source,
 }
 
-/// Both host sizing keys, resolved.
+/// The host sizing keys and the second-slot switch, resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSizing {
     pub cores: Resolved<u32>,
     /// The slot sizing; `None` when `greengate.hostSlots 0` turns slots off.
     pub slots: Resolved<Option<Sizing>>,
+    /// What turned the floor of 2 off, or `None` when it is on. It changes
+    /// `slots` only under automatic sizing, to [`Sizing::AutoLoad`].
+    pub second_slot_off: Option<OffBy>,
     /// Problems found while resolving, each with the fix for its source.
     pub warnings: Vec<String>,
 }
@@ -128,7 +137,7 @@ pub fn choose_cores(physical: Option<u32>, logical: u32) -> Resolved<u32> {
     }
 }
 
-/// Resolve both keys from the environment `env`, the git `rows`, and the
+/// Resolve the keys and the switch from the environment `env`, the git `rows`, and the
 /// `detected` core count.
 pub fn resolve(
     env: impl Fn(&str) -> Option<String>,
@@ -151,6 +160,7 @@ pub fn resolve(
         },
         None => detected,
     };
+    let (second_slot_off, switch_warnings) = resolve_switch(&SECOND_SLOT_SWITCH, &env, Some(rows));
     let slots = match slots {
         Some(Resolved { value: 0, source }) => Resolved {
             value: None,
@@ -161,14 +171,22 @@ pub fn resolve(
             source,
         },
         None => Resolved {
-            value: Some(Sizing::Auto),
+            value: Some(match second_slot_off {
+                None => Sizing::Auto,
+                Some(_) => Sizing::AutoLoad,
+            }),
             source: Source::Detected,
         },
     };
     HostSizing {
         cores,
         slots,
-        warnings: cores_warnings.into_iter().chain(slots_warnings).collect(),
+        second_slot_off,
+        warnings: cores_warnings
+            .into_iter()
+            .chain(slots_warnings)
+            .chain(switch_warnings)
+            .collect(),
     }
 }
 
@@ -266,14 +284,14 @@ pub fn parse_rows(text: &str) -> Vec<Row> {
 /// The arguments of the one git call that lists the host keys.
 pub const GIT_ARGS: [&str; 4] = ["config", "--show-scope", "--get-regexp", r"^greengate\."];
 
-/// Which setting turned slot promotion off.
+/// Which setting turned a host switch off: slot promotion, or the floor of 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffBy {
-    /// `GREENGATE_HOST_PROMOTE=0`, for one process.
+    /// The switch's environment variable at `0`, for one process.
     Env,
-    /// `git config --global greengate.hostPromote 0`.
+    /// The switch's key at `0` in `git config --global`.
     Global,
-    /// `git config --system greengate.hostPromote 0`.
+    /// The switch's key at `0` in `git config --system`.
     System,
 }
 
@@ -296,6 +314,38 @@ impl OffBy {
     }
 }
 
+/// One on/off host switch: its names, and the words its warnings use.
+struct Switch {
+    key: &'static str,
+    env: &'static str,
+    /// The key's short name, when git cannot list scopes.
+    short: &'static str,
+    /// What an invalid git value leaves as it was.
+    stays_on: &'static str,
+    /// What the environment's `1` cannot do over a host `0`.
+    one_cannot: &'static str,
+    /// What only an environment `0` does.
+    zero_does: &'static str,
+}
+
+const PROMOTE_SWITCH: Switch = Switch {
+    key: PROMOTE_KEY,
+    env: PROMOTE_ENV,
+    short: "hostPromote",
+    stays_on: "promotion stays on",
+    one_cannot: "does not turn promotion back on",
+    zero_does: "only 0 turns promotion off",
+};
+
+const SECOND_SLOT_SWITCH: Switch = Switch {
+    key: SECOND_SLOT_KEY,
+    env: SECOND_SLOT_ENV,
+    short: "hostSecondSlot",
+    stays_on: "second slot stays on",
+    one_cannot: "does not turn it back on",
+    zero_does: "only 0 turns it off",
+};
+
 /// Whether `slot promote` may move jobs: `None` when promotion is on, else
 /// what turned it off. `GREENGATE_HOST_PROMOTE=0` turns it off for one
 /// process; else the last `global` or `system` row of [`PROMOTE_KEY`] turns it
@@ -309,24 +359,40 @@ pub fn resolve_promote(
     env: impl Fn(&str) -> Option<String>,
     rows: Option<&[Row]>,
 ) -> (Option<OffBy>, Vec<String>) {
+    resolve_switch(&PROMOTE_SWITCH, &env, rows)
+}
+
+/// The rule every host switch follows, as [`resolve_promote`] tells it.
+fn resolve_switch(
+    switch: &Switch,
+    env: &impl Fn(&str) -> Option<String>,
+    rows: Option<&[Row]>,
+) -> (Option<OffBy>, Vec<String>) {
+    let Switch {
+        key,
+        env: env_name,
+        short,
+        stays_on,
+        one_cannot,
+        zero_does,
+    } = *switch;
     let mut warnings = Vec::new();
     let mut git_off = None;
     match rows {
-        None => warnings.push(
-            "git cannot list config scopes: hostPromote is not read\n  \
+        None => warnings.push(format!(
+            "git cannot list config scopes: {short} is not read\n  \
              Fix: check that git runs (git config --global --list)"
-                .to_string(),
-        ),
+        )),
         Some(rows) => {
-            let wanted = PROMOTE_KEY.to_ascii_lowercase();
+            let wanted = key.to_ascii_lowercase();
             let host = rows
                 .iter()
                 .rev()
                 .find(|(scope, k, _)| *k == wanted && (scope == "global" || scope == "system"));
             if host.is_none() && rows.iter().any(|(_, k, _)| *k == wanted) {
                 warnings.push(format!(
-                    "{PROMOTE_KEY} in a repository is ignored\n  \
-                     Fix: git config --global {PROMOTE_KEY} 0"
+                    "{key} in a repository is ignored\n  \
+                     Fix: git config --global {key} 0"
                 ));
             }
             if let Some((scope, _, raw)) = host {
@@ -339,29 +405,29 @@ pub fn resolve_promote(
                     "0" => git_off = Some(by),
                     "1" => {}
                     other => warnings.push(format!(
-                        "{PROMOTE_KEY} is {other:?}: promotion stays on\n  \
-                         Fix: git config {} {PROMOTE_KEY} 0",
+                        "{key} is {other:?}: {stays_on}\n  \
+                         Fix: git config {} {key} 0",
                         by.git_flag()
                     )),
                 }
             }
         }
     }
-    if let Some(raw) = env(PROMOTE_ENV).filter(|v| !v.trim().is_empty()) {
+    if let Some(raw) = env(env_name).filter(|v| !v.trim().is_empty()) {
         match raw.trim() {
             "0" => return (Some(OffBy::Env), warnings),
             "1" => {
                 if let Some(by) = git_off {
                     warnings.push(format!(
-                        "{PROMOTE_ENV}=1 does not turn promotion back on\n  \
-                         Fix: git config {} --unset {PROMOTE_KEY}",
+                        "{env_name}=1 {one_cannot}\n  \
+                         Fix: git config {} --unset {key}",
                         by.git_flag()
                     ));
                 }
             }
             other => warnings.push(format!(
-                "{PROMOTE_ENV} is {other:?}; only 0 turns promotion off\n  \
-                 Fix: unset {PROMOTE_ENV}"
+                "{env_name} is {other:?}; {zero_does}\n  \
+                 Fix: unset {env_name}"
             )),
         }
     }
@@ -389,7 +455,7 @@ fn git_rows() -> Option<&'static [Row]> {
     .as_deref()
 }
 
-/// Both keys, resolved from this process's environment and one cached git
+/// [`resolve`] from this process's environment and one cached git
 /// call, against the `detected` core count (`crate::detect_cores()`).
 pub fn from_host(detected: Resolved<u32>) -> HostSizing {
     let rows = git_rows();
@@ -695,6 +761,85 @@ mod tests {
         ];
         for (_, warnings) in cases {
             for line in printed(&warnings) {
+                assert!(line.chars().count() <= 80, "{line:?}");
+            }
+        }
+    }
+
+    /// The sizing, what turned the floor of 2 off and the warning count, for
+    /// an environment value and git rows.
+    fn second_slot(env: Option<&str>, rows: &[Row]) -> (Option<Sizing>, Option<OffBy>, usize) {
+        let env = |n: &str| env.filter(|_| n == SECOND_SLOT_ENV).map(str::to_string);
+        let s = resolve(env, rows, SIX);
+        (s.slots.value, s.second_slot_off, s.warnings.len())
+    }
+
+    #[test]
+    fn the_second_slot_is_on_unless_something_turns_it_off() {
+        let on = (Some(Sizing::Auto), None, 0);
+        assert_eq!(second_slot(None, &[]), on);
+        assert_eq!(second_slot(Some("1"), &[]), on);
+        let one = [row("global", SECOND_SLOT_KEY, "1")];
+        assert_eq!(second_slot(None, &one), on);
+        for (env, scope, by) in [
+            (Some("0"), None, OffBy::Env),
+            (None, Some("global"), OffBy::Global),
+            (None, Some("system"), OffBy::System),
+        ] {
+            let rows: Vec<Row> = scope
+                .map(|scope| row(scope, SECOND_SLOT_KEY, "0"))
+                .into_iter()
+                .collect();
+            let off = (Some(Sizing::AutoLoad), Some(by), 0);
+            assert_eq!(second_slot(env, &rows), off);
+        }
+    }
+
+    #[test]
+    fn an_environment_one_never_undoes_a_host_zero_for_the_second_slot() {
+        let rows = [row("global", SECOND_SLOT_KEY, "0")];
+        let still_off = (Some(Sizing::AutoLoad), Some(OffBy::Global), 1);
+        assert_eq!(second_slot(Some("1"), &rows), still_off);
+    }
+
+    #[test]
+    fn a_repository_or_invalid_second_slot_value_is_warned_about() {
+        let on = (Some(Sizing::Auto), None, 1);
+        let repository = [row("local", SECOND_SLOT_KEY, "0")];
+        assert_eq!(second_slot(None, &repository), on);
+        let invalid = [row("global", SECOND_SLOT_KEY, "2")];
+        assert_eq!(second_slot(None, &invalid), on);
+        assert_eq!(second_slot(Some("2"), &[]), on);
+    }
+
+    #[test]
+    fn fixed_slots_stay_fixed_beside_the_second_slot_switch() {
+        let rows = [
+            row("global", SLOTS_KEY, "3"),
+            row("global", SECOND_SLOT_KEY, "0"),
+        ];
+        let s = resolve(no_env, &rows, SIX);
+        let fixed = Resolved {
+            value: Some(Sizing::Fixed(3)),
+            source: Source::Global,
+        };
+        assert_eq!(s.slots, fixed);
+        assert_eq!(s.second_slot_off, Some(OffBy::Global));
+    }
+
+    #[test]
+    fn every_second_slot_warning_fits_eighty_columns_as_printed() {
+        let zero = [row("system", SECOND_SLOT_KEY, "0")];
+        let env_of = |v: &'static str| move |k: &str| (k == SECOND_SLOT_ENV).then(|| v.to_string());
+        let cases = [
+            resolve(no_env, &[row("local", SECOND_SLOT_KEY, "0")], SIX),
+            resolve(no_env, &[row("global", SECOND_SLOT_KEY, "false")], SIX),
+            resolve(env_of("off"), &[], SIX),
+            resolve(env_of("1"), &zero, SIX),
+        ];
+        for sizing in cases {
+            assert!(!sizing.warnings.is_empty());
+            for line in printed(&sizing.warnings) {
                 assert!(line.chars().count() <= 80, "{line:?}");
             }
         }

@@ -34,9 +34,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod display;
 pub mod host;
 mod marker;
+mod memory;
 mod reorder;
 
 pub use display::is_invisible_format;
+pub use memory::{memory_pressure, MemoryPressure};
 
 pub use marker::{
     held_marker, held_marker_in, held_value, refused_line, refused_line_with, Marker, MarkerLog,
@@ -89,9 +91,13 @@ pub fn held_in_process() -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sizing {
     /// `greengate.hostSlots` unset: at most `max(1, cores/2)`; a free slot is
-    /// taken only while the one-minute load is below the core count, at most
-    /// one new holder per [`RAMP`].
+    /// taken only while the one-minute load is below [`load_limit`], at most
+    /// one new holder per [`RAMP`]. A second slot is also taken whatever the
+    /// load says, after the ramp, while memory pressure reads normal.
     Auto,
+    /// Automatic, every further slot takes the load test: [`Sizing::Auto`]
+    /// with the floor of 2 turned off (`greengate.hostSecondSlot 0`).
+    AutoLoad,
     /// `greengate.hostSlots N`: exactly N, no load test, no ramp.
     Fixed(u32),
 }
@@ -106,7 +112,7 @@ impl Sizing {
     /// admission reads, so the cap and the load test see the same machine.
     pub fn cap_for(self, cores: u32) -> u32 {
         match self {
-            Sizing::Auto => (cores / 2).max(1),
+            Sizing::Auto | Sizing::AutoLoad => (cores / 2).max(1),
             Sizing::Fixed(n) => n.max(1),
         }
     }
@@ -137,6 +143,14 @@ pub fn detect_cores() -> host::Resolved<u32> {
 /// The physical core count the OS reports, if it reports one.
 #[cfg(target_os = "macos")]
 fn physical_cores_os() -> Option<u32> {
+    sysctl_i32("hw.physicalcpu")
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+}
+
+/// One integer the macOS kernel reports by name, or `None` when it does not.
+#[cfg(target_os = "macos")]
+fn sysctl_i32(name: &str) -> Option<i32> {
     use std::ffi::{c_char, c_void, CString};
     extern "C" {
         fn sysctlbyname(
@@ -147,7 +161,7 @@ fn physical_cores_os() -> Option<u32> {
             newlen: usize,
         ) -> i32;
     }
-    let name = CString::new("hw.physicalcpu").ok()?;
+    let name = CString::new(name).ok()?;
     let mut value: i32 = 0;
     let mut len = std::mem::size_of::<i32>();
     // SAFETY: `name` is a valid NUL-terminated string; `value` and `len` are
@@ -161,7 +175,7 @@ fn physical_cores_os() -> Option<u32> {
             0,
         )
     };
-    (rc == 0 && value > 0).then(|| u32::try_from(value).unwrap_or(u32::MAX))
+    (rc == 0).then_some(value)
 }
 
 /// The physical core count from sysfs first (one `core_cpus_list` per CPU),
@@ -703,11 +717,20 @@ pub enum WaitReason {
     },
     /// A slot is free, but a holder was admitted under a minute ago.
     Ramp,
+    /// The second slot is free, the load is at or above the limit, and only
+    /// memory pressure keeps the floor of 2 from taking it.
+    Memory {
+        pressure: MemoryPressure,
+        load_tenths: u32,
+        cores: u32,
+        holder_jobs: u32,
+    },
 }
 
 impl WaitReason {
     /// `load 31.0 >= 14 (6 cores + 4×2 holder jobs)`, `slots full 3/3`,
-    /// `2 ahead`, `ramp`.
+    /// `2 ahead`, `one new holder per minute`,
+    /// `memory pressure warning, load 31.0 >= 14`.
     pub fn describe(&self) -> String {
         match self {
             WaitReason::Behind { ahead } => format!("{ahead} ahead"),
@@ -723,6 +746,18 @@ impl WaitReason {
                 load_limit(*cores, *holder_jobs)
             ),
             WaitReason::Ramp => "one new holder per minute".to_string(),
+            WaitReason::Memory {
+                pressure,
+                load_tenths,
+                cores,
+                holder_jobs,
+            } => format!(
+                "memory pressure {}, load {}.{} >= {}",
+                pressure.name(),
+                load_tenths / 10,
+                load_tenths % 10,
+                load_limit(*cores, *holder_jobs)
+            ),
         }
     }
 }
@@ -730,20 +765,22 @@ impl WaitReason {
 /// Milliseconds a waiter spent under each [`WaitReason`] before its grant:
 /// the time between one non-admitting poll and the next belongs to the reason
 /// the first of them gave, and the time from the last one to the grant too.
-/// The journal's `"behind_ms"`, `"full_ms"`, `"load_ms"` and `"ramp_ms"`.
+/// The journal's `"behind_ms"`, `"full_ms"`, `"load_ms"`, `"ramp_ms"` and
+/// `"memory_ms"`.
 ///
 /// The caller sets the gap between polls, and the whole gap is charged to the
 /// reason the earlier poll gave: a waiter re-polled after other work, or
 /// after a laptop's sleep, charges that stretch to one reason. The wait loops
 /// (`wait_in_line` and its variants) poll every 200 ms. A poll the admission
 /// lock refused, and the time before the first poll, are charged to none, so
-/// the four can add up to less than `waited_ms`.
+/// the five can add up to less than `waited_ms`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WaitedBy {
     pub behind: u64,
     pub full: u64,
     pub load: u64,
     pub ramp: u64,
+    pub memory: u64,
 }
 
 impl WaitedBy {
@@ -753,12 +790,13 @@ impl WaitedBy {
             WaitReason::SlotsFull { .. } => &mut self.full,
             WaitReason::Load { .. } => &mut self.load,
             WaitReason::Ramp => &mut self.ramp,
+            WaitReason::Memory { .. } => &mut self.memory,
         };
         *slot = slot.saturating_add(ms);
     }
 
-    /// The reason that took the most time: `behind`, `full`, `load` or
-    /// `ramp`, and `none` when the waiter never waited. A tie goes to the
+    /// The reason that took the most time: `behind`, `full`, `load`, `ramp`
+    /// or `memory`, and `none` when the waiter never waited. A tie goes to the
     /// first in that order.
     pub fn dominant(&self) -> &'static str {
         let parts = [
@@ -766,6 +804,7 @@ impl WaitedBy {
             ("full", self.full),
             ("load", self.load),
             ("ramp", self.ramp),
+            ("memory", self.memory),
         ];
         parts
             .into_iter()
@@ -788,12 +827,15 @@ pub enum Poll {
 /// What the world looks like to one admission decision: the seam the tests
 /// drive instead of the real load and clock.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Probe {
     pub load1: Option<f64>,
     pub cores: u32,
     pub now_ms: u128,
     /// Slots the asking process already holds ([`held_in_process`]).
     pub own_held: usize,
+    /// [`memory_pressure`]; `None` keeps the floor of 2 shut.
+    pub memory: Option<MemoryPressure>,
 }
 
 impl Probe {
@@ -803,6 +845,7 @@ impl Probe {
             cores: cores(),
             now_ms: now_ms(),
             own_held: held_in_process(),
+            memory: memory_pressure(),
         }
     }
 }
@@ -969,25 +1012,32 @@ impl Waiter {
             held_jobs(&self.dir, &held, parallelism(1, probe.cores, cap))
         };
         let limit = f64::from(load_limit(probe.cores, holder_jobs));
-        let admit = position == 0 && free.len() >= weight && {
-            let floor = held.is_empty();
-            match self.sizing {
+        let below = probe.load1.map_or(true, |l| l < limit);
+        // The floor of 2 (ADR-0022): whether this sizing has it and this
+        // grant makes at most two held slots.
+        let second_slot = self.sizing == Sizing::Auto && held.len() + weight <= 2;
+        let admit = position == 0
+            && free.len() >= weight
+            && match self.sizing {
                 Sizing::Fixed(_) => true,
-                Sizing::Auto => {
-                    floor || {
-                        let below = probe.load1.map_or(true, |l| l < limit);
+                Sizing::Auto | Sizing::AutoLoad => {
+                    held.is_empty() || {
                         let since = probe.now_ms.saturating_sub(admitted_at(&self.dir));
+                        let spaced = since >= RAMP.as_millis();
                         // A sibling of a holder in this process (one commit's
                         // own checks) skips the ramp: the ramp spaces
                         // separate jobs, and spacing one commit's checks only
                         // made it slower (10m48s observed). The load test and
                         // the cap still apply.
-                        let ramped = since >= RAMP.as_millis() || probe.own_held > 0;
-                        below && ramped
+                        let loaded = below && (spaced || probe.own_held > 0);
+                        // Whatever the load says, but never without the ramp:
+                        // at a high load one commit's checks are spaced too.
+                        let floor_of_two =
+                            second_slot && spaced && probe.memory == Some(MemoryPressure::Normal);
+                        loaded || floor_of_two
                     }
                 }
-            }
-        };
+            };
         if !admit {
             let (holders, unrecorded) = read_holders(&self.dir, &held);
             let unknown = unrecorded.len();
@@ -1000,13 +1050,30 @@ impl Waiter {
                 }
             } else {
                 match probe.load1 {
-                    Some(load1) if load1 >= limit => WaitReason::Load {
+                    Some(load1) if !below => {
                         // In tenths, without a lossy cast: a load is a small
                         // non-negative number, and anything else saturates.
-                        load_tenths: format!("{:.0}", load1 * 10.0).parse().unwrap_or(u32::MAX),
-                        cores: probe.cores,
-                        holder_jobs,
-                    },
+                        let load_tenths =
+                            format!("{:.0}", load1 * 10.0).parse().unwrap_or(u32::MAX);
+                        let cores = probe.cores;
+                        match probe.memory {
+                            // Only the ramp keeps the floor of 2 shut.
+                            Some(MemoryPressure::Normal) if second_slot => WaitReason::Ramp,
+                            Some(
+                                pressure @ (MemoryPressure::Warning | MemoryPressure::Critical),
+                            ) if second_slot => WaitReason::Memory {
+                                pressure,
+                                load_tenths,
+                                cores,
+                                holder_jobs,
+                            },
+                            _ => WaitReason::Load {
+                                load_tenths,
+                                cores,
+                                holder_jobs,
+                            },
+                        }
+                    }
                     _ => WaitReason::Ramp,
                 }
             };
@@ -1755,12 +1822,13 @@ pub fn record_wait_named(
     );
     let reason = context.waited_by.map_or(String::new(), |w| {
         format!(
-            ",\"reason\":\"{}\",\"behind_ms\":{},\"full_ms\":{},\"load_ms\":{},\"ramp_ms\":{}",
+            ",\"reason\":\"{}\",\"behind_ms\":{},\"full_ms\":{},\"load_ms\":{},\"ramp_ms\":{},\"memory_ms\":{}",
             w.dominant(),
             w.behind,
             w.full,
             w.load,
-            w.ramp
+            w.ramp,
+            w.memory
         )
     });
     let repo = repo_field(&context.repo.map_or_else(cwd_repo, str::to_string));
@@ -2560,6 +2628,7 @@ mod tests {
             cores: 12,
             now_ms,
             own_held: 0,
+            memory: None,
         }
     }
 
@@ -2569,6 +2638,7 @@ mod tests {
             cores: 12,
             now_ms,
             own_held: 0,
+            memory: None,
         }
     }
 
@@ -2658,7 +2728,8 @@ mod tests {
                 behind: 300,
                 full: 700,
                 load: 0,
-                ramp: 450
+                ramp: 450,
+                memory: 0
             }
         );
         assert_eq!(waiter.waited_by.dominant(), "full");
@@ -2726,6 +2797,7 @@ mod tests {
             full,
             load,
             ramp,
+            memory: 0,
         };
         assert_eq!(only(5, 0, 0, 0).dominant(), "behind");
         assert_eq!(only(0, 5, 0, 0).dominant(), "full");
@@ -2733,6 +2805,13 @@ mod tests {
         assert_eq!(only(0, 0, 0, 5).dominant(), "ramp");
         assert_eq!(only(10, 10, 40, 5).dominant(), "load");
         assert_eq!(only(7, 7, 0, 0).dominant(), "behind");
+        let memory = |ramp, memory| WaitedBy {
+            ramp,
+            memory,
+            ..WaitedBy::default()
+        };
+        assert_eq!(memory(0, 5).dominant(), "memory");
+        assert_eq!(memory(5, 5).dominant(), "ramp");
     }
 
     /// With every slot held, a waiter says so, whatever the load.
@@ -2760,6 +2839,7 @@ mod tests {
             cores: 12,
             now_ms,
             own_held: 1,
+            memory: None,
         };
         let mut b = auto_waiter(&d, "b");
         waiting(b.poll_with(sibling(t0 + 1_000, 20.0)).unwrap()); // busy: still waits
@@ -3200,6 +3280,7 @@ mod tests {
         let at_four = Probe {
             load1: Some(12.0),
             now_ms: 1_000_000 + 61_000,
+            memory: None,
             ..w.probe()
         };
         let q = waiting(w.poll_with(at_four).unwrap());
@@ -3576,6 +3657,163 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    // --- ADR-0022: the floor of 2 and its memory guard ---
+
+    const T0: u128 = 30_000_000;
+
+    /// Load 300 on 12 cores, a given time after the last grant at [`T0`].
+    fn saturated(after_ms: u128, memory: Option<MemoryPressure>) -> Probe {
+        Probe {
+            load1: Some(300.0),
+            cores: 12,
+            now_ms: T0 + after_ms,
+            own_held: 0,
+            memory,
+        }
+    }
+
+    /// `holders` one-slot leases taken on an idle host, the last at [`T0`],
+    /// and a waiter of `weight` in line.
+    fn held_and_waiting(
+        tag: &str,
+        sizing: Sizing,
+        holders: u32,
+        weight: u32,
+    ) -> (PathBuf, Vec<Lease>, Waiter) {
+        let dir = scratch(tag);
+        let join = |weight, command: &str| {
+            let holder = Holder::here("t", command);
+            Waiter::new_in_on(&dir, sizing, weight, holder, Machine { cores: 12 }).unwrap()
+        };
+        let leases = (0..holders)
+            .rev()
+            .map(|age| {
+                let at = T0 - u128::from(age) * RAMP.as_millis();
+                granted(join(1, "holder").poll_with(idle(at)).unwrap())
+            })
+            .collect();
+        let waiter = join(weight, "waiter");
+        (dir, leases, waiter)
+    }
+
+    fn reason_of(poll: Poll) -> WaitReason {
+        waiting(poll).reason.expect("a decided poll says why")
+    }
+
+    fn says_load_300(reason: WaitReason) -> bool {
+        matches!(
+            reason,
+            WaitReason::Load {
+                load_tenths: 3000,
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn a_second_slot_is_taken_at_any_load_after_the_ramp() {
+        let (_dir, _held, mut b) = held_and_waiting("two-grant", Sizing::Auto, 1, 1);
+        let normal = Some(MemoryPressure::Normal);
+        let early = reason_of(b.poll_with(saturated(59_000, normal)).unwrap());
+        assert_eq!(early, WaitReason::Ramp);
+        let _second = granted(b.poll_with(saturated(60_000, normal)).unwrap());
+    }
+
+    #[test]
+    fn memory_pressure_shuts_the_second_slot_but_not_the_load_test() {
+        for pressure in [MemoryPressure::Warning, MemoryPressure::Critical] {
+            let (_dir, _held, mut b) = held_and_waiting("two-memory", Sizing::Auto, 1, 1);
+            for after in [59_000, 60_000] {
+                let reason = reason_of(b.poll_with(saturated(after, Some(pressure))).unwrap());
+                assert_eq!(
+                    reason,
+                    WaitReason::Memory {
+                        pressure,
+                        load_tenths: 3000,
+                        cores: 12,
+                        holder_jobs: 2
+                    }
+                );
+                assert_eq!(
+                    reason.describe(),
+                    format!("memory pressure {}, load 300.0 >= 20", pressure.name())
+                );
+            }
+            let quiet = Probe {
+                load1: Some(1.0),
+                ..saturated(60_000, Some(pressure))
+            };
+            let _second = granted(b.poll_with(quiet).unwrap());
+        }
+    }
+
+    #[test]
+    fn unreadable_pressure_leaves_the_load_test() {
+        let (_dir, _held, mut b) = held_and_waiting("two-none", Sizing::Auto, 1, 1);
+        for after in [59_000, 60_000] {
+            let reason = reason_of(b.poll_with(saturated(after, None)).unwrap());
+            assert!(says_load_300(reason), "{reason:?}");
+        }
+    }
+
+    /// A third holder, a weight of 2 beside one holder, and the switch off:
+    /// each takes the load test, and says the load.
+    #[test]
+    fn the_floor_of_two_stops_at_two_held_slots_and_at_the_switch() {
+        for (tag, sizing, holders, weight) in [
+            ("third", Sizing::Auto, 2, 1),
+            ("weight-two", Sizing::Auto, 1, 2),
+            ("switched-off", Sizing::AutoLoad, 1, 1),
+        ] {
+            let (_dir, _held, mut w) = held_and_waiting(tag, sizing, holders, weight);
+            for pressure in [MemoryPressure::Normal, MemoryPressure::Warning] {
+                let reason = reason_of(w.poll_with(saturated(60_000, Some(pressure))).unwrap());
+                assert!(says_load_300(reason), "{tag}: {reason:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sibling_waits_for_the_ramp_to_take_the_second_slot_at_a_high_load() {
+        let (_dir, _held, mut b) = held_and_waiting("two-sibling", Sizing::Auto, 1, 1);
+        let sibling = Probe {
+            own_held: 1,
+            ..saturated(1_000, Some(MemoryPressure::Normal))
+        };
+        assert_eq!(reason_of(b.poll_with(sibling).unwrap()), WaitReason::Ramp);
+    }
+
+    /// The time waited under the memory guard reaches the journal.
+    #[test]
+    fn the_journal_carries_the_memory_wait() {
+        let (dir, _held, mut b) = held_and_waiting("two-journal", Sizing::Auto, 1, 1);
+        let warning = saturated(60_000, Some(MemoryPressure::Warning));
+        let reason = reason_of(b.poll_with(warning).unwrap());
+        // Dated back instead of sleeping, so the test waits for nothing.
+        let forty_ms_ago = Instant::now()
+            .checked_sub(Duration::from_millis(40))
+            .expect("the monotonic clock has run for 40 ms");
+        b.last_reason = Some((forty_ms_ago, reason));
+        let normal = saturated(60_000, Some(MemoryPressure::Normal));
+        let lease = granted(b.poll_with(normal).unwrap());
+        record_wait_named(
+            &dir,
+            "t",
+            WaitContext {
+                waited_by: Some(lease.waited_by()),
+                ..WaitContext::default()
+            },
+            1,
+            None,
+            40,
+            "admitted",
+        );
+        let line = fs::read_to_string(dir.join("waits.jsonl")).unwrap();
+        assert_eq!(raw(&line, "reason").as_deref(), Some("memory"));
+        let memory_ms: u64 = raw(&line, "memory_ms").unwrap().parse().unwrap();
+        assert!(memory_ms >= 40, "{line}");
+    }
+
     // --- ADR-0022: admission counts the holders, waits end on a stall ---
 
     /// On 6 cores, one holder at `jobs 2`, and a second waiter in line.
@@ -3586,6 +3824,7 @@ mod tests {
             cores: 6,
             now_ms: 30_000_000,
             own_held: 0,
+            memory: None,
         };
         let mut a = Waiter::new_in(&dir, Sizing::Auto, 1, with_jobs("a", 2)).unwrap();
         let lease = granted(a.poll_with(first).unwrap());
@@ -3604,6 +3843,7 @@ mod tests {
             cores: 6,
             now_ms,
             own_held: 0,
+            memory: None,
         };
         let mut a = Waiter::new_in(&dir, Sizing::Auto, 1, with_jobs("a", 2)).unwrap();
         let _a = granted(a.poll_with(six(1.0, t0)).unwrap());
@@ -3622,6 +3862,7 @@ mod tests {
                 cores: 6,
                 now_ms: 30_000_000 + 62_000,
                 own_held: 0,
+                memory: None,
             })
             .unwrap(),
         );
