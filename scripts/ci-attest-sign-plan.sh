@@ -41,10 +41,6 @@ macos=
 windows=
 
 if [ -d "$dir" ]; then
-  # download-artifact unpacks a LONE matching artifact straight into $dir, with
-  # no directory named for it. One file there is that one artifact; two or more
-  # would be one artifact claiming several gates, so none of them is taken.
-  flat=$(find "$dir" -maxdepth 1 -name 'attest-result-*.json' | wc -l | tr -d ' ')
   # Sorted, so the output does not depend on directory order.
   for f in $(find "$dir" -name 'attest-result-*.json' | sort); do
     gate=$(jq -r '.gate // empty' "$f" 2> /dev/null) || gate=
@@ -55,12 +51,7 @@ if [ -d "$dir" ]; then
     # The gate a file names must be the one its artifact is named for: one
     # artifact per gate, in a directory of its own (no merge-multiple), so a
     # result cannot claim a gate its artifact does not carry.
-    home=$(dirname "$f")
-    if [ "$home" = "$dir" ] && [ "$flat" = 1 ]; then
-      home=attest-result-$gate
-    fi
-    if [ "$(basename "$f")" != "attest-result-$gate.json" ] \
-      || [ "$(basename "$home")" != "attest-result-$gate" ]; then
+    if [ "$f" != "$dir/attest-result-$gate/attest-result-$gate.json" ]; then
       echo "ci-attest-sign-plan: $f: names gate $gate but is not artifact attest-result-$gate, ignored"
       continue
     fi

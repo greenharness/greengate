@@ -1,0 +1,1 @@
+patch: the CI signing step downloads each gate result by its exact artifact name, so what an artifact holds can no longer name another gate: the flat-file fallback of 6.25.1 is gone and only `<artifact>/<file>` is read.

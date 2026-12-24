@@ -428,38 +428,51 @@ fn a_result_must_sit_in_the_artifact_named_for_its_gate() {
     let _ = std::fs::remove_dir_all(results_dir(&repo));
 }
 
-/// download-artifact gives a lone artifact no directory of its own.
+/// Only `<artifact>/<file>` at the top counts: a directory inside an artifact
+/// cannot stand in for another gate's artifact.
 #[test]
-fn a_lone_result_unpacked_without_its_directory_is_signed() {
-    if missing("jq") {
-        return;
-    }
-    let (repo, tree) = repo_with_commit();
-    result_in(
-        &repo,
-        "",
-        "ci-hooks-macos",
-        "aarch64-macos",
-        &tree,
-        "success",
-    );
-    let (o, said) = plan(&repo);
-    assert_eq!(value(&o, "macos"), "ci-hooks-macos", "{said}");
-    let _ = std::fs::remove_dir_all(results_dir(&repo));
-}
-
-/// Two files with no directory are one artifact claiming two gates.
-#[test]
-fn several_results_without_a_directory_are_not_signed() {
+fn a_result_nested_or_without_its_directory_is_not_signed() {
     if missing("jq") {
         return;
     }
     let (repo, tree) = repo_with_commit();
     result_in(&repo, "", "ci-rust", "x86_64-linux", &tree, "success");
-    result_in(&repo, "", "ci-msrv", "x86_64-linux", &tree, "success");
+    result_in(
+        &repo,
+        "attest-result-ci-deps/attest-result-ci-msrv",
+        "ci-msrv",
+        "x86_64-linux",
+        &tree,
+        "success",
+    );
     let (o, said) = plan(&repo);
     assert_eq!(value(&o, "linux"), "", "{said}");
     let _ = std::fs::remove_dir_all(results_dir(&repo));
+}
+
+#[test]
+fn every_gate_is_downloaded_by_name_into_its_own_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // A Windows checkout may hold CRLF line ends.
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yaml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    for gate in [
+        "ci-rust",
+        "ci-msrv",
+        "ci-deps",
+        "ci-hooks-ubuntu",
+        "ci-load-ubuntu",
+        "ci-hooks-macos",
+        "ci-load-macos",
+        "ci-windows-test",
+    ] {
+        let step = format!(
+            "name: attest-result-{gate}\n          \
+             path: ${{{{ runner.temp }}}}/attest-results/attest-result-{gate}\n"
+        );
+        assert!(workflow.contains(&step), "no download step for {gate}");
+    }
 }
 
 #[test]
