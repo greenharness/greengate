@@ -393,7 +393,7 @@ fn resolve_switch(
             if host.is_none() && rows.iter().any(|(_, k, _)| *k == wanted) {
                 warnings.push(format!(
                     "{key} in a repository is ignored\n  \
-                     Fix: git config --global {key} 0 # off"
+                     Fix (off): git config --global {key} 0"
                 ));
             }
             if let Some((scope, _, raw)) = host {
@@ -407,7 +407,7 @@ fn resolve_switch(
                     "1" => {}
                     other => warnings.push(format!(
                         "{key} is {other:?}: {stays_on}\n  \
-                         Fix: git config {} {key} 0 # off",
+                         Fix (off): git config {} {key} 0",
                         by.git_flag()
                     )),
                 }
