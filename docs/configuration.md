@@ -910,7 +910,7 @@ too, the extended silence budget bounds it, so nothing waits forever.
 Settable from `greengate.conf` (`set lockWait 900`): how long a workspace's cold
 build holds its lock is the project's to know.
 
-## Host keys: `greengate.idleLoadScale`, `greengate.hostSlots`, `greengate.hostCores` and `greengate.hostPromote`
+## Host keys: `greengate.idleLoadScale`, `greengate.hostSlots`, `greengate.hostSecondSlot`, `greengate.hostCores` and `greengate.hostPromote`
 
 These describe the machine, not the repository, so they are read from
 `--global` or `--system` git config only. A value set in a repository is
@@ -964,9 +964,13 @@ queues, with one line saying why. Windows has no slots.
 
 Unset, the count follows the machine (ADR-0021): at most half the physical
 cores (`max(1, cores/2)`, see [`greengate.hostCores`](#greengatehostcores--the-core-count-the-slots-are-sized-from)).
-A free slot is taken only while the one-minute load is below the core count,
-and at most one new holder is admitted every 60 s. The first waiter on an
-empty host always gets one. A number fixes the count, with no load test.
+The first waiter on an empty host always gets one, and at most one new holder
+is admitted every 60 s. A second holder is admitted whatever the load, unless
+the host is short of memory (see
+[`greengate.hostSecondSlot`](#greengatehostsecondslot--the-off-switch-for-the-second-slot)).
+Any further slot is taken only while the one-minute load is below
+`cores + 4 × the holders' jobs` (ADR-0022). A number fixes the count, with no
+load test.
 
 Each holder is also bounded in width: a heavy check or `greengate slot run`
 command runs `max(1, weight × cores / cap)` jobs, through `MAKEFLAGS`,
@@ -981,6 +985,29 @@ hooks: relais's verification commands, and any command run as
 (`queued behind relais: cargo test (amont-wt-x, 4m)`), and `greengate slots`
 lists the holders. The protocol is [docs/host-slots.md](host-slots.md).
 
+### `greengate.hostSecondSlot` — the off switch for the second slot
+
+```sh
+git config --global greengate.hostSecondSlot 0        # default: on; 0 turns it off
+git config --global --unset greengate.hostSecondSlot  # turn it back on
+```
+
+With automatic sizing, a second job starts beside a first one once 60 s have
+passed since the last admission, whatever the one-minute load says: that load
+counts work the queue does not own, and on a busy day it kept the second slot
+shut for hours. The guard is memory: under pressure (macOS's own `warning` or
+`critical` level; on Linux, tasks stalled on memory for 10% or more of the last
+10 s) the second job waits for the load test instead, as it does where the
+pressure cannot be read. The rule is in
+[docs/host-slots.md](host-slots.md#admission).
+
+`0` turns this off: every slot after the first then takes the load test.
+`GREENGATE_HOST_SECOND_SLOT=0` turns it off for one process. The environment
+can only turn it off, as for `greengate.hostPromote`, so a `1` there never
+undoes a host `0`. It changes nothing when `greengate.hostSlots` is a number.
+With it off, `greengate doctor` and `greengate slots` print
+`host second slot: off` and the setting that did it.
+
 ### `greengate.hostCores` — the core count the slots are sized from
 
 ```sh
@@ -989,8 +1016,8 @@ git config --global greengate.hostCores 12   # default: the physical cores; 1 to
 
 The cap, each holder's width and the admission load test all use one core
 count: the physical cores, never more than the logical count. On a 6-core,
-12-thread laptop that is 6: 3 automatic slots of 2 jobs, admitted while the
-load is below 6. A number replaces it, for a machine where another count
+12-thread laptop that is 6: 3 automatic slots of 2 jobs, and a load test that
+starts from 6. A number replaces it, for a machine where another count
 suits better; `12` there restores the sizing from before ADR-0021.
 `GREENGATE_HOST_CORES` overrides it for one process. relais reads the same
 key through the slots crate. See [docs/host-slots.md](host-slots.md#cores).

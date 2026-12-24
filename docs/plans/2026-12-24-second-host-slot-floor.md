@@ -76,8 +76,8 @@ With the switch at 0, `greengate doctor` adds `host second slot: off (<source>)`
 
 ## Phases
 
-- [ ] Phase 1: the memory reader and the admission rule: `crates/greenharness-slots/src/memory.rs`, `crates/greenharness-slots/src/lib.rs`. `sysctlbyname` for an `i32` becomes one helper shared with `hw.physicalcpu`. `Probe` gains `memory`; tests drive it, never the host's, and the existing tests built on `..w.probe()` set it. With it, the switch: `crates/greenharness-slots/src/host.rs`, `crates/greengate-runtime/src/config.rs` (the key-name drift test), `crates/greengate-runtime/src/slot_cmd.rs` (doctor and `slots`), `crates/greengate/tests/it/migrate.rs` (doctor output).
-- [ ] Phase 2: docs and record: `docs/configuration.md` (the key, and the stale "below the core count" sentences), `docs/host-slots.md`, `adr/0022-waits-end-on-a-stalled-line.md` (an amendment, as its five earlier ones), `adr/HEADS.md`, `changes/exact-plow-second-host-slot.md`, `docs/programmes/follow-ups/exact-plow-admit-a-second-host-slot-at-a-floor-of-2-with-a.md` (Resolution, closed).
+- [x] Phase 1: the memory reader and the admission rule: `crates/greenharness-slots/src/memory.rs`, `crates/greenharness-slots/src/lib.rs`. `sysctlbyname` for an `i32` becomes one helper shared with `hw.physicalcpu`. `Probe` gains `memory`; tests drive it, never the host's, and the existing tests built on `..w.probe()` set it. With it, the switch: `crates/greenharness-slots/src/host.rs`, `crates/greengate-runtime/src/config.rs` (the key-name drift test), `crates/greengate-runtime/src/slot_cmd.rs` (doctor and `slots`), `crates/greengate/tests/it/migrate.rs` (doctor output).
+- [x] Phase 2: docs and record: `docs/configuration.md` (the key, and the stale "below the core count" sentences), `docs/host-slots.md`, `adr/0022-waits-end-on-a-stalled-line.md` (an amendment, as its five earlier ones), `adr/HEADS.md`, `changes/exact-plow-second-host-slot.md`, `docs/programmes/follow-ups/exact-plow-admit-a-second-host-slot-at-a-floor-of-2-with-a.md` (Resolution, closed).
 
 ## Decision log
 
@@ -100,5 +100,13 @@ With the switch at 0, `greengate doctor` adds `host second slot: off (<source>)`
 - `greengate doctor` and `greengate slots` with the switch at 0 print the new line, and name git config when the environment says `1` over a global `0`.
 - A week after install (leftover): the share of busy slot time with one slot held while a job waited, against 92% on 12-22 and 12-23, and deferred plus timed-out waits, against 285 of 473 on 12-23.
 - `cargo test -p greenharness-slots`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, `scripts/check-no-deps.sh`.
+
+## Verification results
+
+- relais run-6635a2625d06b-c900: accepted; fmt, clippy, the full test suite, `scripts/check-no-deps.sh` and the four other checks of the default profile passed. Every crate, resolver and reader test listed above is in it.
+- Driven, built binary, scratch slot directory, `GREENGATE_HOST_CORES=4` (limit 12), load held at 30 with niced `yes`: expected a start at about 60 s; the second job ran after 58 s (`ramp_ms` 57977, exit 0).
+- The same with `GREENGATE_HOST_SECOND_SLOT=0`: exit 75 after 90 s, `load 30.4 >= 12`, empty stdout, its command did not run. A first pair ran at load 11.4, under the limit, and proved nothing.
+- `greengate doctor` with the switch at 0: `host second slot: off (GREENGATE_HOST_SECOND_SLOT)`; `slots` prints the same line. The test `doctor_and_slots_name_what_turned_the_second_slot_off` covers `1` over a global `0`.
+- Memory pressure above normal was not driven on the host: only the tests cover it.
 
 <!-- panel: repos=greengate adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=83b66073a342 -->
