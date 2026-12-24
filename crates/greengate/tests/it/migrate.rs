@@ -336,7 +336,14 @@ fn doctor_and_slots_name_what_turned_the_second_slot_off() {
     };
     let by_git = "host second slot: off (git config --global greengate.hostSecondSlot)";
     let by_env = "host second slot: off (GREENGATE_HOST_SECOND_SLOT)";
-    for verb in ["doctor", "slots"] {
+    // The slot directory exists on Unix only, so `slots` has none to read
+    // elsewhere.
+    let verbs: &[&str] = if cfg!(unix) {
+        &["doctor", "slots"]
+    } else {
+        &["doctor"]
+    };
+    for verb in verbs {
         for (env, config, line) in [("1", "off", by_git), ("0", "empty", by_env)] {
             let said = run(verb, env, config);
             assert!(said.lines().any(|l| l == line), "{verb}: {said}");

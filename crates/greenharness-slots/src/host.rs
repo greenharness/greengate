@@ -105,6 +105,7 @@ pub struct Resolved<T> {
 
 /// The host sizing keys and the second-slot switch, resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HostSizing {
     pub cores: Resolved<u32>,
     /// The slot sizing; `None` when `greengate.hostSlots 0` turns slots off.
@@ -392,7 +393,7 @@ fn resolve_switch(
             if host.is_none() && rows.iter().any(|(_, k, _)| *k == wanted) {
                 warnings.push(format!(
                     "{key} in a repository is ignored\n  \
-                     Fix: git config --global {key} 0"
+                     Fix: git config --global {key} 0 # off"
                 ));
             }
             if let Some((scope, _, raw)) = host {
@@ -406,7 +407,7 @@ fn resolve_switch(
                     "1" => {}
                     other => warnings.push(format!(
                         "{key} is {other:?}: {stays_on}\n  \
-                         Fix: git config {} {key} 0",
+                         Fix: git config {} {key} 0 # off",
                         by.git_flag()
                     )),
                 }

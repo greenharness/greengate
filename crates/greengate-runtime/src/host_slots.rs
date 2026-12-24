@@ -180,7 +180,8 @@ pub fn promote_switch(
 }
 
 /// `greengate.hostSlots`: unset sizes the slots from the machine
-/// (`Sizing::Auto`), N fixes them, `0` turns them off (`None`).
+/// (`Sizing::Auto`, or `Sizing::AutoLoad` when `greengate.hostSecondSlot` is
+/// `0`), N fixes them, `0` turns them off (`None`).
 pub fn sizing(settings: &crate::config::Settings) -> Option<greenharness_slots::Sizing> {
     sizing_and_machine(settings).0
 }

@@ -49,6 +49,8 @@ const PSI_FILE: &str = "/proc/pressure/memory";
 
 /// The `some` line's `avg10` from which Linux says `Warning`: some task
 /// stalled on memory for a tenth of the last 10 s. Chosen, not measured.
+/// holds-until: `waits.jsonl` records memory pressure (the obtuse-zephyr
+/// ticket) and shared holds on a Linux host say where stalls begin.
 #[cfg(any(target_os = "linux", test))]
 const PSI_WARNING_AVG10: f64 = 10.0;
 

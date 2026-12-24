@@ -1471,10 +1471,10 @@ fn second_slot_line(
     match sizing {
         Sizing::Auto => match memory {
             Some(MemoryPressure::Normal) => None,
-            level => Some(format!(
-                "memory pressure: {}",
-                level.map_or("unreadable", MemoryPressure::name)
-            )),
+            Some(level @ (MemoryPressure::Warning | MemoryPressure::Critical)) => {
+                Some(format!("memory pressure: {}", level.name()))
+            }
+            None => Some("memory pressure: unreadable".to_string()),
         },
         Sizing::AutoLoad => second_slot_off_line(Some(sizing), off),
         Sizing::Fixed(_) => None,
@@ -2762,5 +2762,29 @@ mod tests {
         let (own, cmd) = split_at_dashes(&args);
         assert_eq!(own, &os(&["run", "--weight", "2"])[..]);
         assert_eq!(cmd, &os(&["cargo", "test", "--", "--nocapture"])[..]);
+    }
+
+    /// The floor's line under the `slots` header: the pressure while it can
+    /// shut the floor, the switch when that is off, nothing for a fixed count.
+    #[test]
+    fn slots_says_what_shuts_the_second_slot() {
+        use greenharness_slots::host::OffBy;
+        use greenharness_slots::{MemoryPressure, Sizing};
+        let auto = |memory| second_slot_line(Sizing::Auto, None, memory);
+        assert_eq!(auto(Some(MemoryPressure::Normal)), None);
+        for (memory, line) in [
+            (Some(MemoryPressure::Warning), "memory pressure: warning"),
+            (Some(MemoryPressure::Critical), "memory pressure: critical"),
+            (None, "memory pressure: unreadable"),
+        ] {
+            assert_eq!(auto(memory).as_deref(), Some(line));
+        }
+        let warning = Some(MemoryPressure::Warning);
+        assert_eq!(
+            second_slot_line(Sizing::AutoLoad, Some(OffBy::System), warning).as_deref(),
+            Some("host second slot: off (git config --system greengate.hostSecondSlot)")
+        );
+        let fixed = second_slot_line(Sizing::Fixed(3), Some(OffBy::Global), warning);
+        assert_eq!(fixed, None);
     }
 }

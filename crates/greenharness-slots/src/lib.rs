@@ -775,6 +775,7 @@ impl WaitReason {
 /// lock refused, and the time before the first poll, are charged to none, so
 /// the five can add up to less than `waited_ms`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WaitedBy {
     pub behind: u64,
     pub full: u64,
@@ -825,7 +826,8 @@ pub enum Poll {
 }
 
 /// What the world looks like to one admission decision: the seam the tests
-/// drive instead of the real load and clock.
+/// drive instead of the real load and clock. Outside this crate, start from
+/// [`Probe::now`] and set its fields.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct Probe {
@@ -1056,18 +1058,18 @@ impl Waiter {
                         let load_tenths =
                             format!("{:.0}", load1 * 10.0).parse().unwrap_or(u32::MAX);
                         let cores = probe.cores;
-                        match probe.memory {
+                        match probe.memory.filter(|_| second_slot) {
                             // Only the ramp keeps the floor of 2 shut.
-                            Some(MemoryPressure::Normal) if second_slot => WaitReason::Ramp,
+                            Some(MemoryPressure::Normal) => WaitReason::Ramp,
                             Some(
                                 pressure @ (MemoryPressure::Warning | MemoryPressure::Critical),
-                            ) if second_slot => WaitReason::Memory {
+                            ) => WaitReason::Memory {
                                 pressure,
                                 load_tenths,
                                 cores,
                                 holder_jobs,
                             },
-                            _ => WaitReason::Load {
+                            None => WaitReason::Load {
                                 load_tenths,
                                 cores,
                                 holder_jobs,
@@ -2679,7 +2681,8 @@ mod tests {
         assert_eq!(lease.weight(), 1);
     }
 
-    /// Automatic: a second holder needs load below the cores AND the ramp.
+    /// Automatic, with memory pressure unread: a second holder needs load
+    /// below the limit AND the ramp.
     #[test]
     fn auto_admits_a_second_holder_only_when_idle_and_after_the_ramp() {
         let d = scratch("auto");
@@ -3712,19 +3715,19 @@ mod tests {
 
     #[test]
     fn a_second_slot_is_taken_at_any_load_after_the_ramp() {
-        let (_dir, _held, mut b) = held_and_waiting("two-grant", Sizing::Auto, 1, 1);
+        let (_dir, _held, mut waiter) = held_and_waiting("two-grant", Sizing::Auto, 1, 1);
         let normal = Some(MemoryPressure::Normal);
-        let early = reason_of(b.poll_with(saturated(59_000, normal)).unwrap());
+        let early = reason_of(waiter.poll_with(saturated(59_000, normal)).unwrap());
         assert_eq!(early, WaitReason::Ramp);
-        let _second = granted(b.poll_with(saturated(60_000, normal)).unwrap());
+        let _second = granted(waiter.poll_with(saturated(60_000, normal)).unwrap());
     }
 
     #[test]
     fn memory_pressure_shuts_the_second_slot_but_not_the_load_test() {
         for pressure in [MemoryPressure::Warning, MemoryPressure::Critical] {
-            let (_dir, _held, mut b) = held_and_waiting("two-memory", Sizing::Auto, 1, 1);
+            let (_dir, _held, mut waiter) = held_and_waiting("two-memory", Sizing::Auto, 1, 1);
             for after in [59_000, 60_000] {
-                let reason = reason_of(b.poll_with(saturated(after, Some(pressure))).unwrap());
+                let reason = reason_of(waiter.poll_with(saturated(after, Some(pressure))).unwrap());
                 assert_eq!(
                     reason,
                     WaitReason::Memory {
@@ -3743,15 +3746,15 @@ mod tests {
                 load1: Some(1.0),
                 ..saturated(60_000, Some(pressure))
             };
-            let _second = granted(b.poll_with(quiet).unwrap());
+            let _second = granted(waiter.poll_with(quiet).unwrap());
         }
     }
 
     #[test]
     fn unreadable_pressure_leaves_the_load_test() {
-        let (_dir, _held, mut b) = held_and_waiting("two-none", Sizing::Auto, 1, 1);
+        let (_dir, _held, mut waiter) = held_and_waiting("two-none", Sizing::Auto, 1, 1);
         for after in [59_000, 60_000] {
-            let reason = reason_of(b.poll_with(saturated(after, None)).unwrap());
+            let reason = reason_of(waiter.poll_with(saturated(after, None)).unwrap());
             assert!(says_load_300(reason), "{reason:?}");
         }
     }
@@ -3765,9 +3768,10 @@ mod tests {
             ("weight-two", Sizing::Auto, 1, 2),
             ("switched-off", Sizing::AutoLoad, 1, 1),
         ] {
-            let (_dir, _held, mut w) = held_and_waiting(tag, sizing, holders, weight);
+            let (_dir, _held, mut waiter) = held_and_waiting(tag, sizing, holders, weight);
             for pressure in [MemoryPressure::Normal, MemoryPressure::Warning] {
-                let reason = reason_of(w.poll_with(saturated(60_000, Some(pressure))).unwrap());
+                let reason =
+                    reason_of(waiter.poll_with(saturated(60_000, Some(pressure))).unwrap());
                 assert!(says_load_300(reason), "{tag}: {reason:?}");
             }
         }
@@ -3775,27 +3779,30 @@ mod tests {
 
     #[test]
     fn a_sibling_waits_for_the_ramp_to_take_the_second_slot_at_a_high_load() {
-        let (_dir, _held, mut b) = held_and_waiting("two-sibling", Sizing::Auto, 1, 1);
+        let (_dir, _held, mut waiter) = held_and_waiting("two-sibling", Sizing::Auto, 1, 1);
         let sibling = Probe {
             own_held: 1,
             ..saturated(1_000, Some(MemoryPressure::Normal))
         };
-        assert_eq!(reason_of(b.poll_with(sibling).unwrap()), WaitReason::Ramp);
+        assert_eq!(
+            reason_of(waiter.poll_with(sibling).unwrap()),
+            WaitReason::Ramp
+        );
     }
 
     /// The time waited under the memory guard reaches the journal.
     #[test]
     fn the_journal_carries_the_memory_wait() {
-        let (dir, _held, mut b) = held_and_waiting("two-journal", Sizing::Auto, 1, 1);
+        let (dir, _held, mut waiter) = held_and_waiting("two-journal", Sizing::Auto, 1, 1);
         let warning = saturated(60_000, Some(MemoryPressure::Warning));
-        let reason = reason_of(b.poll_with(warning).unwrap());
+        let reason = reason_of(waiter.poll_with(warning).unwrap());
         // Dated back instead of sleeping, so the test waits for nothing.
         let forty_ms_ago = Instant::now()
             .checked_sub(Duration::from_millis(40))
             .expect("the monotonic clock has run for 40 ms");
-        b.last_reason = Some((forty_ms_ago, reason));
+        waiter.last_reason = Some((forty_ms_ago, reason));
         let normal = saturated(60_000, Some(MemoryPressure::Normal));
-        let lease = granted(b.poll_with(normal).unwrap());
+        let lease = granted(waiter.poll_with(normal).unwrap());
         record_wait_named(
             &dir,
             "t",

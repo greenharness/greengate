@@ -30,4 +30,4 @@ Built as decided (option 1 of grey-tent), decided-by: agent (ADR-0080). The plan
 - The switch is `git config --global greengate.hostSecondSlot 0`, or `GREENGATE_HOST_SECOND_SLOT=0` for one process. The environment can only turn it off.
 - Driven at load 30 with a limit of 12: the second job started 58 s after it asked; with the switch at 0 it exited 75 after 90 s, naming the load.
 
-It takes effect in the greengate release after 6.25.0. relais keeps the load test until it takes that crate: `Sizing` gains `AutoLoad` and `Probe` is `#[non_exhaustive]`, so relais needs an edit in the same update.
+It takes effect in the greengate release after 6.25.0. relais keeps the load test until it takes that crate: `Sizing` gains `AutoLoad`, and `Probe`, `WaitedBy` and `HostSizing` are `#[non_exhaustive]`, so relais needs an edit in the same update.
