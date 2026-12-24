@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/exact-plow-admit-a-second-host-slot-at-a-floor-of-2-with-a
 repos: [greengate]
 adrs: [ADR-0022]
@@ -11,7 +11,7 @@ plan-id: p-01MAK6JQ21RSTND8MF6NJHTYCA
 ## Review panel
 
 👉 **Decide:** none — approve if the memory guard is enough protection for a second job on a saturated host.
-📍 greengate · 2 phases · next: Phase 1. Panel: architect, backend, lang:rust, po, tui, unix (sonnet).
+📍 greengate · both phases built · next: the release after 6.25.0. Panel: architect, backend, lang:rust, po, tui, unix (sonnet).
 📄 Full reviews: `2026-12-24-second-host-slot-floor.reviews.md`.
 **Changed by review:** the environment can only turn the floor off; the switch shows its own source; one phase carries rule and switch.
 **Verdicts:** round 1: 6 approve-with-changes; round 2: 3 approve, 3 approve-with-changes; 3 carried; words 1173 → 1479 (×1.26); merge 1. ⚠ codex: usage limit.
@@ -108,5 +108,15 @@ With the switch at 0, `greengate doctor` adds `host second slot: off (<source>)`
 - The same with `GREENGATE_HOST_SECOND_SLOT=0`: exit 75 after 90 s, `load 30.4 >= 12`, empty stdout, its command did not run. A first pair ran at load 11.4, under the limit, and proved nothing.
 - `greengate doctor` with the switch at 0: `host second slot: off (GREENGATE_HOST_SECOND_SLOT)`; `slots` prints the same line. The test `doctor_and_slots_name_what_turned_the_second_slot_off` covers `1` over a global `0`.
 - Memory pressure above normal was not driven on the host: only the tests cover it.
+
+- After the review fixes: the crate's 176 tests, `slot_cmd`, `slot_run::` and `migrate::` pass, clippy and fmt are clean.
+
+## Implementation review
+
+- implementation-review (opus): approve after two deltas; fixed: `slots` in the new test on Windows, a `_` arm, waiter names, an untested line, stale comments.
+- code-review backend (sonnet): approve; fixed: `holds-until:` on the Linux threshold, the same test.
+- code-review lang:rust (sonnet): approve; fixed: `HostSizing` and `WaitedBy` are non-exhaustive too.
+- code-review unix (sonnet): approve; fixed: the warnings' `Fix (off):` label.
+- deliberate: the relais update and the measurement a week after install are filed by the programme's fold, not by this session.
 
 <!-- panel: repos=greengate adds=contract reviewers=architect,backend,lang:rust,po,tui,unix body-sha=83b66073a342 -->
