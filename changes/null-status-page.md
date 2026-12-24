@@ -1,1 +1,0 @@
-patch: `greengate ship` and `greengate ci wait` read a Forgejo status page that answers `"statuses": null` as an empty page, instead of failing with "response has no usable statuses" on a pull request whose statuses fill the first page.
