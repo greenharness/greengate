@@ -224,7 +224,7 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
         uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
         with:
-          platform: aarch64-macos
+          platform: x86_64-macos
       - id: windows
         if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
         uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
@@ -304,8 +304,8 @@ jobs:
         uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           workflow: .github/workflows/ci.yaml
-          job: hooks (macos-latest)
-          platform: aarch64-macos
+          job: hooks (macos-15-intel)
+          platform: x86_64-macos
           gates: ci-hooks-macos=make test
       - id: reuse_load_ubuntu
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-load-ubuntu') }}
@@ -324,8 +324,8 @@ jobs:
         uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           workflow: .github/workflows/ci.yaml
-          job: load (macos-latest)
-          platform: aarch64-macos
+          job: load (macos-15-intel)
+          platform: x86_64-macos
           gates: ci-load-macos=make test-load
       - id: plan
         env:
@@ -941,7 +941,8 @@ jobs:
     needs: verify
     if: ${{ needs.verify.outputs.test_any == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Intel macOS runners take about 1.7 times as long as the arm64 ones did.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -1390,7 +1391,7 @@ jobs:
         continue-on-error: true
         with:
           mode: record
-          platform: ${{ runner.os == 'macOS' && 'aarch64-macos' || 'x86_64-linux' }}
+          platform: ${{ runner.os == 'macOS' && 'x86_64-macos' || 'x86_64-linux' }}
           gates: ${{ matrix.gate }}=make test
 
   # The real-clock load scenarios no commit runs (ADR-0009, "leaning on CI"),
@@ -1431,7 +1432,7 @@ jobs:
         continue-on-error: true
         with:
           mode: record
-          platform: ${{ runner.os == 'macOS' && 'aarch64-macos' || 'x86_64-linux' }}
+          platform: ${{ runner.os == 'macOS' && 'x86_64-macos' || 'x86_64-linux' }}
           gates: ${{ matrix.gate }}=make test-load
 
   # The one job that holds the key. It never runs the test suite: it reads result
@@ -1526,7 +1527,7 @@ jobs:
         with:
           key: ${{ secrets.ATTEST_SIGNING_KEY }}
           gates: ${{ steps.plan.outputs.macos }}
-          platform: aarch64-macos
+          platform: x86_64-macos
           producer: attest-sign-macos
       - if: ${{ steps.plan.outputs.windows != '' }}
         uses: greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0

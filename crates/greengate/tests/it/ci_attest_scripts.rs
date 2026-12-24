@@ -95,7 +95,7 @@ fn nothing_covered_runs_everything_and_says_why() {
         said.contains("ci-rust: running, no valid signature"),
         "{said}"
     );
-    assert!(value(&o, "test_matrix").contains("macos-latest"));
+    assert!(value(&o, "test_matrix").contains("macos-15-intel"));
     assert_eq!(value(&o, "windows_test_run"), "true");
     assert!(value(&o, "load_matrix").contains("ci-load-macos"));
 }
@@ -145,7 +145,7 @@ fn the_full_ci_label_runs_every_platform_on_a_pull_request() {
         ("PLATFORM_CODE", "false"),
         ("FULL_CI", "true"),
     ]);
-    assert!(value(&o, "test_matrix").contains("macos-latest"));
+    assert!(value(&o, "test_matrix").contains("macos-15-intel"));
     assert_eq!(value(&o, "windows_test_run"), "true");
     assert_eq!(value(&o, "load_any"), "true");
     assert!(!said.contains("deferred"), "{said}");
@@ -165,7 +165,7 @@ fn a_push_runs_the_load_legs_a_signature_does_not_cover() {
     ]);
     assert_eq!(
         value(&o, "load_matrix"),
-        r#"[{"os":"macos-latest","gate":"ci-load-macos"}]"#
+        r#"[{"os":"macos-15-intel","gate":"ci-load-macos"}]"#
     );
     assert_eq!(value(&o, "windows_test_run"), "true");
 }
@@ -207,7 +207,7 @@ fn only_the_uncovered_test_leg_runs() {
     let (o, _) = verify(&[("EVENT", "push"), ("LINUX", ALL_LINUX)]);
     assert_eq!(
         value(&o, "test_matrix"),
-        r#"[{"os":"macos-latest","gate":"ci-hooks-macos"}]"#
+        r#"[{"os":"macos-15-intel","gate":"ci-hooks-macos"}]"#
     );
     assert_eq!(value(&o, "test_any"), "true");
 }
@@ -336,7 +336,7 @@ fn a_result_for_this_tree_on_the_declared_platform_is_signed() {
     }
     let (repo, tree) = repo_with_commit();
     result(&repo, "ci-rust", "x86_64-linux", &tree, "success");
-    result(&repo, "ci-hooks-macos", "aarch64-macos", &tree, "success");
+    result(&repo, "ci-hooks-macos", "x86_64-macos", &tree, "success");
     result(&repo, "ci-windows-test", "x86_64-windows", &tree, "success");
     let (o, _) = plan(&repo);
     assert_eq!(value(&o, "linux"), "ci-rust");
@@ -366,7 +366,7 @@ fn a_result_from_the_wrong_platform_or_a_failure_is_not_signed() {
     }
     let (repo, tree) = repo_with_commit();
     // The macOS suite claiming to be a Linux result, and a failed Linux job.
-    result(&repo, "ci-hooks-ubuntu", "aarch64-macos", &tree, "success");
+    result(&repo, "ci-hooks-ubuntu", "x86_64-macos", &tree, "success");
     result(&repo, "ci-deps", "x86_64-linux", &tree, "failure");
     let (o, said) = plan(&repo);
     assert_eq!(value(&o, "linux"), "");
@@ -662,7 +662,7 @@ const LINUX_GATES: &str = "ci-rust ci-msrv ci-deps ci-hooks-ubuntu ci-load-ubunt
 fn a_tree_proven_on_every_platform_may_be_released() {
     let (code, out) = release_gates(&[
         ("x86_64-linux", LINUX_GATES),
-        ("aarch64-macos", "ci-hooks-macos ci-load-macos"),
+        ("x86_64-macos", "ci-hooks-macos ci-load-macos"),
         ("x86_64-windows", "ci-windows-test"),
     ]);
     assert_eq!(code, 0, "{out}");
@@ -673,10 +673,10 @@ fn a_tree_proven_on_every_platform_may_be_released() {
 fn a_release_names_every_platform_gate_still_missing() {
     let (code, out) = release_gates(&[
         ("x86_64-linux", LINUX_GATES),
-        ("aarch64-macos", "ci-hooks-macos"),
+        ("x86_64-macos", "ci-hooks-macos"),
     ]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("ci-load-macos@aarch64-macos"), "{out}");
+    assert!(out.contains("ci-load-macos@x86_64-macos"), "{out}");
     assert!(
         out.contains("ci-windows-test|pre-push-cargo-test@x86_64-windows"),
         "{out}"
@@ -697,7 +697,7 @@ fn only_the_gate_s_own_platform_counts() {
         ("x86_64-windows", "pre-push-cargo-test"),
     ]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("ci-hooks-macos@aarch64-macos"), "{out}");
+    assert!(out.contains("ci-hooks-macos@x86_64-macos"), "{out}");
     assert!(!out.contains("x86_64-windows"), "{out}");
 }
 
@@ -916,7 +916,7 @@ fn every_reuse_step_matches_what_a_leg_records() {
         let (name, command_gate, platform) = match job.split_once(" (") {
             Some((leg @ ("hooks" | "load"), os)) => {
                 let platform = if os.starts_with("macos") {
-                    "aarch64-macos"
+                    "x86_64-macos"
                 } else {
                     "x86_64-linux"
                 };

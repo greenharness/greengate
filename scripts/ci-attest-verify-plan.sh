@@ -207,7 +207,7 @@ if [ "$ubuntu" != true ]; then
   sep=,
 fi
 if [ "$mac" != true ] && [ "$deferred" != true ]; then
-  matrix="$matrix${sep}{\"os\":\"macos-latest\",\"gate\":\"ci-hooks-macos\"}"
+  matrix="$matrix${sep}{\"os\":\"macos-15-intel\",\"gate\":\"ci-hooks-macos\"}"
   sep=,
 fi
 matrix="$matrix]"
@@ -221,7 +221,7 @@ if [ "$load_ubuntu" != true ] && [ "$deferred" != true ]; then
   sep=,
 fi
 if [ "$load_mac" != true ] && [ "$deferred" != true ]; then
-  load="$load${sep}{\"os\":\"macos-latest\",\"gate\":\"ci-load-macos\"}"
+  load="$load${sep}{\"os\":\"macos-15-intel\",\"gate\":\"ci-load-macos\"}"
   sep=,
 fi
 load="$load]"
