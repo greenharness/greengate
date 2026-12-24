@@ -1462,11 +1462,50 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Outside the checkout: the signer refuses a dirty tree.
+      # One step per gate, by exact name: the directory a result lands in is then
+      # ours, never the upload's. (With `pattern:`, a lone match unpacks with no
+      # directory at all.) A gate that did not run has no artifact: the step
+      # fails and is passed over.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          pattern: attest-result-*
-          path: ${{ runner.temp }}/attest-results
+          name: attest-result-ci-rust
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-msrv
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-msrv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-deps
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-deps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-hooks-ubuntu
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-hooks-ubuntu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-load-ubuntu
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-load-ubuntu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-hooks-macos
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-hooks-macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-load-macos
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-load-macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-windows-test
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-windows-test
       - id: plan
         env:
           REUSED_LINUX: ${{ needs.verify.outputs.reused_linux }}
