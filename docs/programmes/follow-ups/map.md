@@ -109,6 +109,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-23: fast-ocean closed (greengate#859, merged 2026-12-23 as `557a6d461`; unreleased): `land --tag v<x>` refuses as `TagLine::Unreadable` when git does not answer the release line's ref lookup (any exit other than 0 or 1, a timeout, or git not running); a missing default ref still passes, and an unanswered `<remote>/HEAD` refuses even when `<remote>/main` reads. Decided-by: agent (ADR-0080). Filed lyric-button (afk: confirm the `hooks (macos-latest)` job on `557a6d461`, which GitHub cancelled before a runner took it and never ran on any push).
 
+2026-12-24: lyric-button closed (greengate#867, merged 2026-12-24 as `f44f5d664`; no code change): `hooks (macos-latest)` passes on `557a6d461` on its rerun (run 51409968479, 1086 integration tests passed, `land_detach` and `TagLine` included); attempt 1 never got a runner. Filed nothing: its one leftover, `greenbelay board --repo greengate --json` outlasting the worktree sweep's 30 s claim check, is greenbelay t104 and greenharness/skills t31, already open (see Out of scope).
+
 ## Not yet specified
 
 (none)
