@@ -971,9 +971,62 @@ jobs:
       # and reported success. The Rust ports use `git ls-files` and native
       # matching, so the guard added for that (#13) retired with the shell it
       # protected.
-      - name: Install ruff (macOS)
+      # macOS takes every tool from PyPI or its own release, never Homebrew:
+      # Homebrew no longer supports Intel, and `brew install ruff` alone ran
+      # past this job's limit (2026-12-24). Same pins as the Linux steps
+      # below; shellcheck and helm come with the Linux image, so only this
+      # step names a version for them.
+      - name: Install the linters and k8s tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ruff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pipx install ruff
+          pipx install uv
+          pipx install yamllint
+          bin="$HOME/.local/bin"
+          dl="$RUNNER_TEMP/tools"
+          mkdir -p "$bin" "$dl"
+          # gh_dl <tag> <owner/repo> <asset>: three attempts, into $dl/<asset>.
+          gh_dl() {
+            local attempt
+            for attempt in 1 2 3; do
+              gh release download "$1" --repo "$2" --pattern "$3" -O "$dl/$3" --clobber && return 0
+              sleep $((attempt * 5))
+            done
+            echo "::error::could not download $3 from $2 $1"
+            return 1
+          }
+          gh_dl v2.12.0 hadolint/hadolint hadolint-Darwin-x86_64
+          install -m 0755 "$dl/hadolint-Darwin-x86_64" "$bin/hadolint"
+          gh_dl v4.44.6 mikefarah/yq yq_darwin_amd64
+          install -m 0755 "$dl/yq_darwin_amd64" "$bin/yq"
+          gh_dl v0.10.0 koalaman/shellcheck shellcheck-v0.10.0.darwin.x86_64.tar.xz
+          tar xf "$dl/shellcheck-v0.10.0.darwin.x86_64.tar.xz" -C "$dl"
+          install -m 0755 "$dl/shellcheck-v0.10.0/shellcheck" "$bin/shellcheck"
+          gh_dl v0.7.2 stackrox/kube-linter kube-linter-darwin.tar.gz
+          tar xf "$dl/kube-linter-darwin.tar.gz" -C "$bin" kube-linter
+          gh_dl v0.6.7 yannh/kubeconform kubeconform-darwin-amd64.tar.gz
+          tar xf "$dl/kubeconform-darwin-amd64.tar.gz" -C "$bin" kubeconform
+          gh_dl kustomize/v5.4.3 kubernetes-sigs/kustomize kustomize_v5.4.3_darwin_amd64.tar.gz
+          tar xf "$dl/kustomize_v5.4.3_darwin_amd64.tar.gz" -C "$bin" kustomize
+          curl -fsSL --retry 3 -o "$dl/helm.tar.gz" https://get.helm.sh/helm-v3.16.4-darwin-amd64.tar.gz
+          echo "8dc25671120a4af197afe7ad9041fb8e1dd71bc01e5ef73dba1139cbc9e9f44b  $dl/helm.tar.gz" | shasum -a 256 -c -
+          tar xf "$dl/helm.tar.gz" -C "$dl"
+          install -m 0755 "$dl/darwin-amd64/helm" "$bin/helm"
+          echo "$bin" >> "$GITHUB_PATH"
+          export PATH="$bin:$PATH"
+          ruff --version
+          uv --version
+          yamllint --version
+          shellcheck --version
+          helm version
+          hadolint --version
+          yq --version
+          kube-linter version
+          kubeconform -v
+          kustomize version
 
       - name: Install ruff (Linux)
         if: runner.os == 'Linux'
@@ -996,10 +1049,6 @@ jobs:
       # verdict, but they now measure it having traversed the uv branch and
       # rejected it — which is the first branch of that function and was
       # previously never taken here at all.
-      - name: Install uv (macOS)
-        if: runner.os == 'macOS'
-        run: brew install uv
-
       - name: Install uv (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -1014,10 +1063,6 @@ jobs:
       # run in CI. Both assert real yamllint behaviour (a trailing-space finding
       # blocks; a `-weird.yaml` filename is still content-checked rather than
       # eaten by argparse), so they were pure decoration until now.
-      - name: Install yamllint (macOS)
-        if: runner.os == 'macOS'
-        run: brew install yamllint
-
       - name: Install yamllint (Linux)
         if: runner.os == 'Linux'
         run: pipx install yamllint
@@ -1026,11 +1071,9 @@ jobs:
       #
       # That asymmetry is exactly what the reporter at the bottom exists to
       # catch: both suites passed on ubuntu and skipped silently on macOS, so
-      # half the matrix was proving nothing about either check. Linux needs no
-      # step; naming that here is cheaper than someone rediscovering it.
-      - name: Install shellcheck and helm (macOS)
-        if: runner.os == 'macOS'
-        run: brew install shellcheck helm
+      # half the matrix was proving nothing about either check. The macOS step
+      # above installs both. Linux needs no step; naming that here is cheaper
+      # than someone rediscovering it.
 
       # hadolint — the new `pre-commit-hadolint` cases would otherwise be
       # decoration, and the reporter at the bottom of this job FAILS rather
@@ -1039,10 +1082,6 @@ jobs:
       # Pinned rather than `latest`, for the reason spelled out under yq: a
       # floating tag makes this job's behaviour change without a commit. There
       # is no apt package, so Linux takes the release binary directly.
-      - name: Install hadolint (macOS)
-        if: runner.os == 'macOS'
-        run: brew install hadolint
-
       - name: Install hadolint (Linux)
         if: runner.os == 'Linux'
         env:
@@ -1080,14 +1119,10 @@ jobs:
       # differently. Installing the wrong one would make six cases in
       # linters.rs fail in a way that looks like a hook bug.
       #
-      # So: Homebrew's `yq` formula IS mikefarah's, and on Linux the release
-      # binary is fetched directly at a PINNED tag rather than through a distro
+      # So: the release binary is fetched directly at a PINNED tag, on both
+      # platforms (macOS in the step above), rather than through a distro
       # package (Ubuntu's `yq` is the Python one) or `latest` (which would make
       # this job's behaviour change without a commit).
-      - name: Install yq — mikefarah/yq (macOS)
-        if: runner.os == 'macOS'
-        run: brew install yq
-
       - name: Install yq — mikefarah/yq (Linux)
         if: runner.os == 'Linux'
         env:
@@ -1222,10 +1257,6 @@ jobs:
       # one tool over. kustomize rides along because the kubeconform check
       # requires both. Versions pinned: an upstream release must not be able
       # to change what this suite asserts.
-      - name: Install the k8s tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install kube-linter kubeconform kustomize
-
       - name: Install the k8s tools (Linux)
         if: runner.os == 'Linux'
         env:
@@ -1271,15 +1302,8 @@ jobs:
       # tee, not a second run: the skip check below reads this output rather
       # than paying for the whole suite twice. Depends on the workflow-level
       # `shell: bash` above for pipefail — see the comment there.
-      # The CPU sampler's smoke test (proctree::tests::the_platform_sees_a_
-      # burning_child_and_its_reaped_time) is the only test that catches reading
-      # macOS mach ticks as nanoseconds — and ticks EQUAL nanoseconds on Intel,
-      # so it only means something on Apple Silicon. Fail loudly if the macOS
-      # leg ever stops being arm64 rather than let that test pass vacuously.
-      - name: The macOS leg is Apple Silicon (mach ticks are not ns there)
-        if: runner.os == 'macOS'
-        run: test "$(uname -m)" = arm64
-
+      # The CPU sampler's smoke test proves nothing on Intel, where mach ticks
+      # equal nanoseconds: macos-arm64-weekly.yaml runs it on Apple Silicon.
       - name: make test
         run: make test 2>&1 | tee /tmp/hooks-test.log
 
@@ -1403,7 +1427,7 @@ jobs:
     needs: verify
     if: ${{ needs.verify.outputs.load_any == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
