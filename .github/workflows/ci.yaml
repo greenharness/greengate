@@ -974,8 +974,8 @@ jobs:
       # macOS takes every tool from PyPI or its own release, never Homebrew:
       # Homebrew no longer supports Intel, and `brew install ruff` alone ran
       # past this job's limit (2026-12-24). Same pins as the Linux steps
-      # below, but for hadolint; shellcheck and helm come with the Linux image, so only this
-      # step names a version for them.
+      # below, but for hadolint; shellcheck and helm come with the Linux image,
+      # so only this step names a version for them.
       - name: Install the linters and k8s tools (macOS)
         if: runner.os == 'macOS'
         env:
@@ -1214,6 +1214,13 @@ jobs:
       # the stub tier cannot say what pnpm itself does.
       - name: Install the tools the hooks drive
         run: npm i -g eslint prettier pyright pnpm
+
+      # The macOS image has npm 10, whose `install --dry-run --json` prints
+      # counts without the lists that snapshot_prep.rs reads, so the real-npm
+      # tests in snapshot_deps.rs fail. Same pin as release.yaml.
+      - name: Install npm 11 (macOS)
+        if: runner.os == 'macOS'
+        run: npm install -g npm@11.6.2 && npm --version
 
       # snapshotDeps reuse clones node_modules copy-on-write or refuses; it
       # never falls back to a plain copy (clone_dir). The runner's root is
