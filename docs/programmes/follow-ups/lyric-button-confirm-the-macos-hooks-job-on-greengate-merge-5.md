@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 +++
@@ -23,3 +23,14 @@ Either the `hooks (macos-latest)` job passes on `557a6d461`, or a failure is nam
 ## Done when
 
 The `hooks (macos-latest)` conclusion for `557a6d461` is recorded in this ticket's Resolution, and any failure has its own ticket.
+
+## Resolution
+
+gist: `hooks (macos-latest)` passes on `557a6d461`: the first attempt never got a runner, the rerun is green.
+
+- Conclusion on `557a6d461`: `success`, 2026-12-24 05:29 to 05:43 UTC, attempt 2 of [CI run 51409968479](https://github.com/greenharness/greengate/actions/runs/51409968479/job/159212647161). The job checked out `557a6d46196a`.
+- Attempt 1 was `cancelled` on 2026-12-23: "The job was not acquired by Runner of type hosted even after multiple attempts". No step ran, so it was no test failure.
+- `make test` ran the integration suite with 1086 passed and 0 failed, the `land_detach` tests included, among them the five `a_tag_line_…_is_refused` cases; the `TagLine` unit tests (`land_base::tests::tag_line_*`) pass too. The `test t ... FAILED` lines in the log come from fixture crates that are meant to fail.
+- The next merge, `8e5136928`, adds only programme docs, and its `hooks (macos-latest)` and `load (macos-latest)` both pass (run 51416235964).
+- `load (macos-latest)` on `557a6d461` itself was cancelled again on attempt 2, so that run still reads `cancelled` as a whole; the pass on `8e5136928` covers the same code.
+- No failure, so no ticket is filed.
