@@ -149,6 +149,12 @@ none, under the admission lock, when:
   since the last admission, unless the waiter's own process already holds a
   slot (one commit's checks are not spaced apart). The cap is
   `max(1, cores/2)`, with `cores` as [Cores](#cores) counts them;
+- **automatic, one slot held:** the floor of 2. The waiter is admitted
+  whatever the load when the grant makes at most 2 held slots, 60 s have
+  passed since the last admission (with no exemption for the waiter's own
+  process), and memory pressure reads `normal`.
+  [`greengate.hostSecondSlot 0`](configuration.md#greengatehostsecondslot--the-off-switch-for-the-second-slot)
+  turns it off;
 - **`greengate.hostSlots N`:** N free slots are enough, with no load test and no
   ramp. `0` turns slots off.
 
@@ -158,9 +164,18 @@ holders' own load: one holder at `jobs 2` measured 12.3 against an idle
 baseline of about 4, so a test against the cores alone kept every other slot
 shut while that holder ran.
 
+The floor of 2 is there because `load1` also counts work outside the queue:
+on 2026-12-23 one slot was held for 92% of busy slot time while others waited.
+**Memory pressure** is its guard. macOS reads
+`kern.memorystatus_vm_pressure_level` (1 `normal`, 2 `warning`, 4 `critical`);
+Linux reads the `some avg10` of `/proc/pressure/memory`, `warning` from 10.
+Where it cannot be read the floor stays closed and the load test decides.
+`greengate slots` prints `memory pressure: …` when it is not `normal`.
+
 A waiter that is not admitted says why, after whom it waits behind:
 `(2 ahead)`, `(slots full 3/3)`,
-`(load 31.0 >= 14 (6 cores + 4×2 holder jobs))` or
+`(load 31.0 >= 14 (6 cores + 4×2 holder jobs))`,
+`(memory pressure warning, load 31.0 >= 14)` or
 `(one new holder per minute)`. The first such line is followed, once, by
 `see: greengate slots`.
 

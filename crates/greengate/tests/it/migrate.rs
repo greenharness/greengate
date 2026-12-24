@@ -310,6 +310,50 @@ fn doctor_names_the_host_sizing_and_its_source() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("host slots"));
 }
 
+/// With the second slot switched off, doctor and `slots` say so and by what,
+/// and an environment `1` still names the git config that holds it off.
+#[test]
+fn doctor_and_slots_name_what_turned_the_second_slot_off() {
+    let repo = Repo::new();
+    std::fs::write(repo.path("off"), "[greengate]\n\thostSecondSlot = 0\n").unwrap();
+    let run = |verb: &str, env: &str, config: &str| {
+        let out = crate::common::amont_cmd()
+            .arg(verb)
+            .current_dir(&repo.dir)
+            .env("GIT_CONFIG_GLOBAL", repo.path(config))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GREENHARNESS_SLOT_DIR", repo.path("slot-dir"))
+            .env_remove("GREENGATE_HOST_SLOTS")
+            .env("GREENGATE_HOST_SECOND_SLOT", env)
+            .output()
+            .expect("run the verb");
+        let said = if verb == "doctor" {
+            out.stderr
+        } else {
+            out.stdout
+        };
+        String::from_utf8_lossy(&said).into_owned()
+    };
+    let by_git = "host second slot: off (git config --global greengate.hostSecondSlot)";
+    let by_env = "host second slot: off (GREENGATE_HOST_SECOND_SLOT)";
+    // The slot directory exists on Unix only, so `slots` has none to read
+    // elsewhere.
+    let verbs: &[&str] = if cfg!(unix) {
+        &["doctor", "slots"]
+    } else {
+        &["doctor"]
+    };
+    for verb in verbs {
+        for (env, config, line) in [("1", "off", by_git), ("0", "empty", by_env)] {
+            let said = run(verb, env, config);
+            assert!(said.lines().any(|l| l == line), "{verb}: {said}");
+            assert!(line.len() <= 80);
+        }
+        let on = run(verb, "", "empty");
+        assert!(!on.contains("host second slot"), "{verb}: {on}");
+    }
+}
+
 /// A host with no `greengate.*` key gets no warning: git's exit 1 is no rows.
 #[test]
 fn doctor_says_nothing_about_git_on_a_host_with_no_keys() {
