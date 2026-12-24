@@ -428,6 +428,40 @@ fn a_result_must_sit_in_the_artifact_named_for_its_gate() {
     let _ = std::fs::remove_dir_all(results_dir(&repo));
 }
 
+/// download-artifact gives a lone artifact no directory of its own.
+#[test]
+fn a_lone_result_unpacked_without_its_directory_is_signed() {
+    if missing("jq") {
+        return;
+    }
+    let (repo, tree) = repo_with_commit();
+    result_in(
+        &repo,
+        "",
+        "ci-hooks-macos",
+        "aarch64-macos",
+        &tree,
+        "success",
+    );
+    let (o, said) = plan(&repo);
+    assert_eq!(value(&o, "macos"), "ci-hooks-macos", "{said}");
+    let _ = std::fs::remove_dir_all(results_dir(&repo));
+}
+
+/// Two files with no directory are one artifact claiming two gates.
+#[test]
+fn several_results_without_a_directory_are_not_signed() {
+    if missing("jq") {
+        return;
+    }
+    let (repo, tree) = repo_with_commit();
+    result_in(&repo, "", "ci-rust", "x86_64-linux", &tree, "success");
+    result_in(&repo, "", "ci-msrv", "x86_64-linux", &tree, "success");
+    let (o, said) = plan(&repo);
+    assert_eq!(value(&o, "linux"), "", "{said}");
+    let _ = std::fs::remove_dir_all(results_dir(&repo));
+}
+
 #[test]
 fn no_results_signs_nothing() {
     if missing("jq") {
