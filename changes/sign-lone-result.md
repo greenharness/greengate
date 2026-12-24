@@ -1,1 +1,0 @@
-patch: the CI signing step signs a result that download-artifact unpacked with no directory of its own, which it does when only one result exists (every other gate reused). v6.25.0 was never published for that reason: this release carries it.

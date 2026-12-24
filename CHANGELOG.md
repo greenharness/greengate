@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.25.1
+
+patch: the CI signing step signs a result that download-artifact unpacked with no directory of its own, which it does when only one result exists (every other gate reused). v6.25.0 was never published for that reason: this release carries it.
+
 ## v6.25.0
 
 `greengate land --tag v<x>` (and `--detach`) now refuses a `v*` tag whose commit is not on the default branch's first-parent line, naming the merge commit to tag instead; `greengate.releaseBranch` names another release line, or `any` turns the check off.
