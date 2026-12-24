@@ -974,7 +974,7 @@ jobs:
       # macOS takes every tool from PyPI or its own release, never Homebrew:
       # Homebrew no longer supports Intel, and `brew install ruff` alone ran
       # past this job's limit (2026-12-24). Same pins as the Linux steps
-      # below; shellcheck and helm come with the Linux image, so only this
+      # below, but for hadolint; shellcheck and helm come with the Linux image, so only this
       # step names a version for them.
       - name: Install the linters and k8s tools (macOS)
         if: runner.os == 'macOS'
@@ -998,8 +998,9 @@ jobs:
             echo "::error::could not download $3 from $2 $1"
             return 1
           }
-          gh_dl v2.12.0 hadolint/hadolint hadolint-Darwin-x86_64
-          install -m 0755 "$dl/hadolint-Darwin-x86_64" "$bin/hadolint"
+          # Not the Linux pin: v2.12.0's Mac binary crashes on current macOS.
+          gh_dl v2.14.0 hadolint/hadolint hadolint-macos-x86_64
+          install -m 0755 "$dl/hadolint-macos-x86_64" "$bin/hadolint"
           gh_dl v4.44.6 mikefarah/yq yq_darwin_amd64
           install -m 0755 "$dl/yq_darwin_amd64" "$bin/yq"
           gh_dl v0.10.0 koalaman/shellcheck shellcheck-v0.10.0.darwin.x86_64.tar.xz
