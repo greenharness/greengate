@@ -180,9 +180,13 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.verb(&["ship"], args)
+    }
+
+    fn verb(&self, verb: &[&str], args: &[&str]) -> Command {
         let mut command = common::amont_cmd();
         command
-            .arg("ship")
+            .args(verb)
             .args(args)
             .current_dir(&self.repo)
             .stdin(Stdio::null())
@@ -1010,4 +1014,42 @@ fn a_forgejo_head_whose_status_pages_never_end_is_unreadable_and_never_merges() 
         fixture.calls()
     );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+}
+
+/// What Forgejo answers past the last status page: `null`, never `[]`.
+const NULL_STATUS_PAGE: &str = "{\"state\":\"success\",\"statuses\":null}";
+
+#[test]
+fn a_null_forgejo_status_page_ends_the_list_and_ship_merges_on_page_one() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("checks.2", NULL_STATUS_PAGE);
+    let mut command = fixture.command(&["7", "--wait", "0"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fixture.merge_calls().len(), 1, "{:?}", fixture.calls());
+    let calls = fixture.calls();
+    assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
+}
+
+#[test]
+fn a_null_forgejo_status_page_ends_the_list_and_ci_wait_judges_page_one() {
+    for (status, code) in [("success", 0), ("failure", 10)] {
+        let (fixture, home) = forgejo();
+        fixture.state(
+            "checks",
+            &format!("{{\"state\":\"{status}\",\"statuses\":[{{\"context\":\"ci\",\"status\":\"{status}\",\"updated_at\":\"2026-12-12T10:00:00Z\"}}]}}"),
+        );
+        fixture.state("checks.2", NULL_STATUS_PAGE);
+        let mut command = fixture.verb(&["ci", "wait"], &["--pr", "7", "--wait", "0"]);
+        command.env("HOME", &home);
+        let output = command.output().expect("run");
+        assert_eq!(output.status.code(), Some(code), "{status}: {output:?}");
+        let calls = fixture.calls();
+        assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
+    }
 }

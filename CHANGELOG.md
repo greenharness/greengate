@@ -8,6 +8,19 @@ missing here.
 
 ## Unreleased
 
+## v6.25.2
+
+patch: the CI signing step downloads each gate result by its exact artifact name, so what an artifact holds can no longer name another gate: the flat-file fallback of 6.25.1 is gone and only `<artifact>/<file>` is read.
+
+- Host slots: with automatic sizing, a second heavy job now starts beside the
+  first once 60 s have passed since the last admission, whatever the one-minute
+  load, unless the host is under memory pressure. The third keeps the load test.
+  `git config --global greengate.hostSecondSlot 0` turns it off
+  (docs/configuration.md). In the slots crate, `Sizing` gains `AutoLoad`;
+  `Probe`, `WaitedBy` and `HostSizing` are now `#[non_exhaustive]`.
+
+patch: `greengate ship` and `greengate ci wait` read a Forgejo status page that answers `"statuses": null` as an empty page, instead of failing with "response has no usable statuses" on a pull request whose statuses fill the first page.
+
 ## v6.25.1
 
 patch: the CI signing step signs a result that download-artifact unpacked with no directory of its own, which it does when only one result exists (every other gate reused). v6.25.0 was never published for that reason: this release carries it.
