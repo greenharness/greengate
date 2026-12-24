@@ -453,7 +453,10 @@ fn a_result_nested_or_without_its_directory_is_not_signed() {
 #[test]
 fn every_gate_is_downloaded_by_name_into_its_own_directory() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yaml")).unwrap();
+    // A Windows checkout may hold CRLF line ends.
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yaml"))
+        .unwrap()
+        .replace("\r\n", "\n");
     for gate in [
         "ci-rust",
         "ci-msrv",
