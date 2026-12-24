@@ -399,14 +399,15 @@ pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
 
 /// Forgejo's combined status: `{"statuses":[{"context","status",...},...]}`,
 /// each reported at `updated_at`, else `created_at`; a status with neither
-/// comes back with no timestamp, for the caller to block on.
+/// comes back with no timestamp, for the caller to block on. A page past the
+/// last one says `"statuses":null`, never `[]`: that is an empty list.
 pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
     const WHAT: &str = "forgejo commit status";
     let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
     let statuses = match document.get("statuses") {
         Some(Value::Arr(statuses)) => statuses,
-        Some(Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_))
-        | None => {
+        Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_)) | None => {
             return Err(ForgeError::MissingField {
                 what: WHAT,
                 field: "statuses",
@@ -642,6 +643,29 @@ mod tests {
         let undated =
             parse_forgejo_status(r#"{"statuses":[{"context":"x","status":"success"}]}"#).unwrap();
         assert_eq!(undated[0].at, None);
+    }
+
+    #[test]
+    fn forgejo_null_statuses_are_an_empty_page() {
+        assert_eq!(
+            parse_forgejo_status(r#"{"state":"success","statuses":null}"#),
+            Ok(Vec::new())
+        );
+        for text in [
+            "{}",
+            r#"{"statuses":{}}"#,
+            r#"{"statuses":"null"}"#,
+            r#"{"statuses":false}"#,
+            r#"{"statuses":0}"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_forgejo_status(text),
+                    Err(ForgeError::MissingField { .. })
+                ),
+                "{text}"
+            );
+        }
     }
 
     #[test]
