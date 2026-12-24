@@ -1,0 +1,19 @@
+greengate-provenance-v1
+commit fec1230674a6464cc70e89f7f3cab2426f5c52ee
+tree 014e4686e6bd16433ae4c2849eb15994315f0cce
+canon 67824a3eb78300142eb53ddd404b4234e4d73386
+patch 3c9d44763d791de9498311d9f27447c412ad9c4b
+plan docs/plans/2026-12-24-second-host-slot-floor.md 52df127072239462965e8bec09ad873372a9fd4eb15af85b99b5b79ad1b009ff
+review reviewed 00c4f819e732036a3cfbacf49cc9e89a044201ab944101fe63677afa0163e583
+code-review backend reviewed 00c4f819e732036a3cfbacf49cc9e89a044201ab944101fe63677afa0163e583
+code-review lang:rust carried 20da4470e98f98255fee2885bd09e9c1698b5af098067716646671a486f90e66
+code-review unix reviewed 00c4f819e732036a3cfbacf49cc9e89a044201ab944101fe63677afa0163e583
+preview not-required
+producer greenbelay 6.38.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAbMHjSZgl1OiA4CCH7dgIVHt4xymzt517pJIkJkLRGc
+zQsrpsPwUSrmkf5n9M+PLn2YRjsGl2og8anrvFHwIaAw==
+-----END SSH SIGNATURE-----
