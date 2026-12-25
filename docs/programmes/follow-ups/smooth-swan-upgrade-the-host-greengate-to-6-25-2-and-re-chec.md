@@ -15,9 +15,10 @@ From homelab's agents-many-nodes fold of an-t227 (PR 2484, 2026-12-24).
 `"statuses": null`. The fix is on greengate main (47212d8ff, "fix(ship): read
 null Forgejo status page"), released in v6.25.2. The host's greengate was
 6.25.1 when filed and is 6.25.2 since 2026-12-25. What is left is the live
-check: does greengate 6.25.2 read a null status page on a homelab PR? This is
-also the homelab check onyx-ferry's answer asks for, so closing this ticket
-closes that part of onyx-ferry.
+check: does greengate 6.25.2 read a null status page on a homelab PR?
+`ci wait` and `ship` read statuses through the same `CliGateway::forgejo_checks`,
+so a `ci wait` pass covers onyx-ferry's status read; onyx-ferry's own
+criterion (`ship` on a green homelab PR) closes only if `ship` is run too.
 
 ## Look at
 
@@ -28,6 +29,7 @@ closes that part of onyx-ferry.
 
 ## Answer looks like
 
-`greengate ci wait --pr <N>` (it only reads) on a homelab PR with a null
-status page reads its checks without the "no usable `statuses`" error. To
+From a homelab checkout, `greengate ci wait --pr <N>` (it only reads) on a
+homelab PR whose head answers `"statuses": null` past its last page (check
+with curl first) reads its checks without the "no usable `statuses`" error. To
 prove `ship` itself, run it only on a green homelab PR that is meant to merge.
