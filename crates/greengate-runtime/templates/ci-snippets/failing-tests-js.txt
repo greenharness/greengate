@@ -1,0 +1,23 @@
+rm -f .ci/failing.txt
+if [ -f .ci/test-report.json ]; then
+  gg_failing=$(mktemp .ci/.failing.XXXXXX)
+  if ! node - .ci/test-report.json "$gg_failing" <<'GG_FAILING'
+const fs = require("fs"), path = require("path");
+const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const failing = [];
+for (const f of (report && report.testResults) || []) {
+  const file = path.relative(process.cwd(), f.name || "");
+  const failed = (f.assertionResults || []).filter((a) => a.status === "failed");
+  for (const a of failed) failing.push(clean(`${file} > ${a.fullName}`));
+  if (!failed.length && f.status === "failed") failing.push(clean(file));
+}
+fs.writeFileSync(process.argv[3], failing.map((id) => id + "\n").join(""));
+GG_FAILING
+  then
+    rm -f "$gg_failing"
+    echo "failing tests js: cannot read .ci/test-report.json" >&2
+    exit 1
+  fi
+  mv "$gg_failing" .ci/failing.txt
+fi

@@ -1,0 +1,71 @@
+rm -f .ci/failing.txt
+if [ -f .ci/go-test.json ]; then
+  gg_failing=$(mktemp .ci/.failing.XXXXXX)
+  if ! LC_ALL=C awk '
+  function clean(s) {
+    gsub(/[\001-\037\177]+/, " ", s)
+    sub(/^ +/, "", s)
+    sub(/ +$/, "", s)
+    return s
+  }
+  function hex(c) {
+    return index("0123456789abcdef", tolower(c)) - 1
+  }
+  function field(line, key,   at, rest, out, c, escaped, i) {
+    at = index(line, ",\"" key "\":\"")
+    if (at == 0) return ""
+    rest = substr(line, at + length(key) + 5)
+    out = ""
+    for (i = 1; i <= length(rest); i++) {
+      c = substr(rest, i, 1)
+      if (c == "\"") return out
+      if (c != "\\") { out = out c; continue }
+      i++
+      escaped = substr(rest, i, 1)
+      if (escaped == "n" || escaped == "t" || escaped == "r") out = out " "
+      else if (escaped == "u" && substr(rest, i + 1, 2) == "00") {
+        out = out sprintf("%c", hex(substr(rest, i + 3, 1)) * 16 + hex(substr(rest, i + 4, 1)))
+        i += 4
+      } else if (escaped == "u") out = out "\\u"
+      else out = out escaped
+    }
+    return out
+  }
+  /^\{/ {
+    line = "," substr($0, 2)
+    if (index(line, ",\"Action\":\"fail\"") == 0) next
+    pkg = field(line, "Package")
+    test = field(line, "Test")
+    if (test == "") {
+      if (!(pkg in pkg_seen)) { pkg_seen[pkg] = 1; pkgs[++npkgs] = pkg }
+      next
+    }
+    key = pkg SUBSEP test
+    if (key in failed) next
+    failed[key] = 1
+    order[++nfailed] = key
+    names[key] = pkg "." test
+    pkg_of[key] = pkg
+    test_of[key] = test
+    has_failure[pkg] = 1
+  }
+  END {
+    for (n = 1; n <= nfailed; n++) {
+      name = test_of[order[n]]
+      for (j = 1; j <= length(name); j++) {
+        if (substr(name, j, 1) == "/") has_failed_child[pkg_of[order[n]] SUBSEP substr(name, 1, j - 1)] = 1
+      }
+    }
+    for (n = 1; n <= nfailed; n++) {
+      if (!(order[n] in has_failed_child)) print clean(names[order[n]])
+    }
+    for (n = 1; n <= npkgs; n++) {
+      if (pkgs[n] != "" && !(pkgs[n] in has_failure)) print clean(pkgs[n])
+    }
+  }' .ci/go-test.json > "$gg_failing"; then
+    rm -f "$gg_failing"
+    echo "failing tests go: cannot read .ci/go-test.json" >&2
+    exit 1
+  fi
+  mv "$gg_failing" .ci/failing.txt
+fi
