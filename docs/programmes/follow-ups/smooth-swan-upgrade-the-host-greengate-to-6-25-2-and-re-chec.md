@@ -21,7 +21,10 @@ homelab PR.
 ## Look at
 
 - greengate `crates/greengate-runtime/src/forge.rs` and `crates/greengate/tests/it/ship.rs` at 47212d8ff.
-- `greengate --version` on the host (6.25.1 when filed).
+- `greengate --version` on the host (6.25.1 when filed; 6.25.2 on
+  2026-12-25, so only the re-check on a homelab PR is left).
+- onyx-ferry-greengate-ship-and-ci-wait-read-no-statuses-on-f.md, the
+  diagnosis this upgrade carries to the host.
 
 ## Answer looks like
 
