@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/rnd-ci-rollout/t02-templates-carry-mode-job
 repos: [greengate]
 adrs: [ADR-0094, ADR-0111]
@@ -160,7 +160,7 @@ Python tag still runs the suite, and that a superseded pending main run posts no
 ## Phases
 
 - [x] Phase 1 — templates, snippets, tests, docs (one PR): `templates/ci/github/rust.yaml`, `templates/ci/forgejo/rust.yaml`, `templates/ci/github/go.yaml`, `templates/ci/forgejo/go.yaml`, `templates/ci/github/python.yaml`, `templates/ci/forgejo/python.yaml`, `templates/ci/github/js.yaml`, `templates/ci/forgejo/js.yaml`, `crates/greengate-runtime/templates/ci-snippets/main-tests-labels.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-rust.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-go.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-python.txt`, `crates/greengate-runtime/templates/ci-snippets/failing-tests-js.txt`, `crates/greengate-runtime/src/ci_snippets.rs`, `crates/greengate/tests/it/ci_templates.rs`, `docs/ci.md`, `changes/templates-carry-mode-job.md`
-- [ ] Phase 2 — release: the greengate release PR (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `greenharness.toml`) and its tag through `tag-release`, named in the ticket's Resolution in decisions.
+- [x] Phase 2 — release: the greengate release PR (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `greenharness.toml`) and its tag through `tag-release`, named in the ticket's Resolution in decisions.
 
 ## Verification
 
@@ -223,6 +223,8 @@ and the Go one over a real `go test -json` run, when go is installed.
 
 - 2026-12-25 — Merged main, where f295, f346 and ADR-0110 had meanwhile given the Rust, Go and Python templates `sign`, `evidence` and the pull-request-run reuse. The non-goal "no `sign` or `evidence` job" and "a `v*` tag runs the suite" are therefore overtaken: the test job carries the JS job's tag exclusion, `sign` and `evidence` stay as main has them, and the reuse steps read the mode from the `mode` job instead of a second reader in the test job, as `js.yaml` does. `ci-snippets` knows 13 names (main's `main note` and `main verified` added). The Verification bullet "the Rust, Go and Python test jobs carry no tag exclusion" is overtaken with them; the tests assert the exclusion. The decisions pack is refreshed in its own commit, as every branch does when it is behind. The new `uses:` lines take main's pins (checkout v7.0.1, cache v6.1.0) and the Forgejo `mode` job main's `node:26`.
 - 2026-12-25 — A cancelled test step names the red tests it reached but never saves its partial list, so Behaviour's "saves the baseline" holds for a run that finished. Found in review; what a real forge reports as the outcome of a cancelled step is not observed yet.
+
+- 2026-12-25 — Phase 2 ships as v6.26.0: a minor, since the templates and `ci-snippets` gain blocks and `ship` and `land --wait` gain behaviour. This release pull request closes the plan; the tag and its artifacts are recorded in the ticket's Resolution in decisions.
 
 ## Implementation review
 
