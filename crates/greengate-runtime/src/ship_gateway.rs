@@ -9,12 +9,13 @@
 
 use crate::bounded_child::{run, ChildRead, Limits, Stdin};
 use crate::forge::{self, CheckRecord, ForgeKind, Remote};
+use crate::git;
 use crate::json_read::{self, Value};
 use crate::live_ff;
 use crate::ship::{self, Report};
 use crate::ship_run::{
-    call_deadline, deadline_of, http_status, rerun_line, say, Gateway, GatewayError, MergeReply,
-    MergeState, PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
+    call_deadline, deadline_of, http_status, one_line, rerun_line, say, BaseCheck, Gateway,
+    GatewayError, MergeReply, MergeState, PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
 };
 use std::path::Path;
 use std::process::Command;
@@ -248,9 +249,15 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, GatewayError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| missing("headRefOid"))?
                 .to_string();
+            let base_ref = document
+                .get("baseRefName")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             Ok(PrView {
                 state,
                 head_sha,
+                base_ref,
                 conflicting: document.get("mergeable").and_then(Value::as_str)
                     == Some("CONFLICTING"),
                 merge_state: match document.get("mergeStateStatus").and_then(Value::as_str) {
@@ -274,9 +281,16 @@ fn parse_view(kind: ForgeKind, text: &str) -> Result<PrView, GatewayError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| missing("head.sha"))?
                 .to_string();
+            let base_ref = document
+                .get("base")
+                .and_then(|base| base.get("ref"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             Ok(PrView {
                 state,
                 head_sha,
+                base_ref,
                 conflicting: json_bool(document.get("mergeable")) == Some(false),
                 merge_state: MergeState::Other,
             })
@@ -400,6 +414,10 @@ impl Gateway for CliGateway {
         }
     }
 
+    fn base_check(&self, base: &str, head: &str) -> BaseCheck {
+        base_check_in(Path::new("."), base, head, self.pr)
+    }
+
     fn merge_deadline(&self) -> Duration {
         match self.remote.kind {
             ForgeKind::Github => call_deadline(),
@@ -478,6 +496,78 @@ impl Gateway for CliGateway {
                 format!("left alone ({reason})")
             }
         }
+    }
+}
+
+/// Whether `head` contains the tip of `base` on the `origin` of the repository
+/// at `dir`: the base is fetched (once more on failure, as sibling runs in one
+/// clone contend for that ref's lock), the head of pull request `pr` too when
+/// it is not here yet, then git is asked about ancestry. All the calls share
+/// one [`call_deadline`].
+fn base_check_in(dir: &Path, base: &str, head: &str, pr: u64) -> BaseCheck {
+    if base.is_empty() {
+        return BaseCheck::Unread("the pull request names no base branch".to_string());
+    }
+    let started = Instant::now();
+    let ssh = git::configured_ssh();
+    // `Ok` is git's exit code and stderr; `Err` says why there is none.
+    let ask = |args: &[&str]| -> Result<(Option<i32>, String), String> {
+        let (options, env) = git::remote_env(ssh);
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(dir)
+            .args(options)
+            .args(args)
+            .envs(env);
+        let limits = Limits {
+            deadline: call_deadline().saturating_sub(started.elapsed()),
+            max_stream_bytes: MAX_STREAM_BYTES,
+        };
+        match run(&mut command, Stdin::Null, limits) {
+            Ok(ChildRead::Exited { status, captured }) => {
+                let stderr = one_line(&String::from_utf8_lossy(&captured.stderr));
+                // With nothing on stderr (git killed by a signal), the status says why.
+                let detail = if stderr.is_empty() {
+                    status.to_string()
+                } else {
+                    stderr
+                };
+                Ok((status.code(), detail))
+            }
+            Ok(ChildRead::TimedOut(_)) => Err("did not finish in time".to_string()),
+            Ok(ChildRead::Overflowed(_)) => Err("printed too much".to_string()),
+            Err(e) => Err(format!("did not run: {e}")),
+        }
+    };
+    let must = |args: &[&str]| -> Result<(), String> {
+        let step = format!("git {}", args.join(" "));
+        match ask(args) {
+            Ok((Some(0), _)) => Ok(()),
+            Ok((_, stderr)) => Err(format!("{step} failed: {stderr}")),
+            Err(why) => Err(format!("{step} {why}")),
+        }
+    };
+    let remote_base = format!("refs/remotes/origin/{base}");
+    let refspec = format!("+refs/heads/{base}:{remote_base}");
+    let fetch_base = ["fetch", "-q", "origin", &refspec];
+    if let Err(first) = must(&fetch_base) {
+        if let Err(again) = must(&fetch_base) {
+            return BaseCheck::Unread(format!("{again} (first try: {first})"));
+        }
+    }
+    let commit = format!("{head}^{{commit}}");
+    if must(&["cat-file", "-e", &commit]).is_err() {
+        let pull_head = format!("refs/pull/{pr}/head");
+        if let Err(step) = must(&["fetch", "-q", "origin", &pull_head]) {
+            return BaseCheck::Unread(step);
+        }
+    }
+    match ask(&["merge-base", "--is-ancestor", &remote_base, head]) {
+        Ok((Some(0), _)) => BaseCheck::Contains,
+        Ok((Some(1), _)) => BaseCheck::Behind,
+        Ok((_, stderr)) => BaseCheck::Unread(format!("git merge-base failed: {stderr}")),
+        Err(why) => BaseCheck::Unread(format!("git merge-base {why}")),
     }
 }
 
@@ -736,6 +826,158 @@ mod tests {
         assert_eq!(
             limit("https://git.example.org/a/b"),
             Duration::from_secs(305)
+        );
+    }
+
+    #[test]
+    fn each_forge_view_names_its_base_and_a_view_without_one_still_parses() {
+        let base_of = |kind, text| parse_view(kind, text).unwrap().base_ref;
+        assert_eq!(
+            base_of(
+                ForgeKind::Github,
+                r#"{"state":"OPEN","headRefOid":"abc","baseRefName":"main"}"#
+            ),
+            "main"
+        );
+        assert_eq!(
+            base_of(
+                ForgeKind::Forgejo,
+                r#"{"state":"open","head":{"sha":"abc"},"base":{"ref":"release/1"}}"#
+            ),
+            "release/1"
+        );
+        assert_eq!(
+            base_of(ForgeKind::Github, r#"{"state":"OPEN","headRefOid":"abc"}"#),
+            ""
+        );
+        assert_eq!(
+            base_of(
+                ForgeKind::Forgejo,
+                r#"{"state":"open","head":{"sha":"abc"}}"#
+            ),
+            ""
+        );
+    }
+
+    /// git in `dir` with no inherited `GIT_*` and no user config; its stdout.
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(dir).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]);
+        command.args(args);
+        crate::hooks::common::strip_git_env(&mut command);
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let out = command.output().expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A bare origin whose `main` has one commit, a clone of it, and a second
+    /// clone that moves the origin. Removed on drop.
+    struct Origin {
+        root: std::path::PathBuf,
+    }
+
+    impl Origin {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("greengate-base-check-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root); // a leftover of an earlier run, if any
+            std::fs::create_dir_all(&root).expect("mkdir");
+            let origin = Origin { root };
+            git_in(
+                &origin.root,
+                &["init", "-q", "--bare", "-b", "main", "bare"],
+            );
+            git_in(&origin.root, &["clone", "-q", "bare", "other"]);
+            git_in(
+                &origin.other(),
+                &["symbolic-ref", "HEAD", "refs/heads/main"],
+            );
+            origin.commit("base");
+            git_in(&origin.other(), &["push", "-q", "origin", "main"]);
+            git_in(&origin.root, &["clone", "-q", "bare", "clone"]);
+            origin
+        }
+
+        fn clone_dir(&self) -> std::path::PathBuf {
+            self.root.join("clone")
+        }
+
+        fn other(&self) -> std::path::PathBuf {
+            self.root.join("other")
+        }
+
+        /// An empty commit in the second clone; its sha.
+        fn commit(&self, message: &str) -> String {
+            git_in(
+                &self.other(),
+                &["commit", "-q", "--allow-empty", "-m", message],
+            );
+            git_in(&self.other(), &["rev-parse", "HEAD"])
+        }
+    }
+
+    impl Drop for Origin {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root); // best-effort: a scratch path
+        }
+    }
+
+    #[test]
+    fn a_head_containing_its_base_is_contains_and_an_advanced_base_is_behind() {
+        // `configured_ssh` asks git in the process cwd: see `crate::TEST_CWD`.
+        let _cwd = crate::lock_cwd();
+        let origin = Origin::new("advance");
+        let clone = origin.clone_dir();
+        let head = git_in(&clone, &["rev-parse", "HEAD"]);
+        assert_eq!(base_check_in(&clone, "main", &head, 1), BaseCheck::Contains);
+        origin.commit("sibling");
+        git_in(&origin.other(), &["push", "-q", "origin", "main"]);
+        assert_eq!(base_check_in(&clone, "main", &head, 1), BaseCheck::Behind);
+    }
+
+    #[test]
+    fn a_head_only_under_the_pull_ref_is_fetched_and_judged() {
+        let _cwd = crate::lock_cwd();
+        let origin = Origin::new("pull-ref");
+        let clone = origin.clone_dir();
+        let head = origin.commit("the pull request");
+        git_in(
+            &origin.other(),
+            &["push", "-q", "origin", "HEAD:refs/pull/1/head"],
+        );
+        assert_eq!(base_check_in(&clone, "main", &head, 1), BaseCheck::Contains);
+    }
+
+    #[test]
+    fn an_unreachable_origin_or_an_unnamed_base_is_unread() {
+        let _cwd = crate::lock_cwd();
+        let origin = Origin::new("unreachable");
+        let clone = origin.clone_dir();
+        let head = git_in(&clone, &["rev-parse", "HEAD"]);
+        assert!(matches!(
+            base_check_in(&clone, "", &head, 1),
+            BaseCheck::Unread(_)
+        ));
+        let gone = origin.root.join("gone").display().to_string();
+        git_in(&clone, &["remote", "set-url", "origin", &gone]);
+        let answer = base_check_in(&clone, "main", &head, 1);
+        assert!(
+            matches!(&answer, BaseCheck::Unread(step) if step.starts_with("git fetch -q origin +refs/heads/main:")),
+            "{answer:?}"
         );
     }
 

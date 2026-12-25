@@ -152,7 +152,7 @@ pub fn gh_pr_view_argv(repo: &str, pr: u64) -> Vec<String> {
         "--repo",
         repo,
         "--json",
-        "state,headRefOid,mergeable,mergeStateStatus",
+        "state,headRefOid,baseRefName,mergeable,mergeStateStatus",
     ]));
     argv
 }

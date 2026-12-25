@@ -42,8 +42,53 @@ greengate: ship: merging 0123456 pinned to the judged head; this can take up to 
 ```
 
 It is asked only while all of it still fits the verb's 595 s: on Forgejo the
-checks must be green within about 240 s of the start. Later than that, `ship`
-exits 75 with nothing merged, and the `rerun:` command merges at once.
+checks must be green within about 240 s of the start, or about 215 s when
+the base check below takes its whole 25 s. Later than that, `ship` exits 75
+with nothing merged, and the `rerun:` command merges at once.
+
+## A head behind its base
+
+Green checks on a head built on an older base say nothing about the merged
+result. So before each merge request `ship` asks git, as merge-when-green's
+step 1d does, whether the judged head contains the tip of the pull request's
+base:
+
+```
+git fetch -q origin +refs/heads/<base>:refs/remotes/origin/<base>
+git merge-base --is-ancestor origin/<base> <head>
+```
+
+It runs in the working directory, with the repository's own SSH settings,
+under one 25 s limit; the base fetch is tried once more when it fails (sibling
+runs in one clone contend for that ref), and a head that is not in the clone
+yet is fetched from `refs/pull/<n>/head`. It says so on stderr first:
+
+```
+greengate: ship: checking 0123456 contains origin/main; a signal waits for it, up to 25s
+```
+
+A head that contains its base goes on to the merge. For a head behind it,
+`ship` reads the pull request once more: merged meanwhile at the judged head
+(by a sibling run or a person) ends 0 as already merged, and a moved head or
+a closed pull request ends 12 as such. Otherwise it ends exit 12 `behind`,
+nothing merged, with the commands to run on the pull request's branch:
+
+```
+greengate: ship: why: head 0123456 does not contain origin/main; nothing was merged; run these on the pull request's branch
+greengate: ship: next: git rebase origin/main
+greengate: ship: next: greengate land --force
+greengate: ship: next: greengate ship 12
+```
+
+An answer git did not give (no base in the pull request, a failed fetch, a
+missing head, any other exit) ends exit 11 `unreadable` with nothing merged,
+or exit 12 `rejected` after a refused merge request. A signal during the git
+calls is acted on once they end, up to 25 s later: 130 or 143 before any
+merge request, 12 after a refused one. With Forgejo merging off,
+nothing is merged and git is not asked. The merge request is pinned to the
+head, not to the base: a sibling merge that lands between this check and the
+merge is not caught. Only the forge's own rule that a branch be up to date
+closes that window. The rule is greengate ADR-0032.
 
 ## Losing a race with a sibling merge
 
@@ -54,7 +99,7 @@ requests on the moved base, it answers 405 "Please try again later" and reads
 `mergeable: false`. GitHub answers 405 "Base branch was modified". `ship`
 does not stop there. It runs up to 3 merge rounds, about 5 s then 7.5 s
 apart: re-read the pull request, merge if it is open at the judged head and
-mergeable, read it back. No new push is needed. Each round is announced on
+mergeable and still containing its base, read it back. Each round is announced on
 stderr before its pause:
 
 ```
@@ -72,8 +117,10 @@ exit 12 `rejected` means three refusals in a row, and exit 12 `conflicting`
 means three reads that showed the pull request not mergeable (a real
 conflict, or a forge still re-testing it). Run `greengate ship` again, or
 rebase first when it is a real conflict. A pause that would end past the
-verb's deadline ends exit 75 instead, with nothing merged. The rule is
-greengate ADR-0030.
+verb's deadline ends exit 75 instead, with nothing merged. Since a sibling
+merge moved the base, the next round usually finds the head behind it and
+ends exit 12 `behind`: only a refusal whose base did not move merges with no
+new push. The rule is greengate ADR-0032, which replaces ADR-0030.
 
 The first read of the pull request waits the same way. A pull request that
 reads open and not mergeable before any check is judged may only be under
@@ -104,10 +151,10 @@ still ends at the first such read.
 | 2 | Usage error: unknown argument, bad or too large `--wait`, more than one pull request. |
 | 3 | The pull request does not exist: named by number, or the current branch has none. |
 | 10 | A check is red. Nothing was merged. |
-| 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), or the pull request could not be re-read before the merge. Nothing was merged. |
-| 12 | Not mergeable: closed, conflicting, head moved, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
+| 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), the pull request could not be re-read before the merge, or git could not say whether the head contains its base. Nothing was merged. |
+| 12 | Not mergeable: behind its base, closed, conflicting, head moved, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
 | 13 | Outcome unknown: the merge was requested and the result could not be read, or the pull request does not read as merged. |
-| 75 | Checks still pending at the cap, or green with too little time left in this call to merge (on Forgejo, from about 240 s). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
+| 75 | Checks still pending at the cap, or green with too little time left in this call to merge (on Forgejo, from about 240 s, or 215 s after a slow base check). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
 | 130 | SIGINT before any merge request. Nothing was merged. |
 | 143 | SIGTERM before any merge request. Nothing was merged. |
 
@@ -133,7 +180,7 @@ The former keys (`status`, `pr`, `sha`, `checks`, `live`) stay at the top level
 and inside `detail` for one release; read them from `detail`.
 
 `status` is one of `merged`, `red`, `pending`, `blocked`, `closed`,
-`conflicting`, `head-moved`, `foreign-merge`, `rejected`, `unknown`,
+`conflicting`, `behind`, `head-moved`, `foreign-merge`, `rejected`, `unknown`,
 `interrupted`, `environment` or `usage`. `outcome` is `pass`, `pending`, `red`
 or `blocked`.
 
