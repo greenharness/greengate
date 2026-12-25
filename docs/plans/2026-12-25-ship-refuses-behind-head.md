@@ -140,6 +140,21 @@ review fixes (118 ship unit tests), with `cargo test -p greengate --test it
 ship` (49) and workspace clippy clean on the final tree. Not run: a live `ship` on a pull request whose base moved
 during the poll (filed as a follow-up).
 
+Observed after the rebase onto origin/main (2026-12-25):
+
+- Input: the real `greengate` binary, `ship` on a pull request whose checks
+  are green and whose base on a real bare origin advanced past the head
+  (`a_head_behind_its_base_exits_12_behind_without_a_merge_request`).
+- Expected: exit 12, status `behind`, the rebase / `land --force` / re-run
+  `next:` lines, no merge call.
+- Actual: exit 12, `"status":"behind"`, the three `next:` lines, zero merge
+  calls in the fixture's call log; the test passed on the rebased tree.
+
+Added by the implementation review: on a `behind` answer the pull request
+is read once more (merged meanwhile at the judged head ends 0, a moved or
+closed one 12 `head-moved`, a failed read says so in the why), and a signal
+during that read ends 130/143.
+
 ## Non-goals
 
 - merge-when-green step 1d's "On the One call it is a pre-check only"
