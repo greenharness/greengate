@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/bounded-waits/t11-land-wait-gains-cap
 repos: [greengate]
 ticket: decisions:bounded-waits/t11-land-wait-gains-cap
@@ -81,3 +81,27 @@ ship signal handlers. `jittered` becomes `pub(crate)`.
 - greengate: backend, lang:rust, unix (public exit code 75 and flag `--max-wait`; tui left out: no screen)
 
 <!-- panel: repos=greengate adds=contract -->
+
+## Verification results
+
+Observed 2026-12-25 on the branch rebased onto `origin/main` (input → expected → actual):
+
+- `cargo test -p greengate-runtime` → all pass → 1273 passed, 1 ignored; `land` filter 71 passed, with the cap, jitter at draws 0.0 and 1.0, the 5-read retry, the at-cap failed read and the `--json` keys.
+- `cargo test -p greengate --test it -- land_detach` → 75 at a cap of 0 with the rerun line last, 143 on SIGTERM after the first line, one object per `--json` run → 30 passed.
+- `land --wait=/nope --max-wait 571 --json` → exit 2, the wait object → exit 2, `"state":"error"`, `"cap_s":540`.
+- `land --wait /nope --max-wait 60 --json` → exit 2, the given cap → exit 2, `"cap_s":60`.
+- Running receipt, lock held, real clock, SIGTERM 2 s in → 143 within about 1 s, `rerun:` last → 143 after 0.04 s, `rerun: greengate land --wait '<r>'` last, stdout empty.
+- Same, SIGINT with `--json` → 130 and one object → 130 after 0.04 s, one object with `"state":"stopped"` and `"rerun"`.
+- Same, `--max-wait 0 --json` → 75, one object → 75, `"state":"pending"`, `"cap_s":0`, rerun with `--max-wait 0` last on stderr.
+- Running receipt, lock free, `--max-wait 0` → exit 1, not 75 → exit 1, `worker 1 died` and its `rerun: greengate land --detach` line.
+
+## Implementation review
+
+- implementation-review: approve-with-changes, then the Delta and the confirming Delta. Fixed: flag args into `WaitOutput`, `State` enum, the `--wait=` usage object, the SIGTERM sleep, the jitter test, the comments and help. Deliberate: the `< 5 s` bound is a cap check (message now says so), and the real timing is recorded above. Cost ~266k tokens, 172 s.
+- backend: approve-with-changes, then approve. Deliberate: a failed read at the cap stays exit 2, now stated in ADR-0027 and `--help`. Fixed: `cap_s` passed to `usage_json`, with a test. Cost ~145k tokens, 75 s.
+- lang:rust: approve-with-changes, then approve on the Delta. Cost ~138k tokens, 75 s.
+- unix: approve-with-changes, then approve on the Delta. 130/143 from an interrupted land are documented as such in ADR-0027. Cost ~118k tokens, 87 s.
+
+## Outcome
+
+Done: `land --wait` keeps the land's exits and adds the cap (`--max-wait`, default 540, refused above 570) and 75, with 130/143 on a signal and `rerun:` last. The bounded-waits ticket t11 closes when this PR merges.
