@@ -1,0 +1,39 @@
+name: macOS arm64 weekly
+
+# Pull requests and main prove macOS on Intel, because GitHub often has no
+# arm64 machine free (decisions ADR-0123, `ci.macos-runner`). This finds what
+# only Apple Silicon shows. Advisory: no merge and no release waits for it.
+on:
+  schedule:
+    - cron: "49 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests (macOS arm64, advisory)
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # The CPU sampler's smoke test (proctree::tests::the_platform_sees_a_
+      # burning_child_and_its_reaped_time) is the only test that catches reading
+      # macOS mach ticks as nanoseconds, and ticks EQUAL nanoseconds on Intel,
+      # so it only means something here. Fail rather than pass vacuously.
+      - name: This runner is Apple Silicon (mach ticks are not ns there)
+        run: test "$(uname -m)" = arm64
+      - name: Install the tools the tests drive
+        run: |
+          brew install ruff uv yamllint shellcheck helm hadolint yq kube-linter kubeconform kustomize
+          npm i -g eslint prettier pyright pnpm
+      - name: Git identity for the fixtures
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          git config --global init.defaultBranch main
+      - run: make test
+      - if: ${{ !cancelled() }}
+        run: make test-load

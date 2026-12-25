@@ -30,7 +30,7 @@ tree=$(git rev-parse 'HEAD^{tree}')
 expected() {
   case $1 in
     ci-rust | ci-msrv | ci-deps | ci-hooks-ubuntu | ci-load-ubuntu) echo x86_64-linux ;;
-    ci-hooks-macos | ci-load-macos) echo aarch64-macos ;;
+    ci-hooks-macos | ci-load-macos) echo x86_64-macos ;;
     ci-windows-test) echo x86_64-windows ;;
     *) return 1 ;;
   esac
@@ -68,7 +68,7 @@ if [ -d "$dir" ]; then
       echo "ci-attest-sign-plan: $gate: signing for $want"
       case $want in
         x86_64-linux) linux="$linux $gate" ;;
-        aarch64-macos) macos="$macos $gate" ;;
+        x86_64-macos) macos="$macos $gate" ;;
         x86_64-windows) windows="$windows $gate" ;;
       esac
     fi
@@ -84,7 +84,7 @@ reused() {
     fi
     case $1 in
       x86_64-linux) case "$linux " in *" $gate "*) continue ;; esac; linux="$linux $gate" ;;
-      aarch64-macos) case "$macos " in *" $gate "*) continue ;; esac; macos="$macos $gate" ;;
+      x86_64-macos) case "$macos " in *" $gate "*) continue ;; esac; macos="$macos $gate" ;;
       x86_64-windows) case "$windows " in *" $gate "*) continue ;; esac; windows="$windows $gate" ;;
     esac
     echo "ci-attest-sign-plan: $gate: reused from the pull request's run, signing for $1"
@@ -92,7 +92,7 @@ reused() {
 }
 set -f # the lists are split on blanks, never globbed
 reused x86_64-linux "${REUSED_LINUX:-}"
-reused aarch64-macos "${REUSED_MACOS:-}"
+reused x86_64-macos "${REUSED_MACOS:-}"
 reused x86_64-windows "${REUSED_WINDOWS:-}"
 
 {

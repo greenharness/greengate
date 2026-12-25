@@ -4,6 +4,7 @@ mode = "afk"
 status = "open"
 blocked_by = []
 repos = ["greengate"]
+due = "2027-01-07"
 +++
 # Release greengate after t35 and count behind-base merges
 
@@ -18,6 +19,13 @@ Run this ticket in two parts, in order:
 
 Then, two weeks after the release date, count two things from the land journal (`behind-base-accepted` lines) against the red `main` runs caused by a behind-base merge (`gh run list` on greengate's default branch). Name the journal path in the Resolution when you run it, so a later session can repeat the count. At 2 or more such red runs, reopen f96 (set its `status = "open"`, `docs/programmes/follow-ups/f96-behind-base-refusal-restarts-the-gate-for-no-overlap.md`) and note that `land` goes back to refusing. The agent judges this measure, on request.
 
+Update 2026-12-24: the release already happened. v6.25.0 (#864), v6.25.1 and
+v6.25.2 all contain f98 (`840ccc064`), and `t35` still reads open, so the hold
+of part 1 was missed and part 2 has nothing left to cut. Do not cut a release
+for this ticket and do not wait for `t35`. What remains is the two-week count:
+v6.25.1, the first published release, is of 2026-12-24, so count on or after
+2027-01-07.
+
 ## Look at
 
 - f98's Resolution, `docs/programmes/follow-ups/f98-land-accepts-behind-base-without-overlap.md`: the rule, and the `behind-base-accepted` journal event.
@@ -26,5 +34,4 @@ Then, two weeks after the release date, count two things from the land journal (
 
 ## Answer looks like
 
-- A greengate release cut after `t35` closed, with its notes, or a `HELD wait: t35 not merged` report if it did not.
 - The two-week count, with the journal path, the red-run list and the verdict. f96 reopened if the count is 2 or more.

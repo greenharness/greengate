@@ -94,7 +94,7 @@ jobs:
     name: ${{ matrix.target }}
     needs: guard
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       # One broken target must not hide the others: a partial release is
       # something to see in full, not to discover one platform at a time.
@@ -117,9 +117,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     steps:
@@ -183,7 +183,7 @@ jobs:
       - name: The packaged binary runs
         # aarch64 Linux builds on its own arch now, and musl runs on the x86
         # runner, so both join the targets whose packaged binary is executed.
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'aarch64-apple-darwin'
         run: |
           set -euo pipefail
           version="${{ needs.guard.outputs.version }}"
@@ -215,6 +215,17 @@ jobs:
           done
           echo "every packaged binary answers --help"
 
+      # The Intel runner cannot execute it. Apple Silicon refuses a binary with
+      # no valid signature, so check what can be checked here.
+      - name: The arm64 macOS binary is signed for Apple Silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          set -euo pipefail
+          for bin in greengate greengate-fleet; do
+            bin="target/${{ matrix.target }}/release/$bin"
+            [ "$(lipo -archs "$bin")" = arm64 ]
+            codesign --verify --verbose "$bin"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -310,7 +321,7 @@ jobs:
     name: every platform is proven for this tree
     needs: guard
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v7
       # greensummit's verifier at v2.0.0, pinned to the archive digest its
@@ -338,7 +349,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "GREENSUMMIT_BIN=$RUNNER_TEMP/$name/greensummit" >> "$GITHUB_ENV"
       # A dry run asks once: it rehearses, it does not wait for CI.
-      - run: ./scripts/ci-release-gates.sh --wait ${{ needs.guard.outputs.dry_run == 'true' && '0' || '2700' }}
+      - run: ./scripts/ci-release-gates.sh --wait ${{ needs.guard.outputs.dry_run == 'true' && '0' || '5400' }}
 
   # greengate stands alone (ADR-0064 `harness.standalone-tools`): installed
   # from its own archive on a clean runner with no grh, it answers --help,
@@ -890,7 +901,7 @@ jobs:
     # macOS because that is where nearly every brew user of this tool is, and
     # because the bottle-less formula builds from the darwin release asset —
     # the same bytes an actual user downloads.
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 20
     permissions:
       contents: read

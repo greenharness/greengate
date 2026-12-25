@@ -46,7 +46,7 @@ const EXIT_SIGNAL_BASE: i32 = 128;
 pub(crate) const DEFAULT_WAIT_SECONDS: u64 = 540;
 /// A cap above this is a usage error: 570 s plus 30 s is the Bash tool's
 /// 600 s maximum.
-const MAX_WAIT_SECONDS: u64 = 570;
+pub(crate) const MAX_WAIT_SECONDS: u64 = 570;
 /// The first poll interval and its ceiling, in units; each grows by 1.5.
 pub(crate) const FIRST_INTERVAL_UNITS: u64 = 5;
 pub(crate) const MAX_INTERVAL_UNITS: u64 = 30;
@@ -336,7 +336,7 @@ pub trait Gateway {
 }
 
 /// `interval` scaled by +-20 % from `jitter`.
-fn jittered(interval: Duration, jitter: f64) -> Duration {
+pub(crate) fn jittered(interval: Duration, jitter: f64) -> Duration {
     interval.mul_f64(0.8 + 0.4 * jitter.clamp(0.0, 1.0))
 }
 
