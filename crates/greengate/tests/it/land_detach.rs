@@ -791,6 +791,17 @@ fn json_prints_one_object_at_75_and_at_the_end() {
 #[test]
 fn a_cap_above_570_is_a_usage_error_and_json_still_prints_an_object() {
     let fx = ahead();
+    let missing = run(
+        &fx,
+        &["--wait", "/nonexistent", "--max-wait", "7", "--json"],
+        None,
+    );
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    assert!(
+        missing.stdout.contains("\"cap_s\":7"),
+        "a missing receipt reports the cap given: {}",
+        missing.stdout
+    );
     let refused = run(&fx, &["--wait", "r", "--max-wait", "571"], None);
     assert_eq!(refused.code, 2, "{}", refused.stderr);
     assert!(refused.stderr.contains("above 570"), "{}", refused.stderr);
@@ -839,7 +850,7 @@ fn sigterm_stops_the_waiting_only_with_143_and_the_rerun_line() {
     let out = child.wait_with_output().expect("wait output");
     assert!(
         started.elapsed() < Duration::from_secs(5),
-        "stopped within a slice"
+        "stopped before the cap"
     );
     assert_eq!(out.status.code(), Some(143));
     let last = rest.trim_end().lines().last().unwrap_or_default();

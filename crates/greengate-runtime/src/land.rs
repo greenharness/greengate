@@ -527,7 +527,7 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
 
 /// `amont land [--force] [--json] [--dry-run] [--detach]`,
 /// `amont land --tag <name> [--json] [--dry-run] [--detach]`, or
-/// `amont land --wait <receipt>`.
+/// `amont land --wait <receipt> [--max-wait SECONDS] [--json]`.
 pub fn command(args: &[OsString]) -> i32 {
     let json_out = args.iter().any(|a| a == "--json");
     let options = match parse_options(args) {
@@ -2306,8 +2306,8 @@ mod tests {
     }
 
     /// The dispatcher's allowlist reads `SWITCHES` and `VALUED`: each must
-    /// be a flag `parse_options` takes, and only `--tag` and `--wait` take
-    /// their value inline.
+    /// be a flag `parse_options` takes, and only `--tag`, `--wait` and
+    /// `--max-wait` take their value inline.
     #[test]
     fn each_listed_flag_is_parsed_by_land() {
         for flag in super::SWITCHES {
@@ -2332,6 +2332,7 @@ mod tests {
         }
         assert!(parsed(&["--tag=v1"]).is_ok());
         assert!(parsed(&["--wait=w"]).is_ok());
+        assert!(parsed(&["--wait=w", "--max-wait=5"]).is_ok());
         for word in ["--receipt=x", "--lock-fd=3", "--force=1", "--bogus", "-f"] {
             let why = parsed(&[word]).err().unwrap_or_default();
             assert!(why.starts_with("unknown argument"), "{word}: {why}");
