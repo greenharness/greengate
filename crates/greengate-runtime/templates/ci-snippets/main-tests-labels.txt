@@ -111,7 +111,8 @@ END {
     }
     state = "failure"
     desc = cut(text)
-    save = 1
+    # A cancelled step leaves a partial list: never the next baseline.
+    save = (outcome != "cancelled")
   }
   printf "{\"state\":\"%s\",\"context\":\"greensummit/main-tests\",\"description\":\"%s\"}", state, json(desc) > status_file
   close(status_file)

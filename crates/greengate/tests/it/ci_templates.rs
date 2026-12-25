@@ -1674,7 +1674,11 @@ fn jobs_of(text: &str) -> Vec<Job> {
         let key = line
             .strip_prefix("  ")
             .and_then(|rest| rest.strip_suffix(':'))
-            .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+            .filter(|k| {
+                !k.is_empty()
+                    && k.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            });
         if let Some(key) = key {
             jobs.push(Job {
                 name: key.to_string(),
@@ -2338,6 +2342,28 @@ fn an_empty_list_after_a_failed_test_step_is_a_failure_that_saves_nothing() {
     );
     assert_eq!(run.output, "save=false\n");
     assert_eq!(baseline(&dir), "");
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+/// A cancelled test step leaves a truncated list: its red tests are named,
+/// and the last whole run's baseline stays, so an unreached red test is not
+/// `new` on the next run.
+#[cfg(unix)]
+#[test]
+fn a_cancelled_run_names_its_red_tests_and_keeps_the_baseline() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let script = labeller();
+    let dir = scratch("shared-label-cancelled");
+    ids(&dir, &["one", "two"]);
+    labelled(&script, &dir, "aaaaaaa1111111", "failure");
+    let whole = baseline(&dir);
+    ids(&dir, &["one"]);
+    let run = labelled(&script, &dir, "bbbbbbb2222222", "cancelled");
+    assert_eq!(description(&run.status), "red main since aaaaaaa: one");
+    assert_eq!(run.output, "save=false\n");
+    assert_eq!(baseline(&dir), whole);
     let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
 }
 

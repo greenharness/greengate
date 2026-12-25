@@ -273,14 +273,24 @@ branch of the base repository. A baseline the cache evicted (GitHub keeps an unu
 seven days) gives one `new (no baseline)` run, then the new entry takes
 over. Main runs queue one at a time per ref, and a run still waiting when a
 newer push arrives is replaced by it: that superseded pending run posts no
-`greensummit/main-tests` status, and the next run's labels compare with the
+`greensummit/main-tests` status and, in either mode, signs nothing, so re-run
+it before tagging its commit, and the next run's labels compare with the
 last run that finished. A re-run of the same commit restores that commit's
 own baseline, so a failure first seen at that commit reads `still failing
 since <this sha>` (an older one keeps its first sha), and its save does not
 replace the entry. A cancelled main run still posts a failure
-(`no report`, or `no status computed`): run it again for a verdict. A red run
+(`no report`, `no status computed`, or the red tests it had reached) and never
+saves its partial list as the baseline: run it again for a verdict. A red run
 that names no test (a compile error) stays red as `no failing test id` and
-leaves the baseline as it was.
+leaves the baseline as it was. A Rust test binary that aborts names no test
+either: when other tests failed in the same run, only those are listed, so read
+the run.
+
+The `rnd` wiring supports one of these templates per repository: two would post
+the same `greensummit/main-tests` status and share the baseline cache key, each
+hiding the other's result. A repository with two languages needs one job
+that runs both suites, keeps each extractor's ids (an extractor replaces
+`.ci/failing.txt`) and labels the joined list once.
 
 `greengate list` prints the mode in effect and, when the manifest is not
 trusted, the mode it declares; `greengate list --json` carries both, as
@@ -306,8 +316,9 @@ modes, so the release path above is not `rnd`'s alone:
   push signs `ci-main-rust`, `ci-main-go` or `ci-main-python` after the suite
   job passed; a `v*` tag skips the suite and runs `evidence`, which waits up
   to 45 minutes for the note on the tagged tree and refuses when there is
-  none (a red main, a `[skip ci]` commit, a tree not merged to main, no
-  `ATTEST_SIGNING_KEY`). `audit` still runs on a tag, blocking.
+  none (a red main, a `[skip ci]` commit, a tree not merged to main, a
+  pending main run superseded by a newer push, no `ATTEST_SIGNING_KEY`).
+  `audit` still runs on a tag, blocking.
 
 Both need the CI key of [Signing main's evidence](#signing-mains-evidence):
 without it main goes red and the release refuses, rather than re-running the

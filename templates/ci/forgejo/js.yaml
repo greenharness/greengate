@@ -169,7 +169,8 @@ jobs:
     # One run per ref at a time: two main runs would race on the red-main
     # baseline below. holds-until: main merges land further apart than one
     # run; a run still pending when a newer push arrives is replaced and its
-    # commit gets no greensummit/main-tests (https://greenharness.github.io/greengate/ci.html).
+    # commit gets no greensummit/main-tests and no signed note: re-run it before tagging it
+    # (https://greenharness.github.io/greengate/ci.html).
     concurrency:
       group: js-${{ github.ref }}
       cancel-in-progress: false
@@ -376,7 +377,8 @@ jobs:
               }
               state = "failure"
               desc = cut(text)
-              save = 1
+              # A cancelled step leaves a partial list: never the next baseline.
+              save = (outcome != "cancelled")
             }
             printf "{\"state\":\"%s\",\"context\":\"greensummit/main-tests\",\"description\":\"%s\"}", state, json(desc) > status_file
             close(status_file)
