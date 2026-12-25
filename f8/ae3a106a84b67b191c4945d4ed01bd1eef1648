@@ -1,0 +1,19 @@
+greengate-provenance-v1
+commit f8ae3a106a84b67b191c4945d4ed01bd1eef1648
+tree 6093db858870f1251263209109bf9fbf6e95b422
+canon 5839aa3f5d1347177a8b9ee4c62429bba4e15f44
+patch 03acb0893cca914e32d9396ce97ec3ea958f9719
+plan docs/plans/2026-12-17-land-wait-gains-cap.md 9a2e13a385889b12b500cefae3eff85b860aa322265364aab7416582756ecfca
+review reviewed 182d452f8c2edebb26c83a489cebdf2298a1a23acd2d25412928c1bcac150ffa
+code-review backend reviewed 182d452f8c2edebb26c83a489cebdf2298a1a23acd2d25412928c1bcac150ffa
+code-review lang:rust carried c0a9e48dfb162334faa1146081f7909f78cd3d6fa630abd472ecdc42597ed8c7
+code-review unix carried c0a9e48dfb162334faa1146081f7909f78cd3d6fa630abd472ecdc42597ed8c7
+preview not-required
+producer greenbelay 6.38.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAHoTZgjwG5//iERgoqho2r87jVQ3rJ0xh1HQ+sQcNsL
+t2EPDj4BvzOfpBBUzNLKzJXlXu2xMtRTPwKIkhW1bdBA==
+-----END SSH SIGNATURE-----
