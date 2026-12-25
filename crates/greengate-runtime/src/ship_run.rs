@@ -618,7 +618,7 @@ fn stopped_between_rounds(
                 head,
                 checks,
                 &format!("signal {signal_number} received between merge rounds"),
-                vec![format!("{BIN} ship")],
+                vec![gateway.rerun_command()],
             ))
         }
     }
@@ -661,7 +661,7 @@ fn reread_before_merge(
                         head,
                         checks,
                         &why,
-                        vec![format!("{BIN} ship")],
+                        vec![gateway.rerun_command()],
                     ),
                 }));
             }
@@ -754,20 +754,7 @@ fn refused_by_base(
     }
     match answer {
         BaseCheck::Contains => None,
-        BaseCheck::Behind => Some(prior.ended(
-            ShipStatus::Behind,
-            head,
-            checks,
-            &format!(
-                "head {} does not contain origin/{base}; nothing was merged; run these on the pull request's branch",
-                short_sha(head)
-            ),
-            vec![
-                format!("git rebase {}", shell_word(&format!("origin/{base}"))),
-                format!("{BIN} land --force"),
-                gateway.rerun_command(),
-            ],
-        )),
+        BaseCheck::Behind => Some(behind_unless_merged(gateway, head, base, checks, prior)),
         BaseCheck::Unread(step) => {
             // 11 says no merge request was sent.
             let status = match prior {
@@ -786,6 +773,52 @@ fn refused_by_base(
             ))
         }
     }
+}
+
+/// A head git answered behind. The pull request is read once more first: a
+/// sibling `ship`, a person or the forge may have merged it meanwhile, and
+/// its own merge commit is then the base tip the head does not contain.
+fn behind_unless_merged(
+    gateway: &dyn Gateway,
+    head: &str,
+    base: &str,
+    checks: &[Settled],
+    prior: &Prior,
+) -> Flow {
+    match gateway.view() {
+        Ok(view) if view.state == PrState::Merged && view.head_sha == head => {
+            return merged(head, checks, MergedBy::Earlier);
+        }
+        Ok(view) if view.state != PrState::Open || view.head_sha != head => {
+            return prior.ended(
+                ShipStatus::HeadMoved,
+                head,
+                checks,
+                &format!(
+                    "the pull request changed before the merge (head {}, judged {})",
+                    short_sha(&view.head_sha),
+                    short_sha(head)
+                ),
+                vec![gateway.rerun_command()],
+            );
+        }
+        // Still open at the judged head, or unreadable: behind as git said.
+        Ok(_) | Err(_) => {}
+    }
+    prior.ended(
+        ShipStatus::Behind,
+        head,
+        checks,
+        &format!(
+            "head {} does not contain origin/{base}; nothing was merged; run these on the pull request's branch",
+            short_sha(head)
+        ),
+        vec![
+            format!("git rebase {}", shell_word(&format!("origin/{base}"))),
+            format!("{BIN} land --force"),
+            gateway.rerun_command(),
+        ],
+    )
 }
 
 /// Up to [`MERGE_ROUNDS`] rounds of re-read, then merge pinned to the judged
@@ -2272,6 +2305,17 @@ mod tests {
 
     fn unread() -> BaseCheck {
         BaseCheck::Unread("git fetch origin main failed: no route".to_string())
+    }
+
+    #[test]
+    fn a_behind_answer_for_a_pull_request_merged_meanwhile_reports_it_merged() {
+        // The opening read, the round's re-read, then the read after `behind`.
+        let script = Script::new(green(), vec![open(SHA), open(SHA), merged_at(SHA)]);
+        base_answers(&script, &[BaseCheck::Behind]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.status.exit(), EXIT_MERGED);
+        assert!(verdict.already_merged);
+        assert_eq!(*script.merges.borrow(), 0);
     }
 
     #[test]

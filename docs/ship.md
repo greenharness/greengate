@@ -67,9 +67,11 @@ yet is fetched from `refs/pull/<n>/head`. It says so on stderr first:
 greengate: ship: checking 0123456 contains origin/main; a signal waits for it, up to 25s
 ```
 
-A head that contains its base goes on to the merge. A head behind it ends
-exit 12 `behind`, nothing merged, with the commands to run on the pull
-request's branch:
+A head that contains its base goes on to the merge. For a head behind it,
+`ship` reads the pull request once more: merged meanwhile at the judged head
+(by a sibling run or a person) ends 0 as already merged, and a moved head or
+a closed pull request ends 12 as such. Otherwise it ends exit 12 `behind`,
+nothing merged, with the commands to run on the pull request's branch:
 
 ```
 greengate: ship: why: head 0123456 does not contain origin/main; nothing was merged; run these on the pull request's branch

@@ -525,10 +525,16 @@ fn base_check_in(dir: &Path, base: &str, head: &str, pr: u64) -> BaseCheck {
             max_stream_bytes: MAX_STREAM_BYTES,
         };
         match run(&mut command, Stdin::Null, limits) {
-            Ok(ChildRead::Exited { status, captured }) => Ok((
-                status.code(),
-                one_line(&String::from_utf8_lossy(&captured.stderr)),
-            )),
+            Ok(ChildRead::Exited { status, captured }) => {
+                let stderr = one_line(&String::from_utf8_lossy(&captured.stderr));
+                // With nothing on stderr (git killed by a signal), the status says why.
+                let detail = if stderr.is_empty() {
+                    status.to_string()
+                } else {
+                    stderr
+                };
+                Ok((status.code(), detail))
+            }
             Ok(ChildRead::TimedOut(_)) => Err("did not finish in time".to_string()),
             Ok(ChildRead::Overflowed(_)) => Err("printed too much".to_string()),
             Err(e) => Err(format!("did not run: {e}")),
