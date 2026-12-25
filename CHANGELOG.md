@@ -8,7 +8,13 @@ missing here.
 
 ## Unreleased
 
+## v6.26.0
+
 `greengate ship` refuses to merge a head that does not contain its base's tip: before each merge request it fetches the base and asks `git merge-base --is-ancestor`, and a head behind it ends exit 12 `behind` with the rebase, `greengate land --force` and the re-run as `next:` lines (greengate ADR-0032). An unanswered check ends 11 `unreadable` (12 `rejected` after a refused request). After a lost race with a sibling merge, the next round therefore usually ends `behind` instead of merging.
+
+`greengate land --wait <receipt>` keeps the shared wait contract (ADR-0114) with its land exits unchanged: `--max-wait SECONDS` sets the cap (default 540, refused above 570, 0 reads once; `--wait` already carries the receipt), a wait whose cap ends with the worker still running exits 75 with `rerun: greengate land --wait '<receipt>'` as the last stderr line (also at 130 and 143, when SIGINT or SIGTERM stops the waiting and never the land), polling is 5 s growing by 1.5 to 30 s with 20 % jitter instead of a fixed 2 s, and `--json` prints one object (verb, target, state, exit, elapsed_s, cap_s, polls, detail, rerun). A wait without `--max-wait` no longer runs forever.
+
+The Rust, Go and Python CI templates, on GitHub and on Forgejo, now carry the project-mode `mode` job the JS templates had: in `rnd` a pull request runs only `mode`, which posts `greensummit/push-gate`, and each push to main runs the suite, labels each failing test `new since <sha>` or `still failing since <sha>` and posts `greensummit/main-tests`. The labelling is now one shared POSIX `sh` and `awk` block, `main-tests labels`, fed by a per-language extractor (`failing tests rust`, `go`, `python`, `js`), and the JS templates use it too; `greengate ci-snippets` knows these five new names, prints its known names one per line, and keeps `red-main labels` embedded but deprecated until ticket-vision moves off it. A `v*` tag reuses main's signed evidence as before. The first main run after the switch says `new (no baseline)` once.
 
 ## v6.25.2
 
