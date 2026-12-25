@@ -44,9 +44,7 @@ pub const EXIT_UNKNOWN: i32 = 13;
 const EXIT_SIGNAL_BASE: i32 = 128;
 
 pub(crate) const DEFAULT_WAIT_SECONDS: u64 = 540;
-/// A cap above this is a usage error: 570 s plus 30 s is the Bash tool's
-/// 600 s maximum.
-pub(crate) const MAX_WAIT_SECONDS: u64 = 570;
+use crate::ship::MAX_WAIT_SECONDS;
 /// The first poll interval and its ceiling, in units; each grows by 1.5.
 pub(crate) const FIRST_INTERVAL_UNITS: u64 = 5;
 pub(crate) const MAX_INTERVAL_UNITS: u64 = 30;
