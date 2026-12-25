@@ -545,8 +545,10 @@ fn base_check_in(dir: &Path, base: &str, head: &str, pr: u64) -> BaseCheck {
     let remote_base = format!("refs/remotes/origin/{base}");
     let refspec = format!("+refs/heads/{base}:{remote_base}");
     let fetch_base = ["fetch", "-q", "origin", &refspec];
-    if let Err(step) = must(&fetch_base).or_else(|_| must(&fetch_base)) {
-        return BaseCheck::Unread(step);
+    if let Err(first) = must(&fetch_base) {
+        if let Err(again) = must(&fetch_base) {
+            return BaseCheck::Unread(format!("{again} (first try: {first})"));
+        }
     }
     let commit = format!("{head}^{{commit}}");
     if must(&["cat-file", "-e", &commit]).is_err() {

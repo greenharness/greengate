@@ -35,6 +35,9 @@ rounds, the deadlines and the signals.
 
 - A `Raced` refusal after a sibling merge now usually ends `behind` on the
   next round: the retry merges only a refusal whose base did not move.
+- The check narrows the window, it does not close it: the merge request is
+  pinned to the head, so a base that moves between the check and the merge
+  is not caught. Only the forge's up-to-date branch rule closes it.
 - The base check can take 25 s of the 595 s budget, so on Forgejo the
   checks must be green within about 215 s rather than 240 s.
 - merge-when-green's step 1d sentence "On the One call it is a pre-check

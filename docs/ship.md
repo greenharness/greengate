@@ -64,7 +64,7 @@ runs in one clone contend for that ref), and a head that is not in the clone
 yet is fetched from `refs/pull/<n>/head`. It says so on stderr first:
 
 ```
-greengate: ship: checking 0123456 contains origin/main
+greengate: ship: checking 0123456 contains origin/main; a signal waits for it, up to 25s
 ```
 
 A head that contains its base goes on to the merge. A head behind it ends
@@ -81,8 +81,12 @@ greengate: ship: next: greengate ship 12
 An answer git did not give (no base in the pull request, a failed fetch, a
 missing head, any other exit) ends exit 11 `unreadable` with nothing merged,
 or exit 12 `rejected` after a refused merge request. A signal during the git
-calls ends 130 or 143 as before any merge request. With Forgejo merging off,
-nothing is merged and git is not asked. The rule is greengate ADR-0032.
+calls is acted on once they end, up to 25 s later: 130 or 143 before any
+merge request, 12 after a refused one. With Forgejo merging off,
+nothing is merged and git is not asked. The merge request is pinned to the
+head, not to the base: a sibling merge that lands between this check and the
+merge is not caught. Only the forge's own rule that a branch be up to date
+closes that window. The rule is greengate ADR-0032.
 
 ## Losing a race with a sibling merge
 
@@ -148,7 +152,7 @@ still ends at the first such read.
 | 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), the pull request could not be re-read before the merge, or git could not say whether the head contains its base. Nothing was merged. |
 | 12 | Not mergeable: behind its base, closed, conflicting, head moved, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
 | 13 | Outcome unknown: the merge was requested and the result could not be read, or the pull request does not read as merged. |
-| 75 | Checks still pending at the cap, or green with too little time left in this call to merge (on Forgejo, from about 240 s). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
+| 75 | Checks still pending at the cap, or green with too little time left in this call to merge (on Forgejo, from about 240 s, or 215 s after a slow base check). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
 | 130 | SIGINT before any merge request. Nothing was merged. |
 | 143 | SIGTERM before any merge request. Nothing was merged. |
 

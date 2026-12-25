@@ -744,8 +744,9 @@ fn refused_by_base(
     prior: &Prior,
 ) -> Option<Flow> {
     gateway.note(&format!(
-        "checking {} contains origin/{base}",
-        short_sha(head)
+        "checking {} contains origin/{base}; a signal waits for it, up to {}s",
+        short_sha(head),
+        call_deadline().as_secs()
     ));
     let answer = gateway.base_check(base, head);
     if let Some(stopped) = stopped_between_rounds(gateway, head, checks, prior) {

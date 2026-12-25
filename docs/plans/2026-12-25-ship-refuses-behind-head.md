@@ -27,7 +27,8 @@ ship ─ poll ─ green ─► re-read PR (state, head, base)
              rc 0  ─► merge request (as today: pinned, read back)
              rc 1  ─► exit 12 `behind`, nothing merged; next:
                       rebase onto origin/<base>, land, re-run ship
-             other ─► exit 11 `unreadable`, nothing merged
+             other ─► exit 11 `unreadable` (12 `rejected` after a
+                      refused request), nothing merged
   every merge round asks again: a sibling merge that made the
   forge refuse the last request usually leaves the head behind
 ```
@@ -130,6 +131,13 @@ Verification: a head behind at the merge round ends exit 12 `behind` with
 zero merge requests, and the real-git `base_check_in` cases give the answers
 above. Run `cargo test -p greengate-runtime ship`, then the repository's
 own checks (`make check` or what `relais.toml`'s default profile runs).
+
+Observed (2026-12-25): relais run `run-6637a9e3a901e-240a` accepted the
+candidate after the default profile (`make attest-inputs`, 3735 s) passed,
+with the Script, real-git `base_check_in`, parse and end-to-end `behind`
+tests added; `cargo test -p greengate-runtime ship` passed again after the
+review fixes. Not run: a live `ship` on a pull request whose base moved
+during the poll (filed as a follow-up).
 
 ## Non-goals
 
