@@ -1,0 +1,19 @@
+greengate-provenance-v1
+commit 6e1654f734a38608397c51e7db74c3d0f1f2086a
+tree 880e67be11fc3ff959506915a4d72fcb5cb76890
+canon 8bc89b70aed381199fa8033479b9ad979ce9612e
+patch e576a723bfc8e49e169f7313915fbe432d0cce16
+plan docs/plans/2026-12-25-ship-refuses-behind-head.md 1229859968814b7b658635168c87070f6c742aecbc35fb9c9e8af6f129316291
+review reviewed a467efe6a91be9e12e5ff7fb495d46c89ffca7abe97d009635e8e19533a74fbf
+code-review backend reviewed a467efe6a91be9e12e5ff7fb495d46c89ffca7abe97d009635e8e19533a74fbf
+code-review lang:rust reviewed a467efe6a91be9e12e5ff7fb495d46c89ffca7abe97d009635e8e19533a74fbf
+code-review unix reviewed a467efe6a91be9e12e5ff7fb495d46c89ffca7abe97d009635e8e19533a74fbf
+preview not-required
+producer greenbelay 6.38.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAeMx7XqVcSUGbf2p/j3xALCHnEjTwi9Q2+BDcWATag4
+WGE1h7KUheaGBAAfSBUqgG2Wfcs1BjZU8OX+JUivabDw==
+-----END SSH SIGNATURE-----
