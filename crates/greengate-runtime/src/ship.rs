@@ -5,6 +5,11 @@
 
 use std::collections::BTreeMap;
 
+/// A `--wait` cap above this is a usage error: 570 s plus 30 s is the Bash
+/// tool's 600 s maximum. Here, not in the unix-only `ship_run`, because
+/// `land --max-wait` parses it on every platform.
+pub(crate) const MAX_WAIT_SECONDS: u64 = 570;
+
 /// What one check, or the whole merge state, comes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
