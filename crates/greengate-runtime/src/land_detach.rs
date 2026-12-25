@@ -497,6 +497,8 @@ fn finalize_refused(path: &Path, view: Option<&View>) -> i32 {
 /// Stdout and stderr lines of `wait`, without the panic of `println!` on a
 /// closed pipe: the handlers ignore SIGPIPE, so a caller that closes early
 /// (`| head -1`) gets an EPIPE error, and the exit code must stay the verdict.
+/// Only a closed pipe is expected to fail here, and the verdict is the exit
+/// code either way; any other write error has nowhere better to go.
 macro_rules! say {
     ($($arg:tt)*) => {{
         use std::io::Write;
@@ -698,10 +700,13 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
             n => Some(n),
         },
         || {
-            let nanos = std::time::SystemTime::now()
+            // Not random, only spread: macOS clocks tick in microseconds, so
+            // the sub-microsecond digits are always 0; the microseconds and
+            // the pid keep two waits started together apart.
+            let micros = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.subsec_nanos());
-            f64::from(nanos % 1000) / 1000.0
+                .map_or(0, |since| since.subsec_micros());
+            f64::from((micros ^ std::process::id().wrapping_mul(2_654_435_761)) % 1000) / 1000.0
         },
     );
     let elapsed_s = nominal().as_secs();
