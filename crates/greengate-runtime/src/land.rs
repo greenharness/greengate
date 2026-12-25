@@ -537,11 +537,9 @@ pub fn command(args: &[OsString]) -> i32 {
             // A usage error of `--wait` prints the wait contract's object.
             #[cfg(unix)]
             if json_out {
-                if let Some(at) = args.iter().position(|a| a == "--wait") {
-                    let target = args
-                        .get(at + 1)
-                        .map_or_else(String::new, |t| t.to_string_lossy().into_owned());
-                    println!("{}", crate::land_detach::usage_json(&target, &why));
+                if let Some(target) = wait_target(args) {
+                    let cap = crate::ship_run::DEFAULT_WAIT_SECONDS;
+                    println!("{}", crate::land_detach::usage_json(&target, cap, &why));
                     return 2;
                 }
             }
@@ -550,7 +548,12 @@ pub fn command(args: &[OsString]) -> i32 {
     };
     let (dry_run, mode) = (options.dry_run, options.mode());
     if let Some(receipt) = &options.wait {
-        return wait_on(receipt, options.max_wait, options.json);
+        let output = if options.json {
+            WaitOutput::Json
+        } else {
+            WaitOutput::Text
+        };
+        return wait_on(receipt, options.max_wait, output);
     }
     if options.worker {
         return worker_of(&options);
@@ -609,17 +612,41 @@ fn worker_of(options: &Options) -> i32 {
     finish(&Report::new(Status::Usage), options.json)
 }
 
+/// What `--wait` prints: its text lines, or one `--json` object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitOutput {
+    Text,
+    Json,
+}
+
+/// The receipt `--wait` names, in either spelling (`--wait r`, `--wait=r`),
+/// or `None` when the arguments have no `--wait`.
 #[cfg(unix)]
-fn wait_on(receipt: &str, cap: Option<u64>, json: bool) -> i32 {
+fn wait_target(args: &[OsString]) -> Option<String> {
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    words.iter().enumerate().find_map(|(at, word)| {
+        if word == "--wait" {
+            Some(words.get(at + 1).cloned().unwrap_or_default())
+        } else {
+            word.strip_prefix("--wait=").map(str::to_string)
+        }
+    })
+}
+
+#[cfg(unix)]
+fn wait_on(receipt: &str, cap: Option<u64>, output: WaitOutput) -> i32 {
     crate::land_detach::wait(
         receipt,
         cap.unwrap_or(crate::ship_run::DEFAULT_WAIT_SECONDS),
-        json,
+        output,
     )
 }
 
 #[cfg(not(unix))]
-fn wait_on(_receipt: &str, _cap: Option<u64>, _json: bool) -> i32 {
+fn wait_on(_receipt: &str, _cap: Option<u64>, _output: WaitOutput) -> i32 {
     eprintln!("{BIN}: land: --wait needs a unix host");
     finish(&Report::new(Status::Usage), false)
 }

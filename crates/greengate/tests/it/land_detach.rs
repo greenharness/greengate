@@ -802,6 +802,13 @@ fn a_cap_above_570_is_a_usage_error_and_json_still_prints_an_object() {
         "{}",
         json.stdout
     );
+    let inline = run(&fx, &["--wait=r", "--max-wait", "571", "--json"], None);
+    assert_eq!(inline.code, 2);
+    assert!(
+        inline.stdout.contains("\"verb\":\"greengate land --wait\""),
+        "the inline spelling prints the wait object too: {}",
+        inline.stdout
+    );
     assert_eq!(run(&fx, &["--max-wait", "5"], None).code, 2);
 }
 
@@ -819,19 +826,23 @@ fn sigterm_stops_the_waiting_only_with_143_and_the_rerun_line() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     common::Repo::strip_git_env_impl(&mut cmd);
-    let child = cmd.spawn().expect("spawn the wait");
-    // Wait for its first line, so the handlers are installed.
-    std::thread::sleep(Duration::from_millis(1500));
+    let mut child = cmd.spawn().expect("spawn the wait");
+    // Its first line comes after the handlers are installed.
+    let mut stderr = std::io::BufReader::new(child.stderr.take().expect("stderr"));
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stderr, &mut first).expect("first line");
+    assert!(first.starts_with("waiting on "), "{first}");
     let started = Instant::now();
     signal(child.id(), "-TERM");
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).expect("the rest of stderr");
     let out = child.wait_with_output().expect("wait output");
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "stopped within a slice"
     );
     assert_eq!(out.status.code(), Some(143));
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    let last = stderr.trim_end().lines().last().unwrap_or_default();
+    let last = rest.trim_end().lines().last().unwrap_or_default();
     assert_eq!(last, format!("rerun: greengate land --wait '{receipt}'"));
     // The land itself was not stopped.
     assert_eq!(receipt_field(&receipt_text(&receipt), "status"), "running");

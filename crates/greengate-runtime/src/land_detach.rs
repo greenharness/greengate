@@ -7,6 +7,7 @@
 //! to a dead worker (a pid is reused; a lock is not).
 
 use crate::json_read::{self, Value};
+use crate::land::WaitOutput;
 use crate::land::{
     finish, lock_held, now_nanos, quoted, receipt_body, receipt_dir, shell_word, short, shown_ref,
     verdict_word, write_atomic, Meta, Options, Report, Status,
@@ -530,7 +531,7 @@ enum Ended {
     Pending,
     /// SIGINT or SIGTERM, by number.
     Signal(i32),
-    /// Five reads in a row failed.
+    /// Five reads in a row failed, or the last read before the cap did.
     Unreadable,
 }
 
@@ -610,11 +611,39 @@ fn wait_rerun(receipt: &str, cap_s: u64) -> String {
     line
 }
 
+/// The `state` of the `--json` object.
+#[derive(Clone, Copy)]
+enum State {
+    Ok,
+    Error,
+    Pending,
+    Stopped,
+}
+
+impl State {
+    fn as_str(self) -> &'static str {
+        match self {
+            State::Ok => "ok",
+            State::Error => "error",
+            State::Pending => "pending",
+            State::Stopped => "stopped",
+        }
+    }
+
+    /// The wait ended before the land: the `rerun:` line is printed.
+    fn stops(self) -> bool {
+        match self {
+            State::Pending | State::Stopped => true,
+            State::Ok | State::Error => false,
+        }
+    }
+}
+
 /// What the `--json` object of ADR-0114 section 4 says; `detail` is the
 /// verb's own, already-escaped members.
 struct Object<'a> {
     receipt: &'a str,
-    state: &'a str,
+    state: State,
     exit: i32,
     elapsed_s: u64,
     cap_s: u64,
@@ -623,31 +652,31 @@ struct Object<'a> {
     rerun: Option<&'a str>,
 }
 
-fn json_object(o: &Object) -> String {
+fn json_object(report: &Object) -> String {
     use crate::json::escape;
-    let rerun = o
+    let rerun = report
         .rerun
         .map_or(String::new(), |r| format!(",\"rerun\":\"{}\"", escape(r)));
     format!(
         "{{\"verb\":\"greengate land --wait\",\"target\":\"{}\",\"state\":\"{}\",\"exit\":{},\"elapsed_s\":{},\"cap_s\":{},\"polls\":{},\"detail\":{{{}}}{rerun}}}",
-        escape(o.receipt),
-        o.state,
-        o.exit,
-        o.elapsed_s,
-        o.cap_s,
-        o.polls,
-        o.detail
+        escape(report.receipt),
+        report.state.as_str(),
+        report.exit,
+        report.elapsed_s,
+        report.cap_s,
+        report.polls,
+        report.detail
     )
 }
 
 /// A usage error of `--wait` once `--json` was parsed: the object too.
-pub(crate) fn usage_json(receipt: &str, why: &str) -> String {
+pub(crate) fn usage_json(receipt: &str, cap_s: u64, why: &str) -> String {
     json_object(&Object {
         receipt,
-        state: "error",
+        state: State::Error,
         exit: 2,
         elapsed_s: 0,
-        cap_s: crate::ship_run::DEFAULT_WAIT_SECONDS,
+        cap_s,
         polls: 0,
         detail: &format!("\"why\":\"{}\"", crate::json::escape(why)),
         rerun: None,
@@ -672,7 +701,8 @@ fn sliced_pause(how_long: Duration) {
 /// own exits (0, 1, 3, 4, 5, 2) and adds 75 when the cap ends with the worker
 /// still running, and 130 and 143 when a signal stops the waiting (the worker
 /// is its own process and goes on).
-pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
+pub(crate) fn wait(receipt: &str, cap_s: u64, output: WaitOutput) -> i32 {
+    let json = output == WaitOutput::Json;
     // First: a signal before the handlers exist would end the process with
     // no stop line and no `rerun:`.
     crate::ship_run::install_signal_handlers();
@@ -681,7 +711,7 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
         let why = format!("no readable receipt at {receipt}");
         warn!("{BIN}: land: {why}");
         if json {
-            say!("{}", usage_json(receipt, &why));
+            say!("{}", usage_json(receipt, cap_s, &why));
         }
         return 2;
     };
@@ -711,7 +741,7 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
     );
     let elapsed_s = nominal().as_secs();
     let rerun = wait_rerun(receipt, cap_s);
-    let (state, exit, detail, stops) = match ended {
+    let (state, exit, detail) = match ended {
         Ended::Finished(view) => {
             let shown = if view.branch.is_empty() {
                 view.dst.strip_prefix("refs/tags/").unwrap_or(&view.dst)
@@ -738,39 +768,39 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
                 crate::json::escape(&verdict),
                 crate::json::escape(&view.log)
             );
-            (if exit == 0 { "ok" } else { "error" }, exit, detail, false)
+            let state = if exit == 0 { State::Ok } else { State::Error };
+            (state, exit, detail)
         }
         Ended::Died(view) => {
             let detail = format!(
                 "\"status\":\"running\",\"why\":\"worker died\",\"log\":\"{}\"",
                 crate::json::escape(&view.log)
             );
-            let exit = died(&view, json);
-            ("error", exit, detail, false)
+            let exit = died(&view, output);
+            (State::Error, exit, detail)
         }
         Ended::Unreadable => {
             warn!("{BIN}: land: the receipt {receipt} is gone or unreadable");
             (
-                "error",
+                State::Error,
                 2,
                 "\"why\":\"receipt unreadable\"".to_string(),
-                false,
             )
         }
         Ended::Pending => {
             warn!("still running after {cap_s} s: the land goes on without this wait");
-            ("pending", 75, "\"status\":\"running\"".to_string(), true)
+            (State::Pending, 75, "\"status\":\"running\"".to_string())
         }
         Ended::Signal(n) => {
             warn!("stopped waiting (signal {n}): the land goes on without this wait");
             (
-                "stopped",
+                State::Stopped,
                 128 + n,
                 "\"status\":\"running\"".to_string(),
-                true,
             )
         }
     };
+    let stops = state.stops();
     if json {
         let rerun_field = stops.then_some(rerun.as_str());
         say!(
@@ -796,7 +826,7 @@ pub(crate) fn wait(receipt: &str, cap_s: u64, json: bool) -> i32 {
 
 /// A worker that died without finalizing: exit 1, and the lines that say how
 /// to land again. Stdout, except under `--json`, which keeps it for the object.
-fn died(view: &View, json: bool) -> i32 {
+fn died(view: &View, output: WaitOutput) -> i32 {
     let pid = view
         .worker_pid
         .map_or_else(|| "unknown".to_string(), |p| p.to_string());
@@ -807,10 +837,9 @@ fn died(view: &View, json: bool) -> i32 {
         format!("  rerun: {BIN} land --detach {}", flags.join(" ")),
     ];
     for line in lines {
-        if json {
-            warn!("{line}");
-        } else {
-            say!("{line}");
+        match output {
+            WaitOutput::Json => warn!("{line}"),
+            WaitOutput::Text => say!("{line}"),
         }
     }
     WORKER_DIED
@@ -841,8 +870,18 @@ mod tests {
     /// it ended, the polls, and every pause it asked for.
     fn run(
         cap: u64,
+        seen: Vec<Seen>,
+        signal_after: Option<(u32, i32)>,
+    ) -> (Ended, u32, Vec<Duration>) {
+        run_jittered(cap, seen, signal_after, 0.5)
+    }
+
+    /// [`run`] with every jitter draw fixed at `draw` (0.5 is no jitter).
+    fn run_jittered(
+        cap: u64,
         mut seen: Vec<Seen>,
         signal_after: Option<(u32, i32)>,
+        draw: f64,
     ) -> (Ended, u32, Vec<Duration>) {
         seen.reverse();
         let clock = Cell::new(Duration::ZERO);
@@ -864,9 +903,18 @@ mod tests {
                     .filter(|(n, _)| reads.get() >= *n)
                     .map(|(_, s)| s)
             },
-            || 0.5,
+            || draw,
         );
         (ended, polls, pauses.into_inner())
+    }
+
+    #[test]
+    fn each_interval_is_jittered_by_twenty_percent() {
+        for (draw, first, second) in [(0.0, 4.0, 6.0), (1.0, 6.0, 9.0)] {
+            let (_, _, pauses) = run_jittered(570, vec![], None, draw);
+            let secs: Vec<f64> = pauses.iter().map(Duration::as_secs_f64).collect();
+            assert_eq!(&secs[..2], &[first, second], "draw {draw}");
+        }
     }
 
     #[test]
@@ -953,7 +1001,7 @@ mod tests {
     fn the_json_object_has_the_contract_keys() {
         let mut object = Object {
             receipt: "/t/r",
-            state: "pending",
+            state: State::Pending,
             exit: 75,
             elapsed_s: 540,
             cap_s: 540,
