@@ -10,7 +10,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The judged head: a real commit of the forge repository every fixture makes
+/// (see [`Fixture::make_forge`]), published there as `refs/pull/7/head`. The
+/// fixed identity and dates make its id the same on every run.
+const HEAD: &str = "38153b07241a3d041af54edc1e58dc9e0218d06f";
 const MOVED: &str = "fedcba9876543210fedcba9876543210fedcba98";
 const TOKEN: &str = "s3cr3t-token-value-9f8e7d";
 /// One "second" of the binary's clock, in milliseconds.
@@ -37,11 +40,19 @@ case "$1 $2" in
 esac
 "#;
 
-/// Stands in for `git` only to answer `fetch origin` from a local repository
-/// named in `state/origin`; every other call reaches the real git.
+/// Stands in for `git` only to say where `fetch origin` reads from, as the
+/// fixture's forge URL is not reachable; every call reaches the real git. The
+/// base check's fetches (`fetch -q`) read the forge repository in the state
+/// directory. The live checkout's fetch reads the repository named in
+/// `state/origin`, when there is one.
 const FAKE_GIT: &str = r#"#!/bin/sh
 state_dir="$(dirname "$0")/state"
-if [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
+case " $* " in
+*" fetch -q origin "*)
+  echo "git $*" >> "$state_dir/calls.log"
+  exec "__REAL_GIT__" -c "url.$state_dir/forge.git.insteadOf=__URL__" "$@" ;;
+esac
+if [ "$1" = "-C" ] && [ "$3" = "fetch" ] && [ -f "$state_dir/origin" ]; then
   exec "__REAL_GIT__" -C "$2" fetch --quiet "$(cat "$state_dir/origin")" '+refs/heads/*:refs/remotes/origin/*'
 fi
 exec "__REAL_GIT__" "$@"
@@ -89,7 +100,9 @@ struct Ran {
 }
 
 fn gh_view(state: &str, sha: &str) -> String {
-    format!("{{\"state\":\"{state}\",\"headRefOid\":\"{sha}\",\"mergeable\":\"MERGEABLE\"}}")
+    format!(
+        "{{\"state\":\"{state}\",\"headRefOid\":\"{sha}\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\"}}"
+    )
 }
 
 /// Check runs as the GitHub check-runs API answers, from a short bucket word.
@@ -145,7 +158,42 @@ impl Fixture {
         }
         common::fixture_exec(&fixture.bin().join("gh"), FAKE_GH);
         common::fixture_exec(&fixture.bin().join("curl"), FAKE_CURL);
+        fixture.make_forge();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real = std::env::split_paths(&path)
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git on PATH");
+        let body = FAKE_GIT
+            .replace("__REAL_GIT__", real.to_str().expect("utf8"))
+            .replace("__URL__", url);
+        common::fixture_exec(&fixture.bin().join("git"), &body);
         fixture
+    }
+
+    /// The bare repository the base check reads: `main` at one commit, and
+    /// [`HEAD`] on top of it as `refs/pull/7/head`.
+    fn make_forge(&self) {
+        let forge = self.forge();
+        std::fs::create_dir_all(&forge).expect("mkdir forge");
+        git_at(&forge, &["init", "-q", "--bare", "-b", "main"]);
+        let base = commit_at(&forge, None, "base");
+        let head = commit_at(&forge, Some(&base), "head");
+        assert_eq!(head, HEAD, "the fixture's head commit changed");
+        git_at(&forge, &["update-ref", "refs/heads/main", &base]);
+        git_at(&forge, &["update-ref", "refs/pull/7/head", &head]);
+    }
+
+    fn forge(&self) -> PathBuf {
+        self.bin().join("state/forge.git")
+    }
+
+    /// Move the forge's `main` past the commit [`HEAD`] was made from.
+    fn advance_base(&self) {
+        let forge = self.forge();
+        let base = git_at(&forge, &["rev-parse", "refs/heads/main"]);
+        let next = commit_at(&forge, Some(&base), "sibling");
+        git_at(&forge, &["update-ref", "refs/heads/main", &next]);
     }
 
     fn git(&self, args: &[&str]) -> std::process::Output {
@@ -212,7 +260,7 @@ impl Fixture {
     }
 
     /// A local origin one commit ahead of this repository, which the fake git
-    /// fetches from. The commit adds `tip_file`. Returns the origin's tip.
+    /// answers the live checkout's fetch from. The commit adds `tip_file`. Returns the origin's tip.
     fn with_origin(&self, tip_file: &str) -> String {
         let origin = self.dir.join("origin");
         std::fs::create_dir_all(&origin).expect("mkdir origin");
@@ -252,13 +300,6 @@ impl Fixture {
         commit(tip_file);
         let tip = git_at(&origin, &["rev-parse", "HEAD"]);
         self.state("origin", origin.to_str().expect("utf8"));
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let real = std::env::split_paths(&path)
-            .map(|directory| directory.join("git"))
-            .find(|candidate| candidate.is_file())
-            .expect("git on PATH");
-        let body = FAKE_GIT.replace("__REAL_GIT__", real.to_str().expect("utf8"));
-        common::fixture_exec(&self.bin().join("git"), &body);
         tip
     }
 
@@ -289,6 +330,29 @@ fn git_at(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// A commit of the empty tree in `dir`, with a fixed identity and date.
+fn commit_at(dir: &Path, parent: Option<&str>, message: &str) -> String {
+    let mut command = Command::new("git");
+    command
+        .args(["commit-tree", "-m", message])
+        .current_dir(dir);
+    if let Some(parent) = parent {
+        command.args(["-p", parent]);
+    }
+    command.arg("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    common::Repo::strip_git_env_impl(&mut command);
+    common::sandbox_env(&mut command);
+    for role in ["AUTHOR", "COMMITTER"] {
+        command
+            .env(format!("GIT_{role}_NAME"), "t")
+            .env(format!("GIT_{role}_EMAIL"), "t@t")
+            .env(format!("GIT_{role}_DATE"), "1765533600 +0000");
+    }
+    let output = command.output().expect("git");
+    assert!(output.status.success(), "git commit-tree: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
 fn stdout_is_one_line(ran: &Ran) {
     assert_eq!(ran.stdout.lines().count(), 1, "stdout: {:?}", ran.stdout);
     assert!(ran.stdout.ends_with('\n'));
@@ -302,13 +366,17 @@ fn green_checks_merge_with_a_pinned_put_and_never_gh_pr_merge() {
     assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
     stdout_is_one_line(&ran);
     assert!(
-        ran.stdout.starts_with("merged #7 0123456"),
+        ran.stdout.starts_with("merged #7 38153b0"),
         "{}",
         ran.stdout
     );
     let merges = fixture.merge_calls();
     assert_eq!(merges.len(), 1, "{merges:?}");
     assert!(merges[0].starts_with("gh api --method PUT"), "{merges:?}");
+    let calls = fixture.calls();
+    let asked = calls.iter().position(|c| c.starts_with("git "));
+    let merged = calls.iter().position(|c| *c == merges[0]);
+    assert!(asked.is_some() && asked < merged, "{calls:?}");
     assert!(merges[0].contains(&format!("sha={HEAD}")), "{merges:?}");
     assert!(merges[0].contains("merge_method=merge"), "{merges:?}");
     assert!(!fixture.calls().iter().any(|c| c.starts_with("gh pr merge")));
@@ -396,6 +464,30 @@ fn a_moved_head_exits_12_without_a_merge() {
 }
 
 #[test]
+fn a_head_behind_its_base_exits_12_behind_without_a_merge_request() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.advance_base();
+    let ran = fixture.ship(&["7", "--json"]);
+    assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+    assert!(
+        ran.stdout.contains("\"status\":\"behind\""),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr.contains("does not contain origin/main"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("git rebase origin/main"),
+        "{}",
+        ran.stderr
+    );
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+}
+
+#[test]
 fn an_already_merged_pr_exits_0_without_a_second_merge() {
     let fixture = Fixture::github(&[("build", "pass")]);
     fixture.state("view.last", &gh_view("MERGED", HEAD));
@@ -417,7 +509,7 @@ fn forgejo() -> (Fixture, PathBuf) {
     let fixture = Fixture::new("https://forge.example.test/o/r.git");
     let forgejo_view = |merged: bool| {
         format!(
-            "{{\"state\":\"open\",\"merged\":{merged},\"mergeable\":true,\"head\":{{\"sha\":\"{HEAD}\"}}}}"
+            "{{\"state\":\"open\",\"merged\":{merged},\"mergeable\":true,\"head\":{{\"sha\":\"{HEAD}\"}},\"base\":{{\"ref\":\"main\"}}}}"
         )
     };
     fixture.state("view.last", &forgejo_view(false));
@@ -472,7 +564,7 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
     let output = command.output().expect("run");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    assert!(stdout.starts_with("merged #7 38153b0"), "{stdout}");
     let calls = fixture.calls();
     let merges = fixture.merge_calls();
     assert_eq!(merges.len(), 1, "{calls:?}");
@@ -511,7 +603,7 @@ fn a_forgejo_pr_still_being_re_tested_at_the_first_read_merges_with_no_push() {
         .status
         .success());
     let re_testing = format!(
-        "{{\"state\":\"open\",\"merged\":false,\"mergeable\":false,\"head\":{{\"sha\":\"{HEAD}\"}}}}"
+        "{{\"state\":\"open\",\"merged\":false,\"mergeable\":false,\"head\":{{\"sha\":\"{HEAD}\"}},\"base\":{{\"ref\":\"main\"}}}}"
     );
     // The opening read and the first re-read; every later read is mergeable.
     fixture.state("view.1", &re_testing);
@@ -522,7 +614,7 @@ fn a_forgejo_pr_still_being_re_tested_at_the_first_read_merges_with_no_push() {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(0), "{stderr}");
-    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    assert!(stdout.starts_with("merged #7 38153b0"), "{stdout}");
     assert!(
         stderr.contains("not mergeable (2/3), forge may be re-testing; retrying in"),
         "{stderr}"
@@ -546,7 +638,7 @@ fn a_forgejo_merge_that_lost_a_race_is_asked_again_and_merges_with_no_push() {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(0), "{stderr}");
-    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    assert!(stdout.starts_with("merged #7 38153b0"), "{stdout}");
     assert!(
         stderr.contains("merge lost a race with another merge (1/3); retrying in"),
         "{stderr}"
@@ -790,7 +882,7 @@ fn zero_checks_on_a_dirty_pull_request_exit_12() {
     fixture.state(
         "view.last",
         &format!(
-            "{{\"state\":\"OPEN\",\"headRefOid\":\"{HEAD}\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"DIRTY\"}}"
+            "{{\"state\":\"OPEN\",\"headRefOid\":\"{HEAD}\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"DIRTY\"}}"
         ),
     );
     // A round at the cap makes one forge call and skips the conflict read, so the
@@ -842,7 +934,7 @@ fn a_merged_pull_request_says_what_the_live_checkout_was_fast_forwarded_to() {
     let short = git_at(&fixture.repo, &["rev-parse", "--short", &tip]);
     assert_eq!(
         ran.stdout,
-        format!("merged #7 0123456; live: fast-forwarded to {short}\n")
+        format!("merged #7 38153b0; live: fast-forwarded to {short}\n")
     );
 }
 
@@ -855,7 +947,7 @@ fn a_dirty_live_checkout_is_left_alone_with_the_command_to_run() {
     assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
     assert_eq!(
         ran.stdout,
-        "merged #7 0123456; live: left alone (tracked files have uncommitted changes)\n"
+        "merged #7 38153b0; live: left alone (tracked files have uncommitted changes)\n"
     );
     let live = std::fs::canonicalize(&fixture.repo).expect("canonicalize");
     let expected = format!(

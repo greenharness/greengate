@@ -11,11 +11,13 @@
 //!
 //! Exit codes (decisions ADR-0114, greengate ADR-0026): 0 merged, 10 a check
 //! is red, 11 blocked or unreadable before the merge request, 12 not
-//! mergeable, head moved, foreign merge or policy rejection, 13 outcome
+//! mergeable, head behind its base, head moved, foreign merge or policy
+//! rejection, 13 outcome
 //! unknown after the merge request, 75 still pending at the cap, 1
 //! environment or credential failure, 2 usage, 130 and 143 for a signal.
 
 use crate::json::escape;
+use crate::land::shell_word;
 use crate::names::BIN;
 use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
 use crate::ship::{self, Change, Decision, Outcome, RefuseKind, Report, Settled, MAX_WAIT_SECONDS};
@@ -187,6 +189,8 @@ pub enum ShipStatus {
     Rejected,
     HeadMoved,
     Conflicting,
+    /// The judged head does not contain the tip of its base.
+    Behind,
     Closed,
     /// The merge was requested and its outcome is not known.
     OutcomeUnknown,
@@ -209,6 +213,7 @@ impl ShipStatus {
             | ShipStatus::Rejected
             | ShipStatus::HeadMoved
             | ShipStatus::Conflicting
+            | ShipStatus::Behind
             | ShipStatus::Closed => EXIT_REFUSED,
             ShipStatus::OutcomeUnknown => EXIT_UNKNOWN,
             ShipStatus::Pending => EXIT_PENDING,
@@ -230,6 +235,7 @@ impl ShipStatus {
             ShipStatus::Rejected => "rejected",
             ShipStatus::HeadMoved => "head-moved",
             ShipStatus::Conflicting => "conflicting",
+            ShipStatus::Behind => "behind",
             ShipStatus::Closed => "closed",
             ShipStatus::Pending => "pending",
             ShipStatus::Interrupted(_) => "interrupted",
@@ -247,6 +253,7 @@ impl ShipStatus {
             | ShipStatus::Rejected
             | ShipStatus::HeadMoved
             | ShipStatus::Conflicting
+            | ShipStatus::Behind
             | ShipStatus::Closed
             | ShipStatus::OutcomeUnknown => "blocked",
             ShipStatus::NotFound => "unknown",
@@ -280,9 +287,21 @@ pub enum MergeState {
 pub struct PrView {
     pub state: PrState,
     pub head_sha: String,
+    /// The branch the pull request merges into; empty when the forge did not
+    /// say.
+    pub base_ref: String,
     /// The forge reports a merge conflict.
     pub conflicting: bool,
     pub merge_state: MergeState,
+}
+
+/// Whether a head contains the tip of the base it would merge into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BaseCheck {
+    Contains,
+    Behind,
+    /// git gave no answer; the text names the step that failed.
+    Unread(String),
 }
 
 /// How the forge answered the merge request.
@@ -309,6 +328,8 @@ pub trait Gateway {
     /// Whether this forge may be asked to merge at all.
     fn merge_enabled(&self) -> bool;
     fn merge(&self, head_sha: &str) -> MergeReply;
+    /// Ask git whether `head` contains the tip of `origin/<base>`.
+    fn base_check(&self, base: &str, head: &str) -> BaseCheck;
     /// How long one merge request can take at most.
     fn merge_deadline(&self) -> Duration {
         call_deadline()
@@ -540,7 +561,7 @@ fn retryable_refusals(detail: &str, requests: u32) -> String {
 
 /// A forge's answer as one `why:` line: whitespace collapsed, at most
 /// [`MAX_DETAIL_CHARS`] characters, cut on a character boundary.
-fn one_line(detail: &str) -> String {
+pub(crate) fn one_line(detail: &str) -> String {
     let collapsed = detail.split_whitespace().collect::<Vec<_>>().join(" ");
     match collapsed.char_indices().nth(MAX_DETAIL_CHARS) {
         Some((cut, _)) => format!("{}...", &collapsed[..cut]),
@@ -559,16 +580,23 @@ enum Prior {
 }
 
 impl Prior {
-    /// An exit 12 after the rounds: `why` leads, and the refusals so far
-    /// follow it.
-    fn ended(&self, status: ShipStatus, head: &str, checks: &[Settled], why: &str) -> Flow {
+    /// An end inside the rounds: `why` leads, the refusals so far follow it,
+    /// and `next` is what the caller says to do.
+    fn ended(
+        &self,
+        status: ShipStatus,
+        head: &str,
+        checks: &[Settled],
+        why: &str,
+        next: Vec<String>,
+    ) -> Flow {
         let why = match self {
             Prior::NoRequest => why.to_string(),
             Prior::Refused { detail, requests } => {
                 format!("{why}; {}", retryable_refusals(detail, *requests))
             }
         };
-        ended(status, head, checks, why, vec![format!("{BIN} ship")])
+        ended(status, head, checks, why, next)
     }
 }
 
@@ -590,6 +618,7 @@ fn stopped_between_rounds(
                 head,
                 checks,
                 &format!("signal {signal_number} received between merge rounds"),
+                vec![format!("{BIN} ship")],
             ))
         }
     }
@@ -627,7 +656,13 @@ fn reread_before_merge(
                 return Err(Box::new(match prior {
                     Prior::NoRequest => ended(ShipStatus::Unreadable, head, checks, why, vec![]),
                     // The last request was read back open: nothing merged.
-                    Prior::Refused { .. } => prior.ended(ShipStatus::Rejected, head, checks, &why),
+                    Prior::Refused { .. } => prior.ended(
+                        ShipStatus::Rejected,
+                        head,
+                        checks,
+                        &why,
+                        vec![format!("{BIN} ship")],
+                    ),
                 }));
             }
         }
@@ -698,6 +733,60 @@ fn request_merge(
     }
 }
 
+/// Ask, before a merge request, whether `head` contains its base. `Some` ends
+/// the flow with nothing more asked of the forge: the head is behind, git gave
+/// no answer, or a signal arrived while it was asked.
+fn refused_by_base(
+    gateway: &dyn Gateway,
+    head: &str,
+    base: &str,
+    checks: &[Settled],
+    prior: &Prior,
+) -> Option<Flow> {
+    gateway.note(&format!(
+        "checking {} contains origin/{base}",
+        short_sha(head)
+    ));
+    let answer = gateway.base_check(base, head);
+    if let Some(stopped) = stopped_between_rounds(gateway, head, checks, prior) {
+        return Some(stopped);
+    }
+    match answer {
+        BaseCheck::Contains => None,
+        BaseCheck::Behind => Some(prior.ended(
+            ShipStatus::Behind,
+            head,
+            checks,
+            &format!(
+                "head {} does not contain origin/{base}; nothing was merged; run these on the pull request's branch",
+                short_sha(head)
+            ),
+            vec![
+                format!("git rebase {}", shell_word(&format!("origin/{base}"))),
+                format!("{BIN} land --force"),
+                gateway.rerun_command(),
+            ],
+        )),
+        BaseCheck::Unread(step) => {
+            // 11 says no merge request was sent.
+            let status = match prior {
+                Prior::NoRequest => ShipStatus::Unreadable,
+                Prior::Refused { .. } => ShipStatus::Rejected,
+            };
+            Some(prior.ended(
+                status,
+                head,
+                checks,
+                &format!(
+                    "cannot check that head {} contains origin/{base}: {step}",
+                    short_sha(head)
+                ),
+                vec![gateway.rerun_command()],
+            ))
+        }
+    }
+}
+
 /// Up to [`MERGE_ROUNDS`] rounds of re-read, then merge pinned to the judged
 /// head and read back. A round goes on to the next only when the pull request
 /// reads open at the judged head and either is not mergeable yet (Forgejo
@@ -740,10 +829,17 @@ fn merge_rounds(
                     head,
                     checks,
                     &still_unmergeable_why(),
+                    vec![format!("{BIN} ship")],
                 );
             }
             format!("not mergeable ({round}/{MERGE_ROUNDS}), forge may be re-testing")
         } else {
+            if gateway.merge_enabled() {
+                if let Some(stopped) = refused_by_base(gateway, head, &pr.base_ref, checks, &prior)
+                {
+                    return stopped;
+                }
+            }
             prior = match request_merge(gateway, head, checks, &prior, round) {
                 Ok(refused) => refused,
                 Err(done) => return *done,
@@ -1461,6 +1557,13 @@ mod tests {
         signal_on_view: Option<(u32, i32)>,
         viewed: RefCell<u32>,
         merge_allowed: bool,
+        /// Answers given to the base checks, one each; then `Contains`.
+        base_checks: RefCell<VecDeque<BaseCheck>>,
+        /// The base and head of each base check.
+        base_asked: RefCell<Vec<(String, String)>>,
+        signal_on_base_check: Option<i32>,
+        /// Raise it during the base check of this number only, from 1.
+        signal_on_base_check_number: usize,
         /// What each view and merge call adds to the fake clock.
         call_cost: Duration,
         /// The merge request's limit when it is not a read's.
@@ -1495,6 +1598,10 @@ mod tests {
                 signal_on_view: None,
                 viewed: RefCell::new(0),
                 merge_allowed: true,
+                base_checks: RefCell::new(VecDeque::new()),
+                base_asked: RefCell::new(Vec::new()),
+                signal_on_base_check: None,
+                signal_on_base_check_number: 1,
                 call_cost: Duration::ZERO,
                 merge_limit: None,
                 jitter: 0.0,
@@ -1548,6 +1655,20 @@ mod tests {
                 .pop_front()
                 .unwrap_or_else(|| self.reply.clone())
         }
+        fn base_check(&self, base: &str, head: &str) -> BaseCheck {
+            self.base_asked
+                .borrow_mut()
+                .push((base.into(), head.into()));
+            if self.base_asked.borrow().len() == self.signal_on_base_check_number {
+                if let Some(signal_number) = self.signal_on_base_check {
+                    *self.signal.borrow_mut() = Some(signal_number);
+                }
+            }
+            self.base_checks
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(BaseCheck::Contains)
+        }
         fn merge_deadline(&self) -> Duration {
             self.merge_limit.unwrap_or_else(call_deadline)
         }
@@ -1587,6 +1708,7 @@ mod tests {
         Ok(PrView {
             state: PrState::Open,
             head_sha: sha.into(),
+            base_ref: "main".into(),
             conflicting: false,
             merge_state: MergeState::Other,
         })
@@ -1596,6 +1718,7 @@ mod tests {
         Ok(PrView {
             state: PrState::Merged,
             head_sha: sha.into(),
+            base_ref: "main".into(),
             conflicting: false,
             merge_state: MergeState::Other,
         })
@@ -2128,6 +2251,7 @@ mod tests {
         Ok(PrView {
             state: PrState::Open,
             head_sha: sha.into(),
+            base_ref: "main".into(),
             conflicting: true,
             merge_state: MergeState::Other,
         })
@@ -2139,6 +2263,123 @@ mod tests {
 
     fn green() -> Vec<Result<Vec<Report>, String>> {
         vec![Ok(vec![check("build", Outcome::Pass)])]
+    }
+
+    fn base_answers(script: &Script, answers: &[BaseCheck]) {
+        script.base_checks.borrow_mut().extend(answers.to_vec());
+    }
+
+    fn unread() -> BaseCheck {
+        BaseCheck::Unread("git fetch origin main failed: no route".to_string())
+    }
+
+    #[test]
+    fn a_head_behind_its_base_at_the_merge_round_is_not_merged() {
+        let script = Script::new(green(), vec![open(SHA)]);
+        base_answers(&script, &[BaseCheck::Behind]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "behind")
+        );
+        assert_eq!(*script.merges.borrow(), 0);
+        assert_eq!(
+            *script.base_asked.borrow(),
+            vec![("main".to_string(), SHA.to_string())]
+        );
+        assert_eq!(
+            verdict.why.unwrap(),
+            "head 0123456 does not contain origin/main; nothing was merged; run these on the pull request's branch"
+        );
+        assert!(note_at(&script, "checking 0123456 contains origin/main").is_some());
+    }
+
+    #[test]
+    fn an_unread_base_before_any_request_ends_11_without_merging() {
+        let script = Script::new(green(), vec![open(SHA)]);
+        base_answers(&script, &[unread()]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_BLOCKED, "unreadable")
+        );
+        assert_eq!(*script.merges.borrow(), 0);
+        assert_eq!(
+            verdict.why.unwrap(),
+            "cannot check that head 0123456 contains origin/main: git fetch origin main failed: no route"
+        );
+        assert_eq!(verdict.next, vec!["greengate ship 7".to_string()]);
+    }
+
+    #[test]
+    fn a_lost_race_then_behind_is_not_merged_again_and_says_how_to_go_on() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.reply = raced();
+        base_answers(&script, &[BaseCheck::Contains, BaseCheck::Behind]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "behind")
+        );
+        assert_eq!(*script.merges.borrow(), 1);
+        assert!(verdict
+            .why
+            .unwrap()
+            .contains("branch; the forge refused the merge once"));
+        assert_eq!(
+            verdict.next,
+            vec![
+                "git rebase origin/main".to_string(),
+                "greengate land --force".to_string(),
+                "greengate ship 7".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lost_race_then_an_unread_base_ends_12_rejected() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.reply = raced();
+        base_answers(&script, &[BaseCheck::Contains, unread()]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
+        assert_eq!(*script.merges.borrow(), 1);
+        assert_eq!(verdict.next, vec!["greengate ship 7".to_string()]);
+    }
+
+    #[test]
+    fn a_signal_during_the_base_check_ends_130_without_merging() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.signal_on_base_check = Some(SIGINT);
+        base_answers(&script, &[BaseCheck::Behind]);
+        assert_eq!(run_script(&script, 3600).status.exit(), 130);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_signal_during_a_base_check_after_a_request_ends_12() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.reply = raced();
+        script.signal_on_base_check = Some(SIGINT);
+        script.signal_on_base_check_number = 2;
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "rejected")
+        );
+        assert_eq!(script.base_asked.borrow().len(), 2);
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn with_merging_off_git_is_never_asked_about_the_base() {
+        let mut script = Script::new(green(), vec![open(SHA)]);
+        script.merge_allowed = false;
+        assert_eq!(run_script(&script, 3600).status.exit(), EXIT_ENVIRONMENT);
+        assert!(script.base_asked.borrow().is_empty());
     }
 
     fn race_notes(script: &Script) -> usize {
@@ -2585,6 +2826,7 @@ mod tests {
         Ok(PrView {
             state: PrState::Open,
             head_sha: SHA.into(),
+            base_ref: "main".into(),
             conflicting: false,
             merge_state,
         })
@@ -2791,6 +3033,7 @@ mod tests {
             (ShipStatus::Rejected, 12, "rejected", "blocked"),
             (ShipStatus::HeadMoved, 12, "head-moved", "blocked"),
             (ShipStatus::Conflicting, 12, "conflicting", "blocked"),
+            (ShipStatus::Behind, 12, "behind", "blocked"),
             (ShipStatus::Closed, 12, "closed", "blocked"),
             (ShipStatus::OutcomeUnknown, 13, "unknown", "blocked"),
             (ShipStatus::Pending, 75, "pending", "pending"),

@@ -8,6 +8,8 @@ missing here.
 
 ## Unreleased
 
+`greengate ship` refuses to merge a head that does not contain its base's tip: before each merge request it fetches the base and asks `git merge-base --is-ancestor`, and a head behind it ends exit 12 `behind` with the rebase, `greengate land --force` and the re-run as `next:` lines (greengate ADR-0032). An unanswered check ends 11 `unreadable` (12 `rejected` after a refused request). After a lost race with a sibling merge, the next round therefore usually ends `behind` instead of merging.
+
 ## v6.25.2
 
 patch: the CI signing step downloads each gate result by its exact artifact name, so what an artifact holds can no longer name another gate: the flat-file fallback of 6.25.1 is gone and only `<artifact>/<file>` is read.

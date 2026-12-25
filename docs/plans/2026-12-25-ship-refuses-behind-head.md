@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f394-greengate-ship-refuses-behind-head
 repos: [greengate]
 adrs: [ADR-0030, ADR-0032]
@@ -84,7 +84,7 @@ shows a head that falls behind during the poll is not merged.
 
 ### Phase 1 — the check, its tests and its docs
 
-- [ ] `crates/greengate-runtime/src/ship_run.rs`: `enum BaseCheck { Contains, Behind, Unread(String) }`;
+- [x] `crates/greengate-runtime/src/ship_run.rs`: `enum BaseCheck { Contains, Behind, Unread(String) }`;
       `Gateway::base_check(&self, base: &str, head: &str) -> BaseCheck`;
       `ShipStatus::Behind` (exit 12, `behind`, state `blocked`);
       `merge_rounds` runs it before `request_merge` when merging is enabled,
@@ -103,10 +103,10 @@ shows a head that falls behind during the poll is not merged.
       `land::shell_word`), `greengate land --force`, `greengate ship <pr>`.
       `unread` names the git step that failed, git's stderr through
       `one_line`, and `next: greengate ship <pr>`.
-- [ ] `crates/greengate-runtime/src/ship_gateway.rs`: `base_ref` parsed for both forges; `CliGateway`
+- [x] `crates/greengate-runtime/src/ship_gateway.rs`: `base_ref` parsed for both forges; `CliGateway`
       implements `base_check` with the git calls above.
-- [ ] `crates/greengate-runtime/src/forge.rs`: `baseRefName` in `gh_pr_view_argv`'s fields.
-- [ ] Tests in `crates/greengate-runtime/src/ship_run.rs` (the `Script` gateway gains a scripted
+- [x] `crates/greengate-runtime/src/forge.rs`: `baseRefName` in `gh_pr_view_argv`'s fields.
+- [x] Tests in `crates/greengate-runtime/src/ship_run.rs` (the `Script` gateway gains a scripted
       `base_checks` queue, default `Contains`): a head green at the poll
       whose base check says behind is not merged (exit 12 `behind`, zero
       merge requests); an unread answer exits 11 with zero merge requests; a
@@ -120,7 +120,7 @@ shows a head that falls behind during the poll is not merged.
       against a real bare origin and clone: contains gives `Contains`, an
       advanced base `Behind`, a head present only under `refs/pull/1/head`
       is fetched and judged, an unreachable origin `Unread`.
-- [ ] `docs/ship.md`: the check, exit 12 and 11 rows, the `behind` status,
+- [x] `docs/ship.md`: the check, exit 12 and 11 rows, the `behind` status,
       and the race section's new limit. The Forgejo timing paragraph says the
       base check can bring the "about 240 s" window down to about 215 s. `adr/0032-ship-refuses-a-head-behind-its-base.md` replacing ADR-0030;
       `greentopo heads --write` for `adr/HEADS.md`. A `CHANGELOG.md`
