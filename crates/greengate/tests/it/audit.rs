@@ -68,6 +68,18 @@ fn push_check_refs(
     envs: &[(&str, &str)],
     refs: &[(&str, &str)],
 ) -> (i32, String) {
+    push_check_refs_from(r, &r.dir, check, scratch_dir, envs, refs)
+}
+
+/// As [`push_check_refs`], run from `cwd` (a subdirectory of the checkout).
+fn push_check_refs_from(
+    r: &Repo,
+    cwd: &std::path::Path,
+    check: &str,
+    scratch_dir: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+    refs: &[(&str, &str)],
+) -> (i32, String) {
     let line: String = refs
         .iter()
         .map(|(remote_ref, oid)| format!("{remote_ref} {oid} {remote_ref} {}\n", "0".repeat(40)))
@@ -88,7 +100,7 @@ fn push_check_refs(
         .arg("--hooks-dir")
         .arg(r.path(".git/hooks"))
         .arg(check)
-        .current_dir(&r.dir)
+        .current_dir(cwd)
         .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -184,6 +196,40 @@ fn vulnerabilities_warn_on_a_branch_and_refuse_a_v_tag() {
     let (code, out) = push_check(&r, "pre-push-audit-rust", "refs/tags/v1.0.0");
     assert_ne!(code, 0, "a release does not ship with these: {out}");
     assert!(out.contains("does not ship"), "{out}");
+}
+
+/// A delete publishes nothing, so a push that only deletes a `v*` tag is no
+/// release: it is never refused, whatever waiver file the working
+/// tree holds (f285). The same findings refuse the push that creates the tag.
+#[test]
+fn a_tag_delete_passes_whatever_the_working_tree_holds() {
+    let r = repo();
+    shim(&r, "cargo-audit", "exit 0");
+    shim(&r, "cargo", &cargo_reaching("app v0.1.0 (/repo/app)"));
+    let null_oid = "0".repeat(40);
+    for waivers in [
+        None,
+        Some("RUSTSEC-2025-0001 2999-01-01 void: past the 90-day cap\n"),
+        Some("garbage\n"),
+    ] {
+        if let Some(text) = waivers {
+            std::fs::write(r.path(".greengate-audit-waivers"), text).unwrap();
+        }
+        let (code, out) = push_check_at(
+            &r,
+            "pre-push-audit-rust",
+            "refs/tags/v1.0.0",
+            None, // default scratch dir
+            &[],  // no extra env
+            &null_oid,
+        );
+        assert_eq!(code, 0, "a tag delete must not be refused: {out}");
+        assert!(!out.contains("waivers read from"), "{out}");
+    }
+    // The tag-creating push is judged on the vulnerability alone.
+    std::fs::remove_file(r.path(".greengate-audit-waivers")).unwrap();
+    let (code, out) = push_check(&r, "pre-push-audit-rust", "refs/tags/v1.0.0");
+    assert_ne!(code, 0, "creating the tag is still judged: {out}");
 }
 
 /// A tag that merely starts with the letter v is not a release.
@@ -2364,9 +2410,9 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
     let waived_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
     let waived_sha = waived_sha.trim();
 
-    // The checkout lacks the waiver; the tagged commit commits it.
-    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
-    assert!(!repo.path(".greengate-audit-waivers").exists());
+    // The tag's commit commits the waiver; the push starts from a checkout
+    // at it (a checkout elsewhere is refused, see the next test).
+    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
     let (code, out) = push_check_at(
         &repo,
         "pre-push-audit-js",
@@ -2402,10 +2448,8 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         ("refs/tags/v1.0.1", bare_sha),
     ];
     let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
-    assert_ne!(
-        code, 0,
-        "one tag without the waiver refuses the push: {out}"
-    );
+    assert_ne!(code, 0, "tags at two commits are refused: {out}");
+    assert!(out.contains("not at the tagged commit"), "{out}");
     let refs = [
         ("refs/tags/v1.0.0", waived_sha),
         ("refs/tags/v1.0.1", waived_sha),
@@ -2413,8 +2457,8 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
     let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
     assert_eq!(code, 0, "both tags waived: {out}");
 
-    // The checkout holds the waiver; the tagged commit does not.
-    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
+    // The tagged commit lacks the waiver, and the checkout is at it.
+    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
     let (code, out) = push_check_at(
         &repo,
         "pre-push-audit-js",
@@ -2432,4 +2476,97 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
         "the refusal names its source: {out}"
     );
     assert!(out.contains("commit the file and re-tag"), "{out}");
+}
+
+/// The tag audit run from a subdirectory of the checkout finds the same
+/// waiver file and lockfile as from the root (decisions f286): `git show
+/// <commit>:<file>` and the lockfile read are both root-relative.
+#[test]
+fn a_tag_audit_run_from_a_subdirectory_judges_the_same_as_from_the_root() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm project");
+    shim(
+        &repo,
+        "pnpm",
+        "echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
+         echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1",
+    );
+    let bare_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let bare_sha = bare_sha.trim();
+    repo.stage(
+        ".greengate-audit-waivers",
+        &format!("GHSA-3gc7-fjrx-p6mg {} braces; no patch\n", date_in(30)),
+    );
+    repo.commit("chore: waive braces");
+    let waived_sha = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let waived_sha = waived_sha.trim();
+    let sub = repo.path("pkg/deep");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    repo.git(&["checkout", "--quiet", "--detach", waived_sha]);
+    let (code, out) = push_check_refs_from(
+        &repo,
+        &sub,
+        "pre-push-audit-js",
+        None,
+        &[],
+        &[("refs/tags/v1.0.0", waived_sha)],
+    );
+    assert_eq!(code, 0, "the waiver is found from a subdirectory: {out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
+
+    repo.git(&["checkout", "--quiet", "--detach", bare_sha]);
+    let (code, out) = push_check_refs_from(
+        &repo,
+        &sub,
+        "pre-push-audit-js",
+        None,
+        &[],
+        &[("refs/tags/v1.0.0", bare_sha)],
+    );
+    assert_ne!(code, 0, "a tag that lacks the waiver is refused: {out}");
+    assert!(out.contains("tag commit"), "{out}");
+    assert!(out.contains("commit the file and re-tag"), "{out}");
+}
+
+/// A release is judged on the tagged commit alone: the tools read the
+/// checkout's lockfile, so a checkout at another commit is refused, and one
+/// at the tagged commit gets the tag's own result.
+#[test]
+fn a_tag_is_refused_from_a_checkout_at_another_commit() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm project");
+    shim(
+        &repo,
+        "pnpm",
+        "echo 'No known vulnerabilities found'; exit 0",
+    );
+    let tagged = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let tagged = tagged.trim();
+    repo.stage("README.md", "later\n");
+    repo.commit("docs: later");
+
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        tagged,
+    );
+    assert_ne!(code, 0, "a checkout at another commit is refused: {out}");
+    assert!(out.contains("not at the tagged commit"), "{out}");
+
+    repo.git(&["checkout", "--quiet", "--detach", tagged]);
+    let (code, out) = push_check_at(
+        &repo,
+        "pre-push-audit-js",
+        "refs/tags/v1.0.0",
+        None,
+        &[],
+        tagged,
+    );
+    assert_eq!(code, 0, "a checkout at the tag is judged normally: {out}");
 }

@@ -34,13 +34,49 @@ fn amont(slots: &Path, args: &[&str]) -> Command {
 
 /// The environment every run here shares, for the binary and for a `sh`
 /// parent that starts it (each is sandboxed by its caller).
+///
+/// The child also gets SIGHUP and SIGINT at their default. `nohup` ignores the
+/// first and a background job of a non-interactive shell the second, both are
+/// inherited, and `slot run` honours both (no parent watch, no SIGINT stop), so
+/// without this the launcher of `cargo test` changes what the tests see (f86).
 fn configure(cmd: &mut Command, slots: &Path) {
+    default_signals(cmd);
     cmd.current_dir(crate::common::sandbox().join("cwd"))
         .env_remove("GREENHARNESS_HOST_SLOT")
+        // A run under `slot run --detach` must not make each test a detached
+        // worker, whatever the launcher's environment holds (f95).
+        .env_remove("GREENGATE_SLOT_DETACHED")
         .env("GREENHARNESS_SLOT_DIR", slots)
         .env("GREENGATE_HOST_SLOTS", "1")
         // Pinned so every width and cap here is the same on any host.
         .env("GREENGATE_HOST_CORES", cores().to_string());
+}
+
+/// Put SIGHUP and SIGINT back to their default in the child, whatever this
+/// process inherited. A test that wants one ignored says `trap ''` in its own
+/// `sh`, which runs after. `sh` ignores SIGINT again for a `&` job (POSIX XCU
+/// 2.11), so no test may send SIGINT to a run started by [`start_parent_with`].
+fn default_signals(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIG_DFL: usize = 0;
+    const SIG_ERR: usize = usize::MAX;
+    // SAFETY: between fork and exec the closure only calls `signal`, which is
+    // async-signal-safe, and reads `errno`; it allocates nothing.
+    unsafe {
+        cmd.pre_exec(|| {
+            for sig in [SIGHUP, SIGINT] {
+                if signal(sig, SIG_DFL) == SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
 }
 
 fn spawn(slots: &Path, args: &[&str]) -> Child {
@@ -219,7 +255,7 @@ fn a_second_command_queues_behind_the_first_and_names_it() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 
-/// A wait past `--max-wait` exits 75 and runs nothing (ADR-0022), and its
+/// A wait past `--wait` exits 75 and runs nothing (ADR-0022), and its
 /// journal row says the ceiling ended it.
 #[test]
 fn a_timed_out_wait_exits_75_without_running_anything() {
@@ -232,7 +268,7 @@ fn a_timed_out_wait_exits_75_without_running_anything() {
         &[
             "slot",
             "run",
-            "--max-wait",
+            "--wait",
             "1",
             "--",
             "touch",
@@ -244,15 +280,27 @@ fn a_timed_out_wait_exits_75_without_running_anything() {
     assert_eq!(out.status.code(), Some(75), "{}", text(&out));
     assert!(!marker.exists(), "nothing may run on a timeout");
     assert!(
-        text(&out).contains("no host slot within --max-wait 1s"),
+        text(&out).contains("no host slot within --wait 1s"),
         "{}",
         text(&out)
     );
     assert!(
-        text(&out).contains("rerun with: greengate slot run --detach -- <cmd>"),
+        text(&out).contains("or detached: greengate slot run --detach -- <cmd>"),
         "{}",
         text(&out)
     );
+    // The last stderr line is the command to run again, as it was run.
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let last = err.lines().last().unwrap_or_default().to_string();
+    assert_eq!(
+        last,
+        format!(
+            "rerun: greengate slot run --wait 1 -- touch {}",
+            marker.display()
+        ),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "no --json, no stdout");
     assert!(
         text(&out).contains("pass --now to skip the queue"),
         "{}",
@@ -300,7 +348,7 @@ fn a_full_line_ends_a_wait_at_the_max_wait_never_on_a_stall() {
     );
     assert!(!marker.exists(), "nothing may run when a wait ends");
     assert!(
-        text(&out).contains("no host slot within --max-wait 5s"),
+        text(&out).contains("no host slot within --wait 5s"),
         "{}",
         text(&out)
     );
@@ -719,6 +767,7 @@ fn a_now_command_is_bounded_too() {
 fn as_session(slots: &Path, session: &str, args: &[&str]) -> Command {
     let mut cmd = amont(slots, args);
     cmd.env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("GREENLIFT_SESSION_ID")
         .env_remove("RELAIS_SESSION_ID")
         .env_remove("CLAUDE_SESSION_ID")
         .env("CLAUDE_CODE_SESSION_ID", session);
@@ -1045,11 +1094,14 @@ fn alive(pid: &str) -> bool {
         .success()
 }
 
-/// Poll `ready` until it holds, within 10 s.
-fn within_10s(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// Poll `ready` until it holds, within 30 s, the bound [`until_held`] gives the
+/// same states. The slowest wait of 5 full-suite runs at load up to 360 took
+/// 1.6 s. One earlier run at load 350 still passed 10 s here (f86, cause
+/// inferred as load, not reproduced).
+fn within_30s(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !ready() {
-        assert!(Instant::now() < deadline, "not within 10 s: {what}");
+        assert!(Instant::now() < deadline, "not within 30 s: {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -1174,23 +1226,23 @@ fn held_under_parent_with(
     let release = slots.join("release-command");
     let parent = start_parent_with(slots, prefix, command_prefix, &pid_file, &release);
     reaper.add(&parent.run_pid);
-    within_10s("the slot is held", || {
+    within_30s("the slot is held", || {
         slots_json(slots).contains("\"held\":1")
     });
-    within_10s("the command wrote its pid", || pid_in(&pid_file).is_some());
+    within_30s("the command wrote its pid", || pid_in(&pid_file).is_some());
     let command_pid = pid_in(&pid_file).expect("pid");
     reaper.add(&command_pid);
     (parent, command_pid, release)
 }
 
 fn held_run_is_gone(slots: &Path, run_pid: &str, command_pid: &str) {
-    within_10s("the run and its command are gone", || {
+    within_30s("the run and its command are gone", || {
         !alive(run_pid) && !alive(command_pid)
     });
-    within_10s("the slot is free", || {
+    within_30s("the slot is free", || {
         slots_json(slots).contains("\"held\":0")
     });
-    within_10s("one released row", || journal_rows(slots, "released") == 1);
+    within_30s("one released row", || journal_rows(slots, "released") == 1);
     assert_eq!(journal_rows(slots, "released"), 1);
 }
 
@@ -1219,11 +1271,11 @@ fn a_waiting_run_leaves_the_line_with_its_parent() {
     reaper.add(&parent.run_pid);
     until_waiting(&slots, 1);
     parent.kill();
-    within_10s("the waiter left the line", || {
+    within_30s("the waiter left the line", || {
         slots_json(&slots).contains("\"waiting\":0")
     });
-    within_10s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
-    within_10s("the run exited", || !alive(&parent.run_pid));
+    within_30s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
+    within_30s("the run exited", || !alive(&parent.run_pid));
     assert_eq!(journal_rows(&slots, "orphaned"), 1);
     assert!(!marker.exists(), "the orphaned waiter ran its command");
     std::fs::write(&release_holder, "").expect("release the holder");
@@ -1266,11 +1318,11 @@ fn a_signalled_run_stops_its_command_and_frees_its_place() {
     reaper.add(&waiting.run_pid);
     until_waiting(&slots, 1);
     signal("-TERM", &waiting.run_pid);
-    within_10s("the waiter left the line", || {
+    within_30s("the waiter left the line", || {
         slots_json(&slots).contains("\"waiting\":0")
     });
-    within_10s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
-    within_10s("the run exited", || !alive(&waiting.run_pid));
+    within_30s("one orphaned row", || journal_rows(&slots, "orphaned") == 1);
+    within_30s("the run exited", || !alive(&waiting.run_pid));
     assert!(!marker.exists(), "the signalled waiter ran its command");
     std::fs::write(&release_holder, "").expect("release the holder");
     let holder = holder.wait_with_output().expect("holder");
@@ -1311,8 +1363,8 @@ fn a_nohup_run_outlives_its_parent() {
     }
     assert!(alive(&parent.run_pid) && alive(&command_pid));
     std::fs::write(&release, "").expect("release the command");
-    within_10s("the run ended", || !alive(&parent.run_pid));
-    within_10s("the slot is free", || {
+    within_30s("the run ended", || !alive(&parent.run_pid));
+    within_30s("the slot is free", || {
         slots_json(&slots).contains("\"held\":0")
     });
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
@@ -1372,20 +1424,32 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
     let slots = slot_dir("detach-timeout");
     let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "20"]);
     until_held(&slots);
+    // A bad stall seam is said once in the log, and a 1 s `--wait` (shorter
+    // than any window) still ends at its ceiling (f70).
     let out = amont(
         &slots,
         &["slot", "run", "--detach", "--max-wait", "1", "--", "true"],
     )
+    .env("GREENHARNESS_SLOT_STALL_S", "abc")
     .output()
     .expect("detach");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let log = detached_log(&path);
     assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
-    assert!(log.contains("no host slot within --max-wait 1s"), "{log}");
+    assert!(log.contains("no host slot within --wait 1s\n"), "{log}");
+    assert_eq!(
+        log.matches("GREENHARNESS_SLOT_STALL_S=\"abc\"").count(),
+        1,
+        "the bad seam is said once: {log}"
+    );
     assert!(
-        !log.contains("rerun with"),
-        "a worker's log advises nothing: {log}"
+        !log.contains("or detached"),
+        "a worker's log does not advise detaching: {log}"
+    );
+    assert!(
+        log.contains("\nrerun: greengate slot run --wait 1 -- true\n"),
+        "the worker prints a foreground rerun line: {log}"
     );
     let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
     assert!(waits.contains("\"why\":\"slots full 1/1\""), "{waits}");
@@ -1411,6 +1475,82 @@ fn a_detached_timeout_logs_75_and_the_row_carries_why() {
     assert_eq!(flag.status.code(), Some(2), "{}", text(&flag));
     let _ = holder.kill(); // best-effort: the holder is not under test
     let _ = holder.wait(); // best-effort: reap the killed holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// f70: a detached worker whose line does not move ends on the stall, not at
+/// its ceiling: with the seam at 2 s it logs the stall, ends `exited 75`
+/// while the holder still holds the slot, journals `"end":"stalled"`, and
+/// prints the foreground rerun line with no `--wait 3600`. Reverting `run` to
+/// `window: None` fails this test: it is the guard on the wiring.
+#[test]
+fn a_detached_worker_ends_on_a_stalled_line() {
+    let slots = slot_dir("detach-stall");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "30"]);
+    until_held(&slots);
+    let out = amont(&slots, &["slot", "run", "--detach", "--", "true"])
+        .env("GREENHARNESS_SLOT_STALL_S", "2")
+        .output()
+        .expect("detach");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let log = detached_log(&path);
+    assert!(
+        holder.try_wait().expect("holder").is_none(),
+        "the worker must end while the slot is still held: {log}"
+    );
+    assert!(slots_json(&slots).contains("\"held\":1"), "{log}");
+    assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
+    assert!(
+        log.contains("no progress in the host slot line for 2s\n"),
+        "{log}"
+    );
+    assert!(!log.contains("no host slot within"), "{log}");
+    assert!(
+        log.contains("\nrerun: greengate slot run -- true\n"),
+        "a foreground rerun, no --wait 3600: {log}"
+    );
+    let waits = std::fs::read_to_string(slots.join("waits.jsonl")).unwrap_or_default();
+    assert!(
+        waits.contains("\"outcome\":\"timeout\",\"end\":\"stalled\""),
+        "{waits}"
+    );
+    let _ = holder.kill(); // best-effort: the holder is not under test
+    let _ = holder.wait(); // best-effort: reap the killed holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// f95: the command a detached worker runs does not see the worker's marker,
+/// so a nested `slot run` that queues on its own (no held marker) keeps its
+/// own `--wait` and has no stall window. It queues behind its worker, which
+/// holds the only slot; with the marker leaked it would end on the 1 s stall.
+#[test]
+fn a_detached_workers_command_does_not_see_the_marker() {
+    let slots = slot_dir("detach-marker");
+    let out = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--detach",
+            "--",
+            "sh",
+            "-c",
+            "echo \"marker=${GREENGATE_SLOT_DETACHED-unset}\"; \
+             exec env -u GREENHARNESS_HOST_SLOT \"$0\" slot run --max-wait 4 -- true",
+            env!("CARGO_BIN_EXE_greengate"),
+        ],
+    )
+    .env("GREENHARNESS_SLOT_STALL_S", "1")
+    .output()
+    .expect("detach");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let log = detached_log(&path);
+    assert!(log.contains("\nmarker=unset\n"), "{log}");
+    assert!(log.contains("no host slot within --wait 4s\n"), "{log}");
+    assert!(!log.contains("no progress in the host slot line"), "{log}");
+    assert!(log.ends_with("\nslot run exited 75\n"), "{log}");
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 
@@ -1451,4 +1591,315 @@ fn detached_runs_keep_their_order_and_a_kill_leaves_the_line() {
     assert_eq!(std::fs::read_to_string(&order).unwrap(), "one\ntwo\n");
     let _ = holder.wait(); // best-effort: reap the holder
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// The same wait through the alias and under `--json`: one object on stdout,
+/// and the `rerun` field is the last stderr line (ADR-0114 sections 3 and 4).
+#[test]
+fn a_timeout_under_json_prints_one_object_and_the_same_rerun_line() {
+    let slots = slot_dir("timeout-json");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "4"]);
+    until_held(&slots);
+    let out = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--json",
+            "--weight",
+            "1",
+            "--max-wait",
+            "1",
+            "--",
+            "echo",
+            "it's here",
+        ],
+    )
+    .output()
+    .expect("timed out");
+    assert_eq!(out.status.code(), Some(75), "{}", text(&out));
+    let obj: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one object");
+    assert_eq!(obj["verb"], "greengate slot run");
+    assert_eq!(obj["state"], "pending");
+    assert_eq!(obj["exit"], 75);
+    assert_eq!(obj["cap_s"], 1);
+    assert!(obj["polls"].as_u64().unwrap_or(0) >= 1, "{obj}");
+    assert_eq!(obj["target"], "echo it's here");
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let last = err.lines().last().unwrap_or_default();
+    assert_eq!(
+        last,
+        format!("rerun: {}", obj["rerun"].as_str().unwrap()),
+        "{err}"
+    );
+    assert_eq!(
+        obj["rerun"],
+        "greengate slot run --wait 1 -- echo 'it'\\''s here'"
+    );
+    // Run as a shell would, the line queues the same command again.
+    let again = Command::new("sh")
+        .arg("-c")
+        .arg(obj["rerun"].as_str().unwrap().replacen(
+            "greengate",
+            env!("CARGO_BIN_EXE_greengate"),
+            1,
+        ))
+        .env("GREENHARNESS_SLOT_DIR", &slots)
+        .env("GREENGATE_HOST_SLOTS", "1")
+        .env("GREENGATE_HOST_CORES", cores().to_string())
+        .env_remove("GREENHARNESS_HOST_SLOT")
+        .output()
+        .expect("rerun");
+    assert!(
+        matches!(again.status.code(), Some(0) | Some(75)),
+        "{}",
+        text(&again)
+    );
+    let _ = holder.wait(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// Both spellings of the cap, a cap past 570, and `--detach` past it.
+#[test]
+fn the_cap_has_one_flag_an_alias_and_a_limit() {
+    let slots = slot_dir("cap");
+    let both = amont(
+        &slots,
+        &[
+            "slot",
+            "run",
+            "--wait",
+            "1",
+            "--max-wait",
+            "2",
+            "--",
+            "true",
+        ],
+    )
+    .output()
+    .expect("both");
+    assert_eq!(both.status.code(), Some(2), "{}", text(&both));
+    assert!(
+        text(&both).contains("--wait and --max-wait"),
+        "{}",
+        text(&both)
+    );
+    for flag in ["--wait", "--max-wait"] {
+        let over = amont(&slots, &["slot", "run", flag, "571", "--", "true"])
+            .output()
+            .expect("over");
+        assert_eq!(over.status.code(), Some(2), "{}", text(&over));
+        assert!(
+            text(&over).contains(&format!("{flag} 571 exceeds 570")),
+            "{}",
+            text(&over)
+        );
+        let edge = amont(&slots, &["slot", "run", flag, "570", "--", "true"])
+            .output()
+            .expect("edge");
+        assert_eq!(edge.status.code(), Some(0), "{}", text(&edge));
+    }
+    let json = amont(
+        &slots,
+        &["slot", "run", "--json", "--wait", "9999", "--", "true"],
+    )
+    .output()
+    .expect("json");
+    assert_eq!(json.status.code(), Some(2), "{}", text(&json));
+    let obj: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    assert_eq!(
+        (obj["state"].as_str(), obj["exit"].as_i64()),
+        (Some("error"), Some(2))
+    );
+    let worker = amont(
+        &slots,
+        &["slot", "run", "--detach", "--wait", "600", "--", "true"],
+    )
+    .output()
+    .expect("detach");
+    assert_eq!(worker.status.code(), Some(0), "{}", text(&worker));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// `--wait 0` looks once and ends 75 without sleeping a poll.
+#[test]
+fn wait_zero_reads_the_queue_once() {
+    let slots = slot_dir("wait-zero");
+    let mut holder = spawn(&slots, &["slot", "run", "--", "sleep", "4"]);
+    until_held(&slots);
+    let started = Instant::now();
+    let out = amont(&slots, &["slot", "run", "--wait", "0", "--", "true"])
+        .output()
+        .expect("zero");
+    assert_eq!(out.status.code(), Some(75), "{}", text(&out));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(text(&out).contains("--wait 0s"), "{}", text(&out));
+    let json = amont(
+        &slots,
+        &["slot", "run", "--json", "--wait", "0", "--", "true"],
+    )
+    .output()
+    .expect("zero json");
+    assert_eq!(json.status.code(), Some(75), "{}", text(&json));
+    let obj: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    assert_eq!(obj["polls"], 1, "one read of the queue: {obj}");
+    let _ = holder.wait(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A command's own 75, 10 or 11 is its code, never the verb's: no `rerun:`
+/// line and no object, with or without `--json`.
+#[test]
+fn a_commands_own_75_prints_no_rerun_line() {
+    let slots = slot_dir("child-75");
+    for code in ["75", "10", "11"] {
+        let out = amont(
+            &slots,
+            &[
+                "slot",
+                "run",
+                "--json",
+                "--now",
+                "--",
+                "sh",
+                "-c",
+                &format!("exit {code}"),
+            ],
+        )
+        .output()
+        .expect("child");
+        assert_eq!(
+            out.status.code(),
+            Some(code.parse().unwrap()),
+            "{}",
+            text(&out)
+        );
+        assert!(!text(&out).contains("rerun"), "{}", text(&out));
+        assert!(
+            out.stdout.is_empty(),
+            "the command owns stdout: {}",
+            text(&out)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// SIGINT and SIGTERM while queued leave the line, exit 130 and 143, and end
+/// with the rerun line; the holder is untouched.
+#[test]
+fn a_signal_while_queued_exits_130_or_143_with_the_rerun_line() {
+    for (name, code, state) in [("-INT", 130, "stopped"), ("-TERM", 143, "stopped")] {
+        let slots = slot_dir("queued-signal");
+        // Held until released, never for a guessed time: the holder must
+        // outlast the waiter however slow the host is (f86).
+        let release_holder = slots.join("release-holder");
+        let (holder, _release) = hold_the_slot(&slots, &release_holder);
+        let waiter = spawn(&slots, &["slot", "run", "--json", "--", "true"]);
+        until_waiting(&slots, 1);
+        signal(name, &waiter.id().to_string());
+        let out = waiter.wait_with_output().expect("waiter");
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out));
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(
+            err.lines().last(),
+            Some("rerun: greengate slot run -- true"),
+            "{err}"
+        );
+        assert!(err.contains("left the line"), "{err}");
+        let obj: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one object");
+        assert_eq!(obj["state"], state);
+        assert_eq!(obj["exit"], code);
+        assert_eq!(obj["rerun"], "greengate slot run -- true");
+        assert!(
+            slots_json(&slots).contains("\"held\":1"),
+            "the holder keeps its slot"
+        );
+        std::fs::write(&release_holder, "").expect("release the holder");
+        let holder = holder.wait_with_output().expect("holder");
+        assert_eq!(holder.status.code(), Some(0), "{}", text(&holder));
+        let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+    }
+}
+
+/// Once admitted, SIGINT is the default again: it ends the run itself (by the
+/// signal, not by the stop path), and prints no stop line and no rerun line.
+#[test]
+fn sigint_after_admission_is_not_a_stopped_wait() {
+    use std::os::unix::process::ExitStatusExt;
+    let slots = slot_dir("admitted-int");
+    let pid_file = slots.join("command-pid");
+    let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+    let run = spawn(&slots, &["slot", "run", "--", "sh", "-c", &script]);
+    until_held(&slots);
+    within_30s("the command wrote its pid", || pid_in(&pid_file).is_some());
+    signal("-INT", &run.id().to_string());
+    let out = run.wait_with_output().expect("run");
+    assert_eq!(out.status.signal(), Some(2), "{}", text(&out));
+    assert!(
+        !text(&out).contains("rerun") && !text(&out).contains("left the line"),
+        "{}",
+        text(&out)
+    );
+    if let Some(pid) = pid_in(&pid_file) {
+        let _ = Command::new("kill").arg(pid).output(); // best-effort: the orphaned command
+    }
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// A run started with SIGINT ignored (a background job of a non-interactive
+/// shell) leaves it ignored for its command: the wait does not catch it, and
+/// admission does not put the default back.
+#[test]
+fn an_ignored_sigint_stays_ignored_for_the_command() {
+    let slots = slot_dir("ignored-int");
+    let script = format!(
+        "trap '' INT; exec {} slot run -- sh -c 'kill -INT $$; echo survived'",
+        env!("CARGO_BIN_EXE_greengate")
+    );
+    let mut cmd = Command::new("sh");
+    crate::common::sandbox_env(&mut cmd);
+    configure(&mut cmd, &slots);
+    let out = cmd.arg("-c").arg(script).output().expect("sh");
+    assert!(text(&out).contains("survived"), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// [`configure`] gives a child its default signals even when this process
+/// ignores them. The test re-runs itself under `trap '' HUP INT`, so it fails
+/// without the reset however `cargo test` was started.
+#[test]
+fn a_configured_child_gets_default_signals() {
+    use std::os::unix::process::ExitStatusExt;
+    const NAME: &str = "slot_run::a_configured_child_gets_default_signals";
+    const INNER: &str = "GREENGATE_TEST_IGNORED_SIGNALS";
+    if std::env::var_os(INNER).is_some() {
+        let slots = slot_dir("default-signals");
+        for (name, number) in [("HUP", 1), ("INT", 2)] {
+            let mut cmd = Command::new("sh");
+            crate::common::sandbox_env(&mut cmd);
+            configure(&mut cmd, &slots);
+            let out = cmd
+                .args(["-c", &format!("kill -{name} $$; echo survived")])
+                .output()
+                .expect("sh");
+            assert_eq!(out.status.signal(), Some(number), "{name}: {}", text(&out));
+        }
+        let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+        return;
+    }
+    let out = Command::new("sh")
+        .args(["-c", "trap '' HUP INT; exec \"$0\" --exact \"$1\""])
+        .arg(std::env::current_exe().expect("this test binary"))
+        .arg(NAME)
+        .env(INNER, "1")
+        .output()
+        .expect("sh");
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    // A filter that matches nothing also exits 0.
+    assert!(said.contains("1 passed"), "{said}");
 }

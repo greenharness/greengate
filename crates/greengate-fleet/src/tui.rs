@@ -1843,7 +1843,12 @@ mod tests {
             out.contains("the whole pre-commit trigger"),
             "must name what it covers: {out}"
         );
-        assert!(out.contains("28 checks"), "and how many: {out}");
+        let want = format!(
+            "{} checks",
+            greengate_runtime::registry::stage_checks(greengate_runtime::check::Stage::PreCommit)
+                .count()
+        );
+        assert!(out.contains(&want), "and how many ({want}): {out}");
     }
 
     /// The shape a mistake takes now: a value that names nothing at all.

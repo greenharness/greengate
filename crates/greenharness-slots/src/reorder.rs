@@ -961,6 +961,79 @@ mod tests {
         assert_eq!(moves_in_window(&d, ME, since).unwrap().len(), 3);
     }
 
+    /// One `promoted` row for the budget, at `at`.
+    fn promoted_row(at: u128) -> String {
+        format!(
+            "{{\"at_ms\":{at},\"tool\":\"t\",\"pid\":1,\"session\":\"{ME}\",\"outcome\":\"promoted\"}}\n"
+        )
+    }
+
+    /// A rotation whose link succeeds and whose unlink fails undoes the link:
+    /// no rotated file stays, the row is still in the live journal, and the
+    /// budget counts it once.
+    #[test]
+    fn a_failed_unlink_undoes_the_link_and_keeps_the_row_once() {
+        use super::super::{rotate_with, rotated_files, Rotation};
+        let d = scratch("unlink-undone");
+        let small = Rotation { limit: 1, keep: 4 };
+        let since = now_ms();
+        let journal = journal_path(&d);
+        fs::write(&journal, promoted_row(since + 1)).unwrap();
+        let file = File::open(&journal).unwrap();
+        let fail_journal = |p: &Path| {
+            if p == journal {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                fs::remove_file(p)
+            }
+        };
+        assert!(rotate_with(&journal, &file, small, fail_journal).is_none());
+        assert!(rotated_files(&d).is_empty(), "the link was undone");
+        assert_eq!(moves_in_window(&d, ME, since).unwrap(), [since + 1]);
+    }
+
+    /// When the unlink fails and the undo fails too, the live journal and the
+    /// rotated file both hold the row: the budget counts it at most twice and
+    /// never drops it, and the next rotation moves to a new name and leaves
+    /// the first rotated file as it was.
+    #[test]
+    fn a_failed_unlink_and_a_failed_undo_duplicate_a_row_but_drop_none() {
+        use super::super::{rotate_with, rotated_files, Rotation};
+        let d = scratch("unlink-duplicated");
+        let small = Rotation { limit: 1, keep: 4 };
+        let since = now_ms();
+        let journal = journal_path(&d);
+        fs::write(&journal, promoted_row(since + 1)).unwrap();
+        let file = File::open(&journal).unwrap();
+        let fail_all = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(rotate_with(&journal, &file, small, fail_all).is_none());
+        let rotated = rotated_files(&d);
+        assert_eq!(rotated.len(), 1, "the link stayed");
+        let first = rotated[0].1.clone();
+        let first_body = fs::read_to_string(&first).unwrap();
+        assert_eq!(first_body, fs::read_to_string(&journal).unwrap());
+        let count = |d: &Path| moves_in_window(d, ME, since).unwrap();
+        assert_eq!(
+            count(&d),
+            [since + 1, since + 1],
+            "counted twice, not dropped"
+        );
+
+        // The next writer appends to the live journal, then rotates it.
+        std::thread::sleep(Duration::from_millis(2));
+        append_journal_with(&d, &promoted_row(since + 2), small).unwrap();
+        assert_eq!(
+            rotated_files(&d).len(),
+            2,
+            "a new name, nothing overwritten"
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), first_body);
+        let all = count(&d);
+        // The second rotation links the same inode, so the first row stays doubled.
+        let n = |at: u128| all.iter().filter(|a| **a == at).count();
+        assert_eq!([n(since + 1), n(since + 2)], [2, 1], "{all:?}");
+    }
+
     /// The same move to 1: the old `unwrap_or(0)` read a lost ticket as the
     /// head, so only a move short of the head proves the find-by-inode fix.
     #[test]

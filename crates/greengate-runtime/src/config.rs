@@ -518,11 +518,15 @@ mod host_key_tests {
     /// crate and cannot call `host_env_name`); they must not drift.
     #[test]
     fn the_slots_crate_names_match_host_env_name() {
-        use greenharness_slots::host::{CORES_ENV, CORES_KEY, SLOTS_ENV, SLOTS_KEY};
+        use greenharness_slots::host::{
+            CORES_ENV, CORES_KEY, SECOND_SLOT_ENV, SECOND_SLOT_KEY, SLOTS_ENV, SLOTS_KEY,
+        };
         assert_eq!(super::host_env_name(CORES_KEY), CORES_ENV);
         assert_eq!(super::host_env_name(SLOTS_KEY), SLOTS_ENV);
         assert!(CORES_KEY.starts_with(crate::names::CONFIG_PREFIX));
         assert!(SLOTS_KEY.starts_with(crate::names::CONFIG_PREFIX));
+        assert_eq!(super::host_env_name(SECOND_SLOT_KEY), SECOND_SLOT_ENV);
+        assert!(SECOND_SLOT_KEY.starts_with(crate::names::CONFIG_PREFIX));
     }
 
     #[test]

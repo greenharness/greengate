@@ -1,17 +1,18 @@
 //! `amont slot run` and `amont slots` (ADR-0014): the host slots for any
 //! command, and who holds them.
 //!
-//! `amont slot run [--weight N] [--max-wait S | --now | --detach] -- <cmd…>` waits for a
+//! `amont slot run [--weight N] [--wait S | --now | --detach] [--json] -- <cmd…>` waits for a
 //! slot, runs the command with `GREENHARNESS_HOST_SLOT=held:<lease>` (a nested
 //! one passes the inherited marker through), passes its exit
 //! status through and frees the slot when the command exits. The wrapper
 //! alone holds the slot: its descriptors are close-on-exec, so a daemon the
 //! command leaves behind never keeps it. A wait ends, with exit 75 and nothing
-//! run, when `--max-wait` runs out (default 90 s, under Claude Code's 120 s
-//! Bash timeout); a wait has no stall window (ADR-0022). `--now`
+//! run, when `--wait` (alias `--max-wait`) runs out (default 90 s, under the 570 s cap
+//! Bash timeout); a foreground wait has no stall window (ADR-0022). `--now`
 //! skips the queue up front: the command runs at once, unqueued, journalled
 //! `now`. `--detach` queues the same run as a worker (its own process group,
-//! SIGHUP ignored, `--max-wait` 1800) and returns 0 with its log path (t39).
+//! SIGHUP ignored) and returns 0 with its log path (t39); the worker ends after
+//! 300 s with no admission and no move in the line, or at `--wait` 3600 (f70).
 //!
 //! The run ends with its parent. It reads its parent's pid at the top of
 //! [`slot_command`] and, while it waits and while the command runs, notices
@@ -26,7 +27,7 @@
 //! and a harness that starts the run with SIGHUP ignored turns the watch off
 //! the same way. A parent that dies before the first read goes unnoticed.
 //!
-//! Exit codes: the command's status; 75 when `--max-wait` runs out; 74 when
+//! Exit codes: the command's status; 75 when `--wait` runs out (the last stderr line is then `rerun: <command>`); 74 when
 //! the queue fails; 129 when the parent exited while the run waited; 128 plus
 //! the signal when the command was stopped, or when the run itself was
 //! signalled while it waited.
@@ -37,7 +38,8 @@ const SLOT_RUN_HOLDER: &str = concat!(crate::bin!(), " slot run");
 use crate::names::BIN;
 #[cfg(unix)]
 use crate::posix_signal::{
-    libc_getppid, libc_kill, libc_signal, libc_signal_previous, SIGHUP, SIGTERM, SIG_ERR, SIG_IGN,
+    libc_getppid, libc_kill, libc_signal, libc_signal_previous, SIGHUP, SIGINT, SIGTERM, SIG_DFL,
+    SIG_ERR, SIG_IGN,
 };
 // Elsewhere (Windows) there is no parent watch and no signal to catch; the
 // numbers still name the exit codes.
@@ -45,6 +47,8 @@ use crate::posix_signal::{
 const SIGHUP: i32 = 1;
 #[cfg(not(unix))]
 const SIGTERM: i32 = 15;
+#[cfg(not(unix))]
+const SIGINT: i32 = 2;
 use std::ffi::OsString;
 use std::io::Write;
 use std::ops::ControlFlow;
@@ -70,6 +74,10 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy)]
 struct Watch {
     parent: Option<i32>,
+    /// This run's own SIGINT handler is installed (it was not ignored at the
+    /// start): only then does [`Watch::restore_interrupt`] put the default back.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    caught_interrupt: bool,
 }
 
 /// Why the run ends early.
@@ -109,7 +117,7 @@ impl Stop {
 fn signal_name(sig: i32) -> String {
     match sig {
         SIGHUP => "SIGHUP".to_string(),
-        2 => "SIGINT".to_string(),
+        SIGINT => "SIGINT".to_string(),
         9 => "SIGKILL".to_string(),
         SIGTERM => "SIGTERM".to_string(),
         other => format!("signal {other}"),
@@ -121,7 +129,10 @@ impl Watch {
     /// wait). `parent_at_start` was read at the top of [`slot_command`].
     #[cfg(not(unix))]
     fn start(_parent_at_start: i32) -> Watch {
-        Watch { parent: None }
+        Watch {
+            parent: None,
+            caught_interrupt: false,
+        }
     }
 
     #[cfg(unix)]
@@ -136,10 +147,32 @@ impl Watch {
                 libc_signal(SIGHUP, on_stop_signal as *const () as usize);
             }
         }
+        // SIGINT ends a wait the same way (130, with the rerun line). A
+        // background job of a non-interactive shell has it ignored: that stays.
+        let caught_interrupt = !signal_ignored(SIGINT);
+        if caught_interrupt {
+            // SAFETY: the handler only stores into an atomic.
+            unsafe { libc_signal(SIGINT, on_stop_signal as *const () as usize) };
+        }
         Watch {
             parent: (parent_at_start != 1 && !hangup_ignored).then_some(parent_at_start),
+            caught_interrupt,
         }
     }
+
+    /// The command is admitted: SIGINT goes back to its default, so a terminal
+    /// Ctrl-C reaches the command and this run as it did before the wait
+    /// caught it.
+    #[cfg(unix)]
+    fn restore_interrupt(self) {
+        if self.caught_interrupt {
+            // SAFETY: restores the default disposition.
+            unsafe { libc_signal(SIGINT, SIG_DFL) };
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn restore_interrupt(self) {}
 
     fn check(self) -> Option<Stop> {
         match STOPPED_BY.load(Ordering::SeqCst) {
@@ -167,14 +200,21 @@ fn parent_pid() -> i32 {
 /// counts as "not ignored".
 #[cfg(unix)]
 fn hangup_ignored() -> bool {
-    // SAFETY: no child or thread exists yet, so a SIGHUP lost between the two
+    signal_ignored(SIGHUP)
+}
+
+/// Whether `sig` is ignored right now, read the way [`hangup_ignored`] reads
+/// SIGHUP: set to ignore, put the previous disposition back.
+#[cfg(unix)]
+fn signal_ignored(sig: i32) -> bool {
+    // SAFETY: no child or thread exists yet, so a signal lost between the two
     // calls is harmless; the previous handler is put back as it was.
-    let previous = unsafe { libc_signal_previous(SIGHUP, SIG_IGN) };
+    let previous = unsafe { libc_signal_previous(sig, SIG_IGN) };
     if previous == SIG_ERR {
         return false;
     }
     // SAFETY: restores what the call above returned.
-    unsafe { libc_signal(SIGHUP, previous) };
+    unsafe { libc_signal(sig, previous) };
     previous == SIG_IGN
 }
 
@@ -191,6 +231,171 @@ fn say_err(line: &str) {
     say(&mut std::io::stderr().lock(), line);
 }
 
+/// The widest wait a foreground `slot run` takes: 570 s plus the 30 s the
+/// caller adds is the Bash tool's 600 s kill (ADR-0114 section 1).
+pub const MAX_FOREGROUND_WAIT: u64 = 570;
+
+/// `arg` as one POSIX shell word: bare when every byte is plain, else in
+/// single quotes with `'` written as `'\''`. Bytes, not text, so a name that
+/// is not UTF-8 survives.
+fn shell_word(arg: &std::ffi::OsStr, out: &mut Vec<u8>) {
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        arg.as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let bytes = arg.to_string_lossy().into_owned().into_bytes();
+    let plain = !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(b));
+    if plain {
+        out.extend_from_slice(&bytes);
+        return;
+    }
+    out.push(b'\'');
+    for b in bytes {
+        if b == b'\'' {
+            out.extend_from_slice(b"'\\''");
+        } else {
+            out.push(b);
+        }
+    }
+    out.push(b'\'');
+}
+
+/// The command that runs this wait again, as a foreground command: `--weight`
+/// when not 1, `--wait` when not the default and inside the cap (a detached
+/// worker's 3600 s is not), never `--detach`.
+fn rerun_command(
+    weight: u32,
+    max_wait: Duration,
+    program: &OsString,
+    rest: &[OsString],
+) -> Vec<u8> {
+    let mut out = format!("{BIN} slot run").into_bytes();
+    if weight != 1 {
+        out.extend_from_slice(format!(" --weight {weight}").as_bytes());
+    }
+    let secs = max_wait.as_secs();
+    if secs != DEFAULT_MAX_WAIT.as_secs() && secs <= MAX_FOREGROUND_WAIT {
+        out.extend_from_slice(format!(" --wait {secs}").as_bytes());
+    }
+    out.extend_from_slice(b" --");
+    for arg in std::iter::once(program).chain(rest) {
+        out.push(b' ');
+        shell_word(arg, &mut out);
+    }
+    out
+}
+
+/// A wait that ends without the command having run, for `--json` and for the
+/// `rerun:` line (ADR-0114 sections 3 and 4).
+struct WaitEnd<'a> {
+    json: bool,
+    /// The whole command, for `target`.
+    target: String,
+    state: &'static str,
+    exit: i32,
+    elapsed: Duration,
+    cap: Duration,
+    polls: u64,
+    /// A JSON object text: what the verb read.
+    detail: String,
+    /// The command to run again; `Some` on 75, 130 and 143.
+    rerun: Option<&'a [u8]>,
+}
+
+impl WaitEnd<'_> {
+    /// The `rerun:` line last on stderr, then the object on stdout.
+    fn finish(self) -> i32 {
+        use crate::json::escape;
+        if self.json {
+            let rerun = self
+                .rerun
+                .map(|r| format!(",\"rerun\":\"{}\"", escape(&String::from_utf8_lossy(r))))
+                .unwrap_or_default();
+            let _ = writeln!(
+                std::io::stdout(),
+                "{{\"verb\":\"{BIN} slot run\",\"target\":\"{}\",\"state\":\"{}\",\"exit\":{},\"elapsed_s\":{},\"cap_s\":{},\"polls\":{},\"detail\":{}{rerun}}}",
+                escape(&self.target),
+                self.state,
+                self.exit,
+                self.elapsed.as_secs(),
+                self.cap.as_secs(),
+                self.polls,
+                self.detail,
+            ); // best-effort: a closed stdout must not panic
+        }
+        if let Some(rerun) = self.rerun {
+            let mut line = b"rerun: ".to_vec();
+            line.extend_from_slice(rerun);
+            line.push(b'\n');
+            let _ = std::io::stderr().lock().write_all(&line); // EPIPE: nobody reads it
+        }
+        self.exit
+    }
+}
+
+/// A usage error: its line on stderr, and under `--json` the object too.
+fn usage_error(json: bool, message: &str) -> i32 {
+    usage_error_hint(json, message, None)
+}
+
+/// [`usage_error`] with one indented line of advice after the message.
+fn usage_error_hint(json: bool, message: &str, hint: Option<&str>) -> i32 {
+    say_err(&format!("{BIN}: {message}"));
+    if let Some(hint) = hint {
+        say_err(&format!("  {hint}"));
+    }
+    WaitEnd {
+        json,
+        target: String::new(),
+        state: "error",
+        exit: 2,
+        elapsed: Duration::ZERO,
+        cap: Duration::ZERO,
+        polls: 0,
+        detail: format!("{{\"message\":\"{}\"}}", crate::json::escape(message)),
+        rerun: None,
+    }
+    .finish()
+}
+
+/// A wait stopped by a signal or a lost parent: the exit is 128 plus the
+/// signal (129 for a parent that left). SIGINT and SIGTERM stopped the waiting
+/// only, so they print the `rerun:` line; SIGHUP and a lost parent do not.
+fn stopped_wait(stop: Stop, base: WaitEnd<'_>, rerun: &[u8]) -> i32 {
+    stopped_end(stop, base, rerun).finish()
+}
+
+/// The ending [`stopped_wait`] prints.
+fn stopped_end<'a>(stop: Stop, base: WaitEnd<'a>, rerun: &'a [u8]) -> WaitEnd<'a> {
+    let rerun = match stop {
+        Stop::Signal(sig) if sig == SIGINT || sig == SIGTERM => Some(rerun),
+        Stop::Signal(_) | Stop::ParentGone(_) => None,
+    };
+    WaitEnd {
+        state: "stopped",
+        exit: stop.exit_code(),
+        detail: format!("{{\"cause\":\"{}\"}}", crate::json::escape(&stop.cause())),
+        rerun,
+        ..base
+    }
+}
+
+/// `interval` scaled by +-20 % from the clock's sub-second digits.
+fn jittered(interval: Duration) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    // The clock may tick in whole microseconds: mix in the pid so that
+    // waiters started together still differ.
+    let spread = (nanos / 1000).wrapping_add(std::process::id().wrapping_mul(2_654_435_761)) % 1000;
+    interval.mul_f64(0.8 + 0.4 * f64::from(spread) / 1000.0)
+}
+
 /// Exit status for "the host stayed busy; nothing ran" (EX_TEMPFAIL).
 pub const BUSY_EXIT: i32 = 75;
 
@@ -199,19 +404,66 @@ pub const BUSY_EXIT: i32 = 75;
 /// way.
 pub const QUEUE_FAILED_EXIT: i32 = 74;
 
-/// The default `--max-wait`: under Claude Code's 120 s Bash timeout, so a
+/// The default `--wait`: under Claude Code's 120 s Bash timeout, so a
 /// wrapped command is never killed while it is still queued.
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(90);
 
 /// Set in a detached worker's environment: its log is read later, so it does
-/// not advise the reader to detach. The wrapped command and any nested
-/// `slot run` inherit it.
+/// not advise the reader to detach, and it takes the stall window. It marks
+/// the worker alone: [`spawn`] removes it from the command, so a nested
+/// `slot run` that queues on its own keeps the foreground rules (f95).
 const DETACHED_ENV: &str = "GREENGATE_SLOT_DETACHED";
 
-/// The `--max-wait` of a detached worker: it is not under the Bash tool's
-/// 120 s, so it waits as long as a full line plausibly takes (t08: a long wait
-/// in a full line, p95 under half an hour).
-pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(1800);
+/// The `--wait` of a detached worker: a safety bound, not the usual end. A
+/// worker has no caller at a terminal, so it ends on a stalled line (the
+/// crate's 300 s rule) and waits on while the line moves; admitted waits
+/// reached 2043 s on 2026-12-17 (host-slot-admission t41, f70).
+pub const DETACHED_MAX_WAIT: Duration = Duration::from_secs(3600);
+
+/// The test seam for the stall window, read here at the binary's edge.
+const STALL_ENV: &str = greenharness_slots::STALL_ENV;
+
+/// Who is waiting: a run in the caller's foreground, or a detached worker
+/// ([`DETACHED_ENV`] set), whose log is read later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    Foreground,
+    DetachedWorker,
+}
+
+impl Caller {
+    /// This process, from its environment.
+    fn here() -> Caller {
+        if std::env::var_os(DETACHED_ENV).is_some() {
+            Caller::DetachedWorker
+        } else {
+            Caller::Foreground
+        }
+    }
+}
+
+/// How a `slot run` wait is bounded (ADR-0022, ADR-0028): a foreground run
+/// has no stall window and waits to its `--wait`; a detached worker takes the
+/// crate's stall rule (`stall` is [`STALL_ENV`]'s value, 300 s when unset)
+/// under its ceiling. The warning, for a bad `stall`, is the caller's to print.
+fn wait_bounds(
+    caller: Caller,
+    max_wait: Duration,
+    stall: Option<&str>,
+) -> (greenharness_slots::WaitBounds, Option<String>) {
+    let (window, warning) = match caller {
+        Caller::Foreground => (None, None),
+        Caller::DetachedWorker => {
+            let (window, warning) = greenharness_slots::Stall::window_from(stall);
+            (Some(window), warning)
+        }
+    };
+    let bounds = greenharness_slots::WaitBounds {
+        window,
+        ceiling: max_wait,
+    };
+    (bounds, warning)
+}
 
 /// The detached worker's shell: runs the whole `slot run` (its argv as
 /// `"$@"`, never spliced into the script), forwards TERM to it, and writes the
@@ -274,7 +526,7 @@ fn detach(weight: u32, max_wait: Duration, program: &OsString, rest: &[OsString]
         .arg("sh")
         .arg(exe)
         .args(["slot", "run", "--weight", &weight.to_string()])
-        .args(["--max-wait", &max_wait.as_secs().to_string(), "--"])
+        .args(["--wait", &max_wait.as_secs().to_string(), "--"])
         .env(DETACHED_ENV, "1")
         .arg(program)
         .args(rest)
@@ -337,7 +589,7 @@ pub fn slot_command(args: &[OsString]) -> i32 {
         Some("promote") => promote(&own[1..], cmd),
         _ => {
             eprintln!(
-                "{BIN}: usage: {BIN} slot run [--weight N] [--max-wait S | --now | --detach] -- <command…>"
+                "{BIN}: usage: {BIN} slot run [--weight N] [--wait S | --now | --detach]\n         [--json] -- <command…>"
             );
             eprintln!("       {BIN} slot promote <id> --reason <text> [--to N]");
             2
@@ -569,10 +821,10 @@ pub fn split_at_dashes(args: &[OsString]) -> (&[OsString], &[OsString]) {
 
 /// The flags `slot run` takes with a value. `--on-timeout` is read only to
 /// refuse `run` and warn on `exit` (ADR-0022).
-const RUN_VALUED: &[&str] = &["--weight", "--max-wait", "--on-timeout"];
+const RUN_VALUED: &[&str] = &["--weight", "--wait", "--max-wait", "--on-timeout"];
 
 /// The flags `slot run` takes alone; given, their value is `"true"`.
-const RUN_SWITCHES: &[&str] = &["--now", "--detach"];
+const RUN_SWITCHES: &[&str] = &["--now", "--detach", "--json"];
 
 /// The flags `slot promote` takes, each with a value.
 const PROMOTE_VALUED: &[&str] = &["--reason", "--to"];
@@ -660,32 +912,40 @@ enum Launch {
 }
 
 fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
+    // Read before the flags are parsed, so a usage error can carry the object.
+    let json = own.iter().any(|a| a == "--json");
     let own = match parse(own) {
         Ok(flags) => flags,
-        Err(why) => {
-            eprintln!("{BIN}: slot run: {why}");
-            return 2;
-        }
+        Err(why) => return usage_error(json, &format!("slot run: {why}")),
     };
     let own = own.as_slice();
     let Some((program, rest)) = cmd.split_first() else {
-        eprintln!("{BIN}: `{BIN} slot run` needs a command after `--`");
-        return 2;
+        return usage_error(
+            json,
+            &format!("`{BIN} slot run` needs a command after `--`"),
+        );
     };
     let weight = match value(own, "--weight").map(str::parse::<u32>) {
         None => 1,
         Some(Ok(n)) if n >= 1 => n,
-        Some(_) => {
-            eprintln!("{BIN}: --weight is a whole number from 1");
-            return 2;
-        }
+        Some(_) => return usage_error(json, "--weight is a whole number from 1"),
     };
-    let max_wait = match value(own, "--max-wait").map(str::parse::<u64>) {
+    if value(own, "--wait").is_some() && value(own, "--max-wait").is_some() {
+        return usage_error(
+            json,
+            "--wait and --max-wait are the same flag: pass one of them",
+        );
+    }
+    let wait_flag = if value(own, "--wait").is_some() {
+        "--wait"
+    } else {
+        "--max-wait"
+    };
+    let max_wait = match value(own, wait_flag).map(str::parse::<u64>) {
         None => None,
         Some(Ok(s)) => Some(Duration::from_secs(s)),
         Some(Err(_)) => {
-            eprintln!("{BIN}: --max-wait is a whole number of seconds");
-            return 2;
+            return usage_error(json, &format!("{wait_flag} is a whole number of seconds"))
         }
     };
     match value(own, "--on-timeout") {
@@ -694,29 +954,53 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             eprintln!("{BIN}: --on-timeout exit is deprecated and will be removed; drop it")
         }
         Some("run") => {
-            eprintln!("{BIN}: --on-timeout was removed (ADR-0022): a wait that ends runs nothing");
-            eprintln!("  skip the queue up front: {BIN} slot run --now -- <cmd>");
-            return 2;
+            return usage_error_hint(
+                json,
+                "--on-timeout was removed (ADR-0022): a wait that ends runs nothing",
+                Some(&format!(
+                    "skip the queue up front: {BIN} slot run --now -- <cmd>"
+                )),
+            );
         }
         Some(other) => {
-            eprintln!(
-                "{BIN}: --on-timeout was removed (ADR-0022), and {other:?} was never a value"
+            return usage_error(
+                json,
+                &format!("--on-timeout was removed (ADR-0022), and {other:?} was never a value"),
             );
-            return 2;
         }
     }
     let now = value(own, "--now").is_some();
     if now && value(own, "--detach").is_some() {
-        eprintln!("{BIN}: --detach cannot be used with --now");
-        eprintln!("  --now never queues: drop --detach, or drop --now to keep your place");
-        return 2;
+        return usage_error_hint(
+            json,
+            "--detach cannot be used with --now",
+            Some("--now never queues: drop --detach, or drop --now to keep your place"),
+        );
     }
     if value(own, "--detach").is_some() {
         return detach(weight, max_wait.unwrap_or(DETACHED_MAX_WAIT), program, rest);
     }
-    if now && value(own, "--max-wait").is_some() {
-        eprintln!("{BIN}: --now skips the queue, so --max-wait has nothing to bound");
-        return 2;
+    if now && max_wait.is_some() {
+        return usage_error(
+            json,
+            &format!("--now skips the queue, so {wait_flag} has nothing to bound"),
+        );
+    }
+    // A detached worker is not under the Bash tool's kill: its wait keeps the
+    // ceiling it was started with, 3600 s by default (ADR-0028).
+    let caller = Caller::here();
+    let foreground = caller == Caller::Foreground;
+    if let Some(wait) = max_wait.filter(|w| foreground && w.as_secs() > MAX_FOREGROUND_WAIT) {
+        return usage_error_hint(
+            json,
+            &format!(
+                "{wait_flag} {} exceeds {MAX_FOREGROUND_WAIT} (the Bash tool's kill is 600 s)",
+                wait.as_secs()
+            ),
+            Some(&format!(
+                "use {wait_flag} {MAX_FOREGROUND_WAIT} or --detach"
+            )),
+        );
     }
     let max_wait = max_wait.unwrap_or(DEFAULT_MAX_WAIT);
     let label: String = std::iter::once(program)
@@ -793,13 +1077,16 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             return spawn_and_say(program, rest, Launch::Unqueued, Some(jobs), &label, watch);
         }
     };
-    // `--max-wait` is the only bound (ADR-0022, amended 2026-11-28): a long
-    // wait in a full line keeps its place instead of ending on a stall.
-    let bounds = greenharness_slots::WaitBounds {
-        window: None,
-        ceiling: max_wait,
-    };
+    // A foreground wait's only bound is `--wait` (ADR-0022, amended
+    // 2026-11-28); a detached worker also ends on a stalled line (f70).
+    // Read lossily: a value that is not UTF-8 warns like any bad value.
+    let stall_setting = std::env::var_os(STALL_ENV).map(|v| v.to_string_lossy().into_owned());
+    let (bounds, stall_warning) = wait_bounds(caller, max_wait, stall_setting.as_deref());
+    if let Some(warning) = stall_warning {
+        say_err(&format!("{BIN}: {warning}"));
+    }
     let mut last_said: Option<Instant> = None;
+    let mut polls: u64 = 0;
     // What the last poll said held this wait, for the row of a wait that ends.
     let mut last_why: Option<String> = None;
     let id = waiter.id().to_string();
@@ -807,6 +1094,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         waiter,
         bounds,
         |queue| {
+            polls += 1;
             last_why = queue.reason.map(|r| r.describe());
             let due = last_said.map_or(true, |t| t.elapsed() >= Duration::from_secs(30));
             if due && (!queue.holders.is_empty() || queue.unknown > 0) {
@@ -822,7 +1110,10 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             }
         },
         |_| {
-            std::thread::sleep(Duration::from_millis(200));
+            // The queue is a local directory: 200 ms, jittered (ADR-0028).
+            if !max_wait.is_zero() {
+                std::thread::sleep(jittered(Duration::from_millis(200)));
+            }
             match watch.check() {
                 Some(stop) => ControlFlow::Break(stop),
                 None => ControlFlow::Continue(()),
@@ -830,6 +1121,24 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         },
     );
     let waited = started.elapsed().as_millis();
+    let rerun = rerun_command(weight, max_wait, program, rest);
+    let target = std::iter::once(program)
+        .chain(rest)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // The end of a wait with nothing run: the fields every ending shares.
+    let ended_with = |polls: u64| WaitEnd {
+        json,
+        target: target.clone(),
+        state: "error",
+        exit: 0,
+        elapsed: started.elapsed(),
+        cap: max_wait,
+        polls,
+        detail: "{}".to_string(),
+        rerun: None,
+    };
     let lease = match ended {
         Ok(lease) => {
             if let Some(error) = lease.record_error() {
@@ -843,7 +1152,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                 "{BIN}: {}; left the line for '{label}', nothing ran",
                 stop.cause()
             ));
-            return stop.exit_code();
+            return stopped_wait(stop, ended_with(polls), &rerun);
         }
         Err(greenharness_slots::Ended::Line(end)) => {
             record(
@@ -853,7 +1162,9 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                 None,
                 last_why.as_deref(),
             );
-            say_err(&format!("{BIN}: {}", end_message(&end, max_wait)));
+            let message = end_message(&end, max_wait, caller);
+            say_err(&format!("{BIN}: {message}"));
+            let detail = format!("{{\"message\":\"{}\"}}", crate::json::escape(&message));
             return match end {
                 // A broken queue is not a busy host: retrying the same
                 // command would fail the same way.
@@ -861,18 +1172,32 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
                     say_err(&format!(
                         "  `{label}` did not run (exit {QUEUE_FAILED_EXIT})"
                     ));
-                    QUEUE_FAILED_EXIT
+                    WaitEnd {
+                        state: "error",
+                        exit: QUEUE_FAILED_EXIT,
+                        detail,
+                        ..ended_with(polls)
+                    }
+                    .finish()
                 }
-                // `Stalled` cannot happen with no window; it still exits 75.
+                // A detached worker's stalled line, or the ceiling: the host
+                // is busy, so both exit 75 and print the foreground rerun.
                 greenharness_slots::LineEnd::Stalled { .. }
                 | greenharness_slots::LineEnd::Ceiling { .. } => {
                     say_err(&format!(
                         "  `{label}` did not run (exit {BUSY_EXIT}); retry later, or pass --now to skip the queue"
                     ));
-                    if std::env::var_os(DETACHED_ENV).is_none() {
-                        say_err(&format!("  rerun with: {BIN} slot run --detach -- <cmd>"));
+                    if foreground {
+                        say_err(&format!("  or detached: {BIN} slot run --detach -- <cmd>"));
                     }
-                    BUSY_EXIT
+                    WaitEnd {
+                        state: "pending",
+                        exit: BUSY_EXIT,
+                        detail,
+                        rerun: Some(&rerun),
+                        ..ended_with(polls)
+                    }
+                    .finish()
                 }
             };
         }
@@ -884,7 +1209,7 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
             "{BIN}: {}; dropped the slot for '{label}', nothing ran",
             stop.cause()
         ));
-        return stop.exit_code();
+        return stopped_wait(stop, ended_with(polls), &rerun);
     }
     let (code, note) = spawn(
         program,
@@ -917,10 +1242,11 @@ fn spawn_and_say(
     code
 }
 
-/// Why a `slot run` wait ended, in one line under 80 columns.
-fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration) -> String {
+/// Why a `slot run` wait ended, in one line under 80 columns. A worker's
+/// ceiling at [`DETACHED_MAX_WAIT`] says it was the default.
+fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration, caller: Caller) -> String {
     match end {
-        // Cannot happen with no window (ADR-0022); kept so the match stays exhaustive.
+        // Only a detached worker has a window (f70).
         greenharness_slots::LineEnd::Stalled { window, .. } => {
             format!(
                 "no progress in the host slot line for {}s",
@@ -928,7 +1254,15 @@ fn end_message(end: &greenharness_slots::LineEnd, max_wait: Duration) -> String 
             )
         }
         greenharness_slots::LineEnd::Ceiling { .. } => {
-            format!("no host slot within --max-wait {}s", max_wait.as_secs())
+            let default = if caller == Caller::DetachedWorker && max_wait == DETACHED_MAX_WAIT {
+                " (detached default)"
+            } else {
+                ""
+            };
+            format!(
+                "no host slot within --wait {}s{default}",
+                max_wait.as_secs()
+            )
         }
         greenharness_slots::LineEnd::PollFailed { error } => {
             format!("the host slot queue failed while queued: {error}")
@@ -950,8 +1284,11 @@ fn spawn(
     label: &str,
     watch: Watch,
 ) -> (i32, Option<String>) {
+    // Every path that runs the command comes through here, queued or not.
+    watch.restore_interrupt();
     let mut cmd = Command::new(program);
-    cmd.args(rest);
+    // The detached marker is the worker's, never its command's (f95).
+    cmd.args(rest).env_remove(DETACHED_ENV);
     if let Some(jobs) = jobs {
         greenharness_slots::bound_width(&mut cmd, jobs);
     }
@@ -1102,26 +1439,75 @@ fn source_label(source: greenharness_slots::host::Source, key: &str, env: &str) 
     }
 }
 
+/// `host second slot: off (<source>)`: the switch with its own source, said
+/// only when it changed the sizing.
+fn second_slot_off_line(
+    sizing: Option<greenharness_slots::Sizing>,
+    off: Option<greenharness_slots::host::OffBy>,
+) -> Option<String> {
+    use greenharness_slots::host::{OffBy, Source, SECOND_SLOT_ENV, SECOND_SLOT_KEY};
+    if sizing != Some(greenharness_slots::Sizing::AutoLoad) {
+        return None;
+    }
+    let source = match off? {
+        OffBy::Env => Source::Env,
+        OffBy::Global => Source::Global,
+        OffBy::System => Source::System,
+    };
+    Some(format!(
+        "host second slot: off ({})",
+        source_label(source, SECOND_SLOT_KEY, SECOND_SLOT_ENV)
+    ))
+}
+
+/// The line `slots` puts under its header about the floor of 2: that it is
+/// off, or, while it is on, a memory pressure that shuts it.
+fn second_slot_line(
+    sizing: greenharness_slots::Sizing,
+    off: Option<greenharness_slots::host::OffBy>,
+    memory: Option<greenharness_slots::MemoryPressure>,
+) -> Option<String> {
+    use greenharness_slots::{MemoryPressure, Sizing};
+    match sizing {
+        Sizing::Auto => match memory {
+            Some(MemoryPressure::Normal) => None,
+            Some(level @ (MemoryPressure::Warning | MemoryPressure::Critical)) => {
+                Some(format!("memory pressure: {}", level.name()))
+            }
+            None => Some("memory pressure: unreadable".to_string()),
+        },
+        Sizing::AutoLoad => second_slot_off_line(Some(sizing), off),
+        Sizing::Fixed(_) => None,
+    }
+}
+
 /// The host sizing lines `doctor` prints, one per key so each fits in 80
 /// columns: the core count and the slot count, each with the source that set
-/// it. Any warning about either key is printed separately, once, by
-/// `host_slots::host_sizing`.
+/// it, then the second-slot switch when it is off. Any warning about a key is
+/// printed separately, once, by `host_slots::host_sizing`.
 pub fn doctor_line() -> String {
     use greenharness_slots::host::{CORES_ENV, CORES_KEY, SLOTS_ENV, SLOTS_KEY};
     let settings = crate::config::Settings::default();
     let host = crate::host_slots::host_sizing(&settings);
     let slots = match host.slots.value {
         None => "off".to_string(),
-        Some(greenharness_slots::Sizing::Auto) => "auto".to_string(),
+        Some(greenharness_slots::Sizing::Auto | greenharness_slots::Sizing::AutoLoad) => {
+            "auto".to_string()
+        }
         Some(greenharness_slots::Sizing::Fixed(n)) => n.to_string(),
     };
-    format!(
+    let mut lines = format!(
         "host cores: {}, {} threads ({})\nhost slots: {slots} ({})",
         host.cores.value,
         greenharness_slots::logical_cores(),
         source_label(host.cores.source, CORES_KEY, CORES_ENV),
         source_label(host.slots.source, SLOTS_KEY, SLOTS_ENV),
-    )
+    );
+    if let Some(line) = second_slot_off_line(host.slots.value, host.second_slot_off) {
+        lines.push('\n');
+        lines.push_str(&line);
+    }
+    lines
 }
 
 pub fn slots_command(args: &[OsString]) -> i32 {
@@ -1189,7 +1575,7 @@ pub fn slots_command(args: &[OsString]) -> i32 {
         openers_of(&files, std::process::id(), OPENERS_BUDGET, &mut run_capped)
     };
     let mode = match sizing {
-        greenharness_slots::Sizing::Auto => format!(
+        greenharness_slots::Sizing::Auto | greenharness_slots::Sizing::AutoLoad => format!(
             "auto: load {}, {}",
             greenharness_slots::load1().map_or("?".to_string(), |l| format!("{l:.1}")),
             cores_phrase(
@@ -1220,6 +1606,13 @@ pub fn slots_command(args: &[OsString]) -> i32 {
         return 0;
     }
     println!("host slots: {held} of {} held ({mode})", status.cap);
+    if let Some(line) = second_slot_line(
+        sizing,
+        host.second_slot_off,
+        greenharness_slots::memory_pressure(),
+    ) {
+        println!("{line}");
+    }
     if !status.complete {
         println!("incomplete: admission lock busy; unrecorded holds not counted; retry shortly");
     }
@@ -1638,6 +2031,286 @@ fn queue_json(job: &greenharness_slots::QueuedJob, now_ms: u128) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    /// A clock the test moves by hand: monotonic time and wall milliseconds.
+    struct HandClock {
+        monotonic: std::cell::Cell<Duration>,
+        wall_ms: std::cell::Cell<u128>,
+    }
+
+    #[cfg(unix)]
+    impl greenharness_slots::LineClock for HandClock {
+        fn monotonic(&self) -> Duration {
+            self.monotonic.get()
+        }
+
+        fn wall_ms(&self) -> u128 {
+            self.wall_ms.get()
+        }
+    }
+
+    #[cfg(unix)]
+    /// A wall time the slot directory's `admitted-at` stamp starts at.
+    const WALL0: u128 = 1_700_000_000_000;
+
+    #[cfg(unix)]
+    /// A slot directory with its one slot held and a waiter behind it, the
+    /// last admission stamped at [`WALL0`]. The lease keeps the slot held.
+    fn a_full_line(
+        tag: &str,
+    ) -> (
+        std::path::PathBuf,
+        greenharness_slots::Lease,
+        greenharness_slots::Waiter,
+    ) {
+        use greenharness_slots::{Holder, Sizing, WaitBounds, Waiter};
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("greengate-slotcmd-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover from an earlier run
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let holder =
+            Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "holder")).unwrap();
+        let bounds = WaitBounds {
+            window: None,
+            ceiling: Duration::from_secs(5),
+        };
+        let held = greenharness_slots::wait_in_line_paced(
+            holder,
+            bounds,
+            |_| {},
+            |_| ControlFlow::<()>::Continue(()),
+        )
+        .expect("an empty line admits the first waiter");
+        std::fs::write(dir.join("admitted-at"), WALL0.to_string()).unwrap();
+        let waiter =
+            Waiter::new_in(&dir, Sizing::Fixed(1), 1, Holder::here("t", "waiter")).unwrap();
+        (dir, held, waiter)
+    }
+
+    #[cfg(unix)]
+    /// Waits `waiter` on a hand clock moved 10 s a pause. When `admit_every`
+    /// is set, the pause stamps an admission elsewhere that often. Returns how
+    /// the wait ended and the longest time it was still waiting.
+    fn wait_by_hand(
+        dir: &std::path::Path,
+        waiter: greenharness_slots::Waiter,
+        bounds: greenharness_slots::WaitBounds,
+        admit_every: Option<u64>,
+    ) -> (greenharness_slots::LineEnd, Duration) {
+        let clock = HandClock {
+            monotonic: std::cell::Cell::new(Duration::ZERO),
+            wall_ms: std::cell::Cell::new(WALL0),
+        };
+        let mut waited = Duration::ZERO;
+        let ended = greenharness_slots::wait_in_line_clocked(
+            waiter,
+            bounds,
+            &clock,
+            |_| {},
+            |_| {
+                waited = clock.monotonic.get();
+                let now = clock.monotonic.get() + Duration::from_secs(10);
+                clock.monotonic.set(now);
+                clock.wall_ms.set(WALL0 + now.as_millis());
+                if admit_every.is_some_and(|every| now.as_secs() % every == 0) {
+                    std::fs::write(dir.join("admitted-at"), clock.wall_ms.get().to_string())
+                        .unwrap();
+                }
+                ControlFlow::<()>::Continue(())
+            },
+        );
+        match ended {
+            Err(greenharness_slots::Ended::Line(end)) => (end, waited),
+            Err(greenharness_slots::Ended::Caller(())) => panic!("the pause never breaks"),
+            Ok(_) => panic!("the slot is held: nothing may be admitted"),
+        }
+    }
+
+    /// f70: a detached worker's line that does not move (the slot held, no
+    /// admission anywhere, no change of place) ends on the stall at 300 s.
+    #[test]
+    #[cfg(unix)]
+    fn a_detached_worker_ends_on_a_stalled_line() {
+        let (dir, _held, waiter) = a_full_line("stalled");
+        let (bounds, warning) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, None);
+        assert_eq!(warning, None);
+        match wait_by_hand(&dir, waiter, bounds, None) {
+            (greenharness_slots::LineEnd::Stalled { window, .. }, waited) => {
+                assert_eq!(window, Duration::from_secs(300));
+                assert!(waited < Duration::from_secs(300), "{waited:?}");
+            }
+            (other, _) => panic!("expected a stall, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    /// f70: a moving line (an admission elsewhere every minute) keeps a
+    /// detached worker waiting past the old 1800 s, to its 3600 s bound.
+    #[test]
+    #[cfg(unix)]
+    fn a_detached_worker_waits_past_1800_s_while_the_line_moves() {
+        let (dir, _held, waiter) = a_full_line("moving");
+        let (bounds, _) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, None);
+        match wait_by_hand(&dir, waiter, bounds, Some(60)) {
+            (greenharness_slots::LineEnd::Ceiling { waited }, last) => {
+                assert!(waited >= DETACHED_MAX_WAIT, "{waited:?}");
+                assert!(last > Duration::from_secs(1800), "{last:?}");
+            }
+            (other, _) => panic!("expected the 3600 s bound, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
+    }
+
+    /// f70: a worker's own `--wait` shorter than the window ends at that
+    /// ceiling, never on a stall; a bad seam value is 300 s and a warning.
+    #[test]
+    #[cfg(unix)]
+    fn a_short_detached_wait_ends_at_its_ceiling_and_a_bad_seam_warns() {
+        let (dir, _held, waiter) = a_full_line("short");
+        let (bounds, _) = wait_bounds(Caller::DetachedWorker, Duration::from_secs(200), None);
+        match wait_by_hand(&dir, waiter, bounds, None) {
+            (greenharness_slots::LineEnd::Ceiling { waited }, _) => {
+                assert!(waited >= Duration::from_secs(200), "{waited:?}");
+            }
+            (other, _) => panic!("expected the ceiling, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: scratch
+        let (bounds, warning) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, Some("abc"));
+        assert_eq!(bounds.window, Some(Duration::from_secs(300)));
+        assert!(warning.is_some_and(|w| w.contains(STALL_ENV)));
+        let (bounds, _) = wait_bounds(Caller::DetachedWorker, DETACHED_MAX_WAIT, Some("2"));
+        assert_eq!(bounds.window, Some(Duration::from_secs(2)));
+    }
+
+    /// A foreground wait has no stall window and ignores the seam (t21).
+    #[test]
+    fn a_foreground_wait_has_no_stall_window() {
+        let (bounds, warning) =
+            wait_bounds(Caller::Foreground, Duration::from_secs(90), Some("abc"));
+        assert_eq!(bounds.window, None);
+        assert_eq!(bounds.ceiling, Duration::from_secs(90));
+        assert_eq!(warning, None);
+    }
+
+    /// The two ends a worker can reach read differently; only a ceiling at
+    /// the detached default says so, and each fits in 80 columns.
+    #[test]
+    fn a_workers_end_lines_say_which_end() {
+        use greenharness_slots::LineEnd;
+        let stalled = LineEnd::Stalled {
+            window: Duration::from_secs(300),
+            position: 1,
+        };
+        let ceiling = LineEnd::Ceiling {
+            waited: DETACHED_MAX_WAIT,
+        };
+        let stall = end_message(&stalled, DETACHED_MAX_WAIT, Caller::DetachedWorker);
+        let bound = end_message(&ceiling, DETACHED_MAX_WAIT, Caller::DetachedWorker);
+        assert_eq!(stall, "no progress in the host slot line for 300s");
+        assert_eq!(bound, "no host slot within --wait 3600s (detached default)");
+        assert_eq!(
+            end_message(&ceiling, Duration::from_secs(1), Caller::DetachedWorker),
+            "no host slot within --wait 1s"
+        );
+        assert_eq!(
+            end_message(&ceiling, DETACHED_MAX_WAIT, Caller::Foreground),
+            "no host slot within --wait 3600s"
+        );
+        for line in [stall, bound] {
+            assert!(format!("{BIN}: {line}").len() < 80, "{line}");
+        }
+    }
+
+    fn rerun(weight: u32, secs: u64, words: &[&str]) -> String {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        let (program, rest) = args.split_first().unwrap();
+        String::from_utf8(rerun_command(
+            weight,
+            Duration::from_secs(secs),
+            program,
+            rest,
+        ))
+        .unwrap()
+    }
+
+    /// The rerun line carries `--weight` and `--wait` only when they differ,
+    /// drops a worker's 3600 s, and quotes what a shell would split.
+    #[test]
+    fn the_rerun_line_is_the_command_as_run() {
+        assert_eq!(
+            rerun(1, 90, &["cargo", "test"]),
+            "greengate slot run -- cargo test"
+        );
+        assert_eq!(
+            rerun(3, 30, &["true"]),
+            "greengate slot run --weight 3 --wait 30 -- true"
+        );
+        assert_eq!(
+            rerun(1, 570, &["true"]),
+            "greengate slot run --wait 570 -- true"
+        );
+        assert_eq!(
+            rerun(1, DETACHED_MAX_WAIT.as_secs(), &["true"]),
+            "greengate slot run -- true"
+        );
+        assert_eq!(
+            rerun(1, 90, &["sh", "-c", "a b; $x", "it's", "", "new\nline"]),
+            "greengate slot run -- sh -c 'a b; $x' 'it'\\''s' '' 'new\nline'"
+        );
+    }
+
+    /// An argument that is not UTF-8 is carried byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_argument_survives_the_rerun_line() {
+        use std::os::unix::ffi::OsStringExt;
+        let program = OsString::from("echo");
+        let odd = OsString::from_vec(vec![b'a', 0xff, b' ']);
+        let line = rerun_command(1, DEFAULT_MAX_WAIT, &program, &[odd]);
+        assert_eq!(line, b"greengate slot run -- echo 'a\xff '".to_vec());
+    }
+
+    /// The poll interval keeps within 20 % of 200 ms.
+    #[test]
+    fn the_poll_jitter_stays_within_twenty_percent() {
+        for _ in 0..200 {
+            let d = jittered(Duration::from_millis(200));
+            assert!(
+                d >= Duration::from_millis(160) && d <= Duration::from_millis(240),
+                "{d:?}"
+            );
+        }
+    }
+
+    /// Only a stop that ended the waiting alone prints the rerun line.
+    #[test]
+    fn only_sigint_and_sigterm_name_a_rerun() {
+        let end = |stop: Stop| {
+            let rerun = b"greengate slot run -- true".to_vec();
+            let base = WaitEnd {
+                json: false,
+                target: String::new(),
+                state: "error",
+                exit: 0,
+                elapsed: Duration::ZERO,
+                cap: Duration::ZERO,
+                polls: 0,
+                detail: "{}".to_string(),
+                rerun: None,
+            };
+            (
+                stop.exit_code(),
+                stopped_end(stop, base, &rerun).rerun.is_some(),
+            )
+        };
+        assert_eq!(end(Stop::Signal(SIGINT)), (130, true));
+        assert_eq!(end(Stop::Signal(SIGTERM)), (143, true));
+        assert_eq!(end(Stop::Signal(SIGHUP)), (129, false));
+        assert_eq!(end(Stop::ParentGone(41)), (129, false));
+    }
+
     /// `ps`'s `etime` in its three shapes, and nonsense refused.
     #[test]
     fn etime_reads_minutes_hours_and_days() {
@@ -2007,7 +2680,7 @@ mod tests {
             ),
             (
                 Refused::NoSession,
-                "CLAUDE_CODE_SESSION_ID, RELAIS_SESSION_ID or CLAUDE_SESSION_ID",
+                "CLAUDE_CODE_SESSION_ID, GREENLIFT_SESSION_ID, RELAIS_SESSION_ID or CLAUDE_SESSION_ID",
             ),
             (
                 Refused::NoReason,
@@ -2089,5 +2762,29 @@ mod tests {
         let (own, cmd) = split_at_dashes(&args);
         assert_eq!(own, &os(&["run", "--weight", "2"])[..]);
         assert_eq!(cmd, &os(&["cargo", "test", "--", "--nocapture"])[..]);
+    }
+
+    /// The floor's line under the `slots` header: the pressure while it can
+    /// shut the floor, the switch when that is off, nothing for a fixed count.
+    #[test]
+    fn slots_says_what_shuts_the_second_slot() {
+        use greenharness_slots::host::OffBy;
+        use greenharness_slots::{MemoryPressure, Sizing};
+        let auto = |memory| second_slot_line(Sizing::Auto, None, memory);
+        assert_eq!(auto(Some(MemoryPressure::Normal)), None);
+        for (memory, line) in [
+            (Some(MemoryPressure::Warning), "memory pressure: warning"),
+            (Some(MemoryPressure::Critical), "memory pressure: critical"),
+            (None, "memory pressure: unreadable"),
+        ] {
+            assert_eq!(auto(memory).as_deref(), Some(line));
+        }
+        let warning = Some(MemoryPressure::Warning);
+        assert_eq!(
+            second_slot_line(Sizing::AutoLoad, Some(OffBy::System), warning).as_deref(),
+            Some("host second slot: off (git config --system greengate.hostSecondSlot)")
+        );
+        let fixed = second_slot_line(Sizing::Fixed(3), Some(OffBy::Global), warning);
+        assert_eq!(fixed, None);
     }
 }

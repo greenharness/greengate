@@ -38,7 +38,7 @@ pub struct Snippet {
 /// `red-main labels` is deprecated: no template marks it, and it stays here
 /// so a copy that already carries it still matches (removed after
 /// ticket-vision moves to `main-tests labels`).
-pub const SNIPPETS: [Snippet; 11] = [
+pub const SNIPPETS: [Snippet; 13] = [
     Snippet {
         name: "failing tests go",
         body: include_str!("../templates/ci-snippets/failing-tests-go.txt"),
@@ -54,6 +54,14 @@ pub const SNIPPETS: [Snippet; 11] = [
     Snippet {
         name: "failing tests rust",
         body: include_str!("../templates/ci-snippets/failing-tests-rust.txt"),
+    },
+    Snippet {
+        name: "main note",
+        body: include_str!("../templates/ci-snippets/main-note.txt"),
+    },
+    Snippet {
+        name: "main verified",
+        body: include_str!("../templates/ci-snippets/main-verified.txt"),
     },
     Snippet {
         name: "main-tests labels",

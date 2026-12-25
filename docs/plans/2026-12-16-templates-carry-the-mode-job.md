@@ -200,6 +200,9 @@ and the Go one over a real `go test -json` run, when go is installed.
 - Go pilot (relais worker, Go 1.27.5): a failing subtest and a package build failure → `ex.com/p.TestA/s`, `ex.com/p/bad` → as expected.
 - Full suite under relais verification: 1003 passed, 5 failed, the same five `ship::` netrc/forgejo tests that fail on the base tree on this host (985 passed, 5 failed) → no regression.
 
+- After merging main (2026-12-25): `cargo test --locked -p greengate --test it ci_` → all pass → 105 passed, 0 failed; `cargo test --locked -p greengate-runtime ci_snippets` → pass → 9 passed; `actionlint` on the four GitHub templates → clean → exit 0.
+- Pilot after the merge: the `test` and `label` steps read out of the merged Rust and Go templates, both forges, run on scratch projects with one red test, twice → non-zero test step, `new (no baseline)` then `still failing since aaaaaaa`, `save=true` → as expected (`pilot::breaks`, `ex.com/p.TestA/s`).
+
 ## Decision log
 
 - 2026-12-16 — Rollback trigger: a main whose tests pass posting `main-tests` as failure with `no report` or `no failing test id` in any of the first 3 main runs of the first migration (t03 to t06); that ticket reports it. Rollback is a revert of the Phase 1 PR. The baseline cache written meanwhile (`failing.tsv`, with `failures.json` removed) is unread by the old JS labeller, so the first main run afterwards says `new (no baseline)` once; no data is lost.
@@ -217,6 +220,7 @@ and the Go one over a real `go test -json` run, when go is installed.
 
 - 2026-12-16 — Implementation went through relais run-662c2236cbe31-11606; it was cancelled at its wall time after hours in the host's verify queue, its only red check being the five base-red `ship::` tests. Its candidate (unchanged by the repair attempt) is salvaged as this commit and verified by hand above.
 
+- 2026-12-25 — Merged main, where f295, f346 and ADR-0110 had meanwhile given the Rust, Go and Python templates `sign`, `evidence` and the pull-request-run reuse. The non-goal "no `sign` or `evidence` job" and "a `v*` tag runs the suite" are therefore overtaken: the test job carries the JS job's tag exclusion, `sign` and `evidence` stay as main has them, and the reuse steps read the mode from the `mode` job instead of a second reader in the test job, as `js.yaml` does. `ci-snippets` knows 13 names (main's `main note` and `main verified` added). The new `uses:` lines take main's pins (checkout v7.0.1, cache v6.1.0) and the Forgejo `mode` job main's `node:26`.
 
 ## Implementation review
 

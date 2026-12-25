@@ -152,7 +152,7 @@ pub fn gh_pr_view_argv(repo: &str, pr: u64) -> Vec<String> {
         "--repo",
         repo,
         "--json",
-        "state,headRefOid,mergeable,mergeStateStatus",
+        "state,headRefOid,baseRefName,mergeable,mergeStateStatus",
     ]));
     argv
 }
@@ -167,15 +167,21 @@ pub fn gh_merge_argv(repo: &str, pr: u64, head_sha: &str) -> Vec<String> {
     argv
 }
 
+/// curl's `--max-time`, in seconds, for every Forgejo call but the merge.
+const FORGEJO_MAX_TIME_SECONDS: u64 = 30;
+
+/// curl's `--max-time`, in seconds, for the Forgejo merge: Forgejo aborts a
+/// merge whose client hangs up, and the pull request can then answer 405.
+pub(crate) const FORGEJO_MERGE_MAX_TIME_SECONDS: u64 = 300;
+
 fn curl_base(netrc_file: &str) -> Vec<String> {
-    let mut argv = strings(&[
-        "--silent",
-        "--show-error",
-        "--fail-with-body",
-        "--max-time",
-        "30",
-        "--netrc-file",
-    ]);
+    curl_base_within(netrc_file, FORGEJO_MAX_TIME_SECONDS)
+}
+
+fn curl_base_within(netrc_file: &str, max_time_seconds: u64) -> Vec<String> {
+    let mut argv = strings(&["--silent", "--show-error", "--fail-with-body", "--max-time"]);
+    argv.push(max_time_seconds.to_string());
+    argv.push("--netrc-file".to_string());
     argv.push(netrc_file.to_string());
     argv
 }
@@ -184,10 +190,26 @@ fn api_url(host: &str, repo: &str, tail: &str) -> String {
     format!("https://{host}/api/v1/repos/{repo}/{tail}")
 }
 
-/// Combined commit status of `sha` on Forgejo.
-pub fn forgejo_status_argv(host: &str, repo: &str, sha: &str, netrc_file: &str) -> Vec<String> {
+/// Statuses per page asked of Forgejo's combined status; Forgejo caps a page
+/// at its own maximum and answers a default of 30 when no page is named.
+pub const FORGEJO_STATUS_PAGE_SIZE: usize = 50;
+
+/// One page (from 1) of the combined commit status of `sha` on Forgejo. The
+/// endpoint pages its statuses and ignores `limit` without `page`, so a head
+/// with more contexts than one page needs every page read.
+pub fn forgejo_status_argv(
+    host: &str,
+    repo: &str,
+    sha: &str,
+    page: usize,
+    netrc_file: &str,
+) -> Vec<String> {
     let mut argv = curl_base(netrc_file);
-    argv.push(api_url(host, repo, &format!("commits/{sha}/status")));
+    argv.push(api_url(
+        host,
+        repo,
+        &format!("commits/{sha}/status?page={page}&limit={FORGEJO_STATUS_PAGE_SIZE}"),
+    ));
     argv
 }
 
@@ -200,7 +222,7 @@ pub fn forgejo_pr_view_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -
 
 /// Merge on Forgejo; the body comes from stdin, see [`forgejo_merge_body`].
 pub fn forgejo_merge_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -> Vec<String> {
-    let mut argv = curl_base(netrc_file);
+    let mut argv = curl_base_within(netrc_file, FORGEJO_MERGE_MAX_TIME_SECONDS);
     argv.extend(strings(&[
         "--request",
         "POST",
@@ -219,6 +241,29 @@ pub fn forgejo_merge_body(head_sha: &str) -> String {
         "{{\"Do\":\"merge\",\"head_commit_id\":\"{}\"}}",
         crate::json::escape(head_sha)
     )
+}
+
+/// `gh api repos/<repo>/actions/runs/<id>`: one Actions run.
+pub fn gh_run_argv(repo: &str, run_id: &str) -> Vec<String> {
+    let mut argv = strings(&["api"]);
+    argv.push(format!("repos/{repo}/actions/runs/{run_id}"));
+    argv
+}
+
+/// `gh api repos/<repo>/actions/runs/<id>/jobs`: the jobs of one run.
+pub fn gh_run_jobs_argv(repo: &str, run_id: &str) -> Vec<String> {
+    let mut argv = strings(&["api"]);
+    argv.push(format!(
+        "repos/{repo}/actions/runs/{run_id}/jobs?per_page={CHECK_RUNS_PER_PAGE}"
+    ));
+    argv
+}
+
+/// One Actions run on Forgejo (15 has no per-run jobs endpoint).
+pub fn forgejo_run_argv(host: &str, repo: &str, run_id: &str, netrc_file: &str) -> Vec<String> {
+    let mut argv = curl_base(netrc_file);
+    argv.push(api_url(host, repo, &format!("actions/runs/{run_id}")));
+    argv
 }
 
 /// One check or commit status exactly as the forge reported it.
@@ -354,14 +399,15 @@ pub fn parse_gh_checks(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
 
 /// Forgejo's combined status: `{"statuses":[{"context","status",...},...]}`,
 /// each reported at `updated_at`, else `created_at`; a status with neither
-/// comes back with no timestamp, for the caller to block on.
+/// comes back with no timestamp, for the caller to block on. A page past the
+/// last one says `"statuses":null`, never `[]`: that is an empty list.
 pub fn parse_forgejo_status(text: &str) -> Result<Vec<CheckRecord>, ForgeError> {
     const WHAT: &str = "forgejo commit status";
     let document = json_read::parse(text).ok_or(ForgeError::MalformedJson(WHAT))?;
     let statuses = match document.get("statuses") {
         Some(Value::Arr(statuses)) => statuses,
-        Some(Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_))
-        | None => {
+        Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_)) | None => {
             return Err(ForgeError::MissingField {
                 what: WHAT,
                 field: "statuses",
@@ -479,7 +525,7 @@ mod tests {
             gh_checks_argv("a/b", "abc123"),
             gh_pr_view_argv("a/b", 7),
             gh_merge_argv("a/b", 7, "abc123"),
-            forgejo_status_argv("git.example.org", "a/b", "abc123", netrc),
+            forgejo_status_argv("git.example.org", "a/b", "abc123", 1, netrc),
             forgejo_pr_view_argv("git.example.org", "a/b", 7, netrc),
             forgejo_merge_argv("git.example.org", "a/b", 7, netrc),
         ];
@@ -498,6 +544,28 @@ mod tests {
         assert!(gh.windows(2).any(|w| w == ["-f", "sha=abc123"]));
         assert!(gh.windows(2).any(|w| w == ["-f", "merge_method=merge"]));
         assert!(gh.contains(&"PUT".to_string()));
+    }
+
+    #[test]
+    fn only_the_forgejo_merge_gets_the_longer_max_time() {
+        let (host, repo, netrc) = ("git.example.org", "a/b", "/home/u/.netrc");
+        let max_times = |argv: &[String]| -> Vec<String> {
+            argv.windows(2)
+                .filter(|pair| pair[0] == "--max-time")
+                .map(|pair| pair[1].clone())
+                .collect()
+        };
+        assert_eq!(
+            max_times(&forgejo_merge_argv(host, repo, 7, netrc)),
+            ["300"]
+        );
+        for argv in [
+            forgejo_status_argv(host, repo, "abc123", 1, netrc),
+            forgejo_pr_view_argv(host, repo, 7, netrc),
+            forgejo_run_argv(host, repo, "12", netrc),
+        ] {
+            assert_eq!(max_times(&argv), ["30"], "{argv:?}");
+        }
     }
 
     #[test]
@@ -575,6 +643,29 @@ mod tests {
         let undated =
             parse_forgejo_status(r#"{"statuses":[{"context":"x","status":"success"}]}"#).unwrap();
         assert_eq!(undated[0].at, None);
+    }
+
+    #[test]
+    fn forgejo_null_statuses_are_an_empty_page() {
+        assert_eq!(
+            parse_forgejo_status(r#"{"state":"success","statuses":null}"#),
+            Ok(Vec::new())
+        );
+        for text in [
+            "{}",
+            r#"{"statuses":{}}"#,
+            r#"{"statuses":"null"}"#,
+            r#"{"statuses":false}"#,
+            r#"{"statuses":0}"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_forgejo_status(text),
+                    Err(ForgeError::MissingField { .. })
+                ),
+                "{text}"
+            );
+        }
     }
 
     #[test]

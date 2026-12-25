@@ -8,6 +8,130 @@ missing here.
 
 ## Unreleased
 
+`greengate ship` refuses to merge a head that does not contain its base's tip: before each merge request it fetches the base and asks `git merge-base --is-ancestor`, and a head behind it ends exit 12 `behind` with the rebase, `greengate land --force` and the re-run as `next:` lines (greengate ADR-0032). An unanswered check ends 11 `unreadable` (12 `rejected` after a refused request). After a lost race with a sibling merge, the next round therefore usually ends `behind` instead of merging.
+
+## v6.25.2
+
+patch: the CI signing step downloads each gate result by its exact artifact name, so what an artifact holds can no longer name another gate: the flat-file fallback of 6.25.1 is gone and only `<artifact>/<file>` is read.
+
+- Host slots: with automatic sizing, a second heavy job now starts beside the
+  first once 60 s have passed since the last admission, whatever the one-minute
+  load, unless the host is under memory pressure. The third keeps the load test.
+  `git config --global greengate.hostSecondSlot 0` turns it off
+  (docs/configuration.md). In the slots crate, `Sizing` gains `AutoLoad`;
+  `Probe`, `WaitedBy` and `HostSizing` are now `#[non_exhaustive]`.
+
+patch: `greengate ship` and `greengate ci wait` read a Forgejo status page that answers `"statuses": null` as an empty page, instead of failing with "response has no usable statuses" on a pull request whose statuses fill the first page.
+
+## v6.25.1
+
+patch: the CI signing step signs a result that download-artifact unpacked with no directory of its own, which it does when only one result exists (every other gate reused). v6.25.0 was never published for that reason: this release carries it.
+
+## v6.25.0
+
+`greengate land --tag v<x>` (and `--detach`) now refuses a `v*` tag whose commit is not on the default branch's first-parent line, naming the merge commit to tag instead; `greengate.releaseBranch` names another release line, or `any` turns the check off.
+
+- The GitHub CI templates skip, on a push to `main` in `maintenance` mode,
+  the checks the merged pull request passed on the same tree, and sign them
+  (ADR-0110). The suite job now needs `actions: read`, `checks: read` and
+  `pull-requests: read`. greengate's own CI does the same per leg.
+
+- `greengate ship` no longer exits 12 `conflicting` at its first read on a
+  pull request Forgejo is still re-testing: it reads it up to 3 times, about
+  5 s then 7.5 s apart. A real conflict is reported about 12.5 s later, unless
+  GitHub already reads it `DIRTY`.
+
+- The `sign evidence` CI block parses in bash again: the apostrophe in its
+  `GATE` hint made it a syntax error with `GATE` set, and garbled the hint with
+  it unset (never in a release). Re-run `greengate ci-snippets` on a copy taken from `main`.
+
+- The go CI templates' format step now fails when `gofmt` is missing or cannot
+  run; it passed before. If you copied a go template, replace the step's command
+  with `out=$(gofmt -l .) && test -z "$out"`. A `.go` file that `gofmt` cannot
+  parse, a fixture under `testdata/` included, now fails the step too.
+
+- A command run by `greengate slot run --detach` no longer sees
+  `GREENGATE_SLOT_DETACHED`. A `slot run` inside it that queues on its own now
+  waits to its own `--wait` instead of ending on the detached worker's stall
+  window. It also follows the foreground rules: a `--wait` above 570 s now exits
+  2, even under a held slot.
+
+- `greengate ship` waits up to 300 s for a Forgejo merge instead of hanging up
+  after 25 s, which made Forgejo abort the merge and could leave the pull
+  request answering 405. Give the call a 600 s timeout whatever `--wait` is. On
+  Forgejo, checks that turn green after about 240 s now end exit 75 with the
+  `rerun:` command, which merges at once.
+
+- `greengate land` now lands a branch behind its base when `git merge-tree` is
+  clean and the base changed no path the branch changed since the fork point
+  (ADR-0031). It says so on stderr, the JSON carries `trial_merge`, `base_sha`
+  and `overlap`, and the land journal records a `behind-base-accepted` line
+  once the push is accepted. A conflict, an overlap or an answer git did not
+  give still refuses with `behind-base`, now naming the overlapping paths or
+  the missing answer.
+
+- `greengate land --tag v<x>` now refuses when the lookup of the release line's
+  ref errors or times out; it pushed the tag unchecked before. A ref that does
+  not exist behaves as before.
+
+- Host slots read relais's session from `GREENLIFT_SESSION_ID` as well as
+  `RELAIS_SESSION_ID`, ahead of its rename to greenlift.
+
+## v6.24.0
+
+The CI templates no longer float the tools they install: `govulncheck` is
+installed at `v1.11.0`, and Node is `26` (`node-version` and the Forgejo
+`node:26` image). The GitHub Go template reads the Go version from
+`go.mod` (`go-version-file`); the Forgejo one keeps `golang:latest` as a
+launcher, declared a float in a comment. A copy made
+before keeps what it has; copy the new lines to take the pins.
+
+`pre-push-pull-rebase`'s advisory for a default branch that moved ahead now names `git rebase <remote>/<default>`, then `greengate land --force`, one per line, instead of `git merge <remote>/<default>`, matching `land`'s own `behind-base` refusal (patch).
+
+A push that only deletes a `v*` tag is no release: `pre-push-audit-*` runs the branch audit (findings warn), so no release judgement rests on `.greengate-audit-waivers` and the push cannot be refused for what the working tree holds (patch).
+
+A `v*` tag push audits the tagged commit only: when the checkout's `HEAD` is not the tagged commit (or the tags name different commits), the audit refuses and says to push from a checkout at the tag, instead of pairing this checkout's lockfile findings with the tag's waivers (patch).
+
+A refusal for a push of a `v*` tag beside a tag whose object is not in this repository names only the commits that exist, never the all-zero placeholder (patch).
+
+The tag audit run from a subdirectory of the checkout now sees the repository's root lockfiles: `git ls-files` listed only the current directory, so `audit-js` found nothing there and a `v*` tag with shipped vulnerabilities passed silently (patch).
+
+A release whose tagged commit's `.greengate-audit-waivers` cannot be read now says the read failed, with git's reason, and no longer says the file is missing or to commit it; the release is still refused (patch).
+
+A `v*` tag in a `maintenance` repository no longer re-runs the suite in the CI templates: the JS templates' `sign` and `evidence` jobs now run in both modes, and the Rust, Go and Python templates gain a `sign` job (gate `ci-main-<lang>`) and an `evidence` job that waits up to 45 minutes for main's signed note and refuses a tree main never signed. Existing consumers need the `ATTEST_SIGNING_KEY` secret and a `ci@main` line in `allowed_signers` (see docs/ci.md); `greengate ci-snippets` knows two new blocks, `main note` and `main verified`; to go back, revert your copy of the templates (minor).
+
+The CI templates pin `actions/checkout` v7.0.1, `actions/cache` v6.1.0, `actions/setup-node` v7.2.0, `actions/setup-go` and `actions/setup-python` v7.1.0, which run on Node 24 (patch).
+
+`greengate ship` merges a green pull request that lost a race with a sibling merge: on a Forgejo 409 or 405 "try again later" (GitHub: 405 "Base branch was modified"), or a re-read that shows it not mergeable while the forge re-tests it, it re-reads and asks again, up to 3 rounds 5 s then 7.5 s apart, each request pinned to the judged head and read back. Exit 12 after it means three refusals in a row (patch).
+
+`pre-commit-ci-snippets` now honours a `severity pre-commit-ci-snippets block` line: a drifted copy it does not rewrite (fixing off, or a file with unstaged changes or untracked) is reported as a failure, so `block` refuses the commit. At the default `warn` the commit still goes through, and its summary now adds `1 check(s) reported a problem but are set to warn: pre-commit-ci-snippets`. Until now the check always warned, so a raised severity had no effect (patch).
+
+The Rust, Go and Python CI templates now mark their `sign evidence` block, so `greengate ci-snippets` checks a copy of it; the block reads its gate from a `GATE` env var set on the step (`ci-main-js`, `ci-main-rust`, `ci-main-go`, `ci-main-python`) instead of naming `ci-main-js`. A copy of the old JS block differs once: run `greengate ci-snippets` to rewrite it and add `GATE: ci-main-js` to the step `env:`; to go back, revert your copy of the templates (patch).
+
+## v6.23.0
+
+`greengate land` (plain, `--force` and `--detach`; not `--tag`) now refuses a branch whose base (`<remote>/HEAD`, `<remote>/main` or `<remote>/master`) is not an ancestor of HEAD, before any gate runs: exit 1, JSON `status: "refused"` and `reason: "behind-base"`, with `pushed`, `dst`, `base`, `behind`, `conflicts` (the paths `git merge-tree` reports), an advisory `carry` (`yes`, `no` or `unknown`: whether the implementation review will carry over the rebase) and `next` (`git rebase <base>`, then `greengate land --force`). The real land fetches the base first and skips the check, with one stderr line (`behind: null`, `base_check: "skipped"`), when it cannot; `--dry-run` never fetches. Each refusal appends a line to `<git-common-dir>/greengate/land-journal.jsonl`. `land` also accepts `--quiet`, which hides the `fetching <base>` progress line (minor).
+
+## v6.22.0
+
+`greengate ci wait (--pr N | --sha S | --run ID) [--wait SECONDS] [--json]` waits for a CI run, or a commit's checks, on GitHub and Forgejo under the shared wait contract (cap 540 s, refused above 570); exits 0 passed, 10 red (names the failing job), 11 blocked, 75 pending at the cap (last stderr line `rerun: <command>`), 3 not found, 1 environment, 2 usage.
+
+`greengate ship --wait` keeps the shared wait contract (ADR-0114): the cap defaults to 540 s and is refused above 570, pending at the cap exits 75 (it was 11, which is now blocked or unreadable only) with `rerun: greengate ship <pr>` as the last stderr line (also at 130 and 143), polling is 5 s growing by 1.5 to 30 s with 20 % jitter, and `--json` gains verb, target, state, exit, elapsed_s, cap_s, polls, detail and rerun beside the former keys. Callers that re-run on 11 must re-run on 75.
+
+`greengate slot run` keeps the shared wait contract (ADR-0114, ADR-0028): the cap flag is `--wait SECONDS` (`--max-wait` stays as an alias), a foreground cap above 570 is exit 2 (it was unbounded: pass `--detach` for a longer wait), a wait that ends at 75 prints `rerun: greengate slot run … -- <cmd>` as the last stderr line (the old `rerun with: … --detach -- <cmd>` is now `or detached: …` above it, and the worker prints the rerun line too), SIGINT while queued exits 130 like SIGTERM exits 143 with the same line, and `--json` prints one object on stdout when no command ran. A command's own 75, 10 and 11 and the verb's 74, 129 and 128+signal are unchanged.
+
+`greengate ship --wait` keeps the whole verb under the Bash tool's 600 s: the pre-merge re-read and the merge request start only while their forge calls (25 s each, with the verify read) still fit before 595 s. When no room is left the verb ends 75, nothing merged, with `rerun: greengate ship <pr>`; the rerun finds the checks green and merges. Every other exit is unchanged.
+
+`greengate ship` with no argument on a branch that has no pull request now exits 3 (unknown target, ADR-0114) instead of 1, with `--json` status `unknown`. A lookup that fails for any other reason (credentials, network, an unreadable list, a detached HEAD) still exits 1. Callers that treat 1 as "no pull request" must handle 3.
+
+A detached `greengate slot run --detach` worker now ends on a stalled line: no admission anywhere and no move in its place for 300 s (the crate's stall rule; `GREENHARNESS_SLOT_STALL_S` is its test seam). Its ceiling is raised from 1800 s to a 3600 s safety bound, so a worker in a moving line waits past half an hour instead of ending `exited 75` at 1800 s (host-slot-admission t41 saw one end that way while 6 hook waits were admitted). Both ends exit 75 in the log; the log line says which, and a ceiling at the default reads `(detached default)`. A foreground `slot run` is unchanged: no stall window, it waits to its `--wait` (ADR-0022 and ADR-0028, amended 2026-12-19).
+
+A push of a ticket-id reservation (a parentless empty-tree commit to `refs/programmes/ids/<slug>/<pair>`, as `relais programme new-ticket` makes) owes no push gate: pre-push drops such refs before judging, so a reservation-only push is neither refused nor gated. Any other ref, and any commit with a parent or a non-empty tree under that namespace, is judged as before.
+
+## v6.21.0
+
+`greengate commit <path>… -m <subject>` stages the named paths, commits exactly them, checks the subject (prefix, no emoji, at most 50 characters) and that HEAD advanced, and prints the sha and `--stat`; exits 0 committed, 10 refused, 11 a hook rejected it, 12 HEAD did not advance, 1 environment, 2 usage; `--json` for the machine reading; `--trailer` is added only for an origin owner in `greengate.commit.ownOwners`.
+
 ## v6.20.0
 
 `greengate ci-snippets [--check] [--root <dir>]` compares the marked `# >>> greengate <name>` blocks of a repository's `.github` and `.forgejo` workflows with the copies the binary embeds: `--check` exits 1 naming `<file>:<line>` and the block, a plain run rewrites the differing bodies atomically, an unpaired marker exits 3 and writes nothing (see docs/ci.md). The new built-in `pre-commit-ci-snippets` (warn, fixes with `greengate.fix true`, leaves a file with unstaged changes alone) reports the same difference at commit time, and the built-in count is now forty. The `pull-request mode` block of both `js.yaml` templates now reads its `deferred to main:` sentence from `DEFERRED_TO_MAIN` in the step's `env:` (default text `every job but this one`), so a consumer that edited the sentence in place gets the default text until it sets `DEFERRED_TO_MAIN`; the templates also point to https://greenharness.github.io/greengate/ci.html instead of `docs/ci.md`, and a new `sign evidence` marked block covers the `sign` job's last step.

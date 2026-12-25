@@ -1,7 +1,7 @@
 ---
 status: active
 branch: chore/t28-rename-identifiers
-repos: [amont]
+repos: [greengate]
 adrs: [ADR-0072, ADR-0073, ADR-0012]
 plan-id: p-01M8FW72RZF0F82WR9FPSXFX26
 ---

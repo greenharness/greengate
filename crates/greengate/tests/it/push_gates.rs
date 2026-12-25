@@ -247,6 +247,113 @@ fn a_deletion_is_never_refused() {
     assert_eq!(runs(&log), 0);
 }
 
+/// A parentless empty-tree commit: the record a ticket-id reservation pushes.
+fn empty_root(r: &Repo) -> String {
+    let out = r.git(&[
+        "commit-tree",
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "-m",
+        "reserve follow-ups amber-otter",
+    ]);
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn a_ticket_id_reservation_owes_no_push_gate() {
+    if missing("node") {
+        return;
+    }
+    let (r, _, log) = gated_any("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&r);
+    let dst = "refs/programmes/ids/follow-ups/amber-otter";
+    let line = format!("{root} {root} {dst} {zeros}\n");
+    let (code, out, err) = hook(&r, &line, &[]);
+    assert_eq!(code, 0, "a reservation is not refused: {out}{err}");
+    assert_eq!(runs(&log), 0, "no gate runs for a reservation");
+}
+
+#[test]
+fn the_same_commit_on_a_branch_or_elsewhere_is_still_gated() {
+    if missing("node") {
+        return;
+    }
+    let (r, _, log) = gated_any("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&r);
+    // Outside the namespace, and a non-root commit inside it, are gated.
+    let child = String::from_utf8_lossy(
+        &r.git(&[
+            "commit-tree",
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "-p",
+            "HEAD",
+            "-m",
+            "child",
+        ])
+        .stdout,
+    )
+    .trim()
+    .to_string();
+    // Each is judged as any push is: its gate is refused or run, never skipped.
+    for (src, dst) in [
+        (root.as_str(), "refs/heads/feat/y"),
+        (root.as_str(), "refs/relais/ids/follow-ups/amber-otter"),
+        (child.as_str(), "refs/programmes/ids/follow-ups/amber-otter"),
+    ] {
+        let before = runs(&log);
+        let line = format!("{src} {src} {dst} {zeros}\n");
+        let (code, out, err) = hook(&r, &line, &[]);
+        let refused = code != 0 && err.contains("push gate has not run on");
+        assert!(
+            refused || runs(&log) > before,
+            "{dst} from {src} is gated: {code} {out}{err}"
+        );
+    }
+}
+
+#[test]
+fn a_branch_pushed_beside_a_reservation_is_still_gated() {
+    if missing("node") {
+        return;
+    }
+    let (r, base, log) = gated("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&r);
+    let dst = "refs/programmes/ids/follow-ups/amber-otter";
+    let line = format!(
+        "{root} {root} {dst} {zeros}\n{}",
+        push_line(&base, &head(&r))
+    );
+    let (code, out, err) = hook(&r, &line, &[]);
+    assert_ne!(code, 0, "the branch's gate is owed: {out}{err}");
+    assert!(err.contains("push gate has not run on"), "{err}");
+    assert_eq!(runs(&log), 0);
+}
+
+/// `gated` with the gate scoped to every path, so any tree it is owed on.
+fn gated_any(sev: &str, exit: i32) -> (Repo, String, std::path::PathBuf) {
+    let r = Repo::new();
+    let log = r.path(".git/gate.log");
+    r.stage(
+        "gate.js",
+        &format!(
+            "require('fs').appendFileSync({:?},'x'); process.exit({exit})\n",
+            log.to_str().expect("utf8")
+        ),
+    );
+    r.commit("chore: base");
+    let base = head(&r);
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    r.stage(
+        "greengate.conf",
+        &crate::common::maintenance(format!("pre-push    suite  *  {sev}  node gate.js\n")),
+    );
+    r.commit("chore: the gate");
+    crate::tree_gates::trust_and_install(&r);
+    (r, base, log)
+}
+
 #[test]
 fn an_unwalkable_range_fails_closed_and_refuses() {
     if missing("node") {
@@ -921,6 +1028,8 @@ fn a_branch_record_does_not_answer_for_a_release_tag() {
 fn land_tag_runs_release_audits_on_the_tagged_commit_and_blocks_a_vulnerability() {
     let (fx, bin, log) = audit_fixture();
     fx.r.git(&["tag", "v1.0.0"]);
+    // These tests tag a feature branch; the release-line check has its own.
+    fx.r.git(&["config", "greengate.releaseBranch", "any"]);
     std::fs::write(fx.r.path(".git/VULN"), "").expect("mark");
     let ran = crate::land::land_with(&fx, &["--tag", "v1.0.0"], Some(&bin));
     assert_eq!(
@@ -945,6 +1054,7 @@ fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
     fx.r.stage("later.md", "after the tag\n");
     fx.r.commit("docs: after");
     fx.r.git(&["tag", "v1.0.0", &tagged]);
+    fx.r.git(&["config", "greengate.releaseBranch", "any"]);
     // A dry run reads nothing from the network and pushes nothing: it would
     // land, it did not.
     let dry = crate::land::land_with(&fx, &["--tag", "v1.0.0", "--dry-run", "--json"], Some(&bin));
@@ -962,6 +1072,18 @@ fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
         .output()
         .expect("git");
     assert!(!absent.status.success(), "a dry run pushes nothing");
+    // From a checkout at another commit the audit would read that commit's
+    // lockfile, so the push is refused; it lands from a checkout at the tag.
+    let refused = crate::land::land_with(&fx, &["--tag", "v1.0.0", "--json"], Some(&bin));
+    assert_ne!(refused.code, 0, "{}{}", refused.stdout, refused.stderr);
+    assert!(
+        refused.stdout.contains("not at the tagged commit")
+            || refused.stderr.contains("not at the tagged commit"),
+        "{}{}",
+        refused.stdout,
+        refused.stderr
+    );
+    fx.r.git(&["checkout", "--quiet", "--detach", &tagged]);
     let ran = crate::land::land_with(&fx, &["--tag", "v1.0.0", "--json"], Some(&bin));
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     let remote = crate::land::plain_git(&fx.bare, &["rev-parse", "refs/tags/v1.0.0"]);
@@ -982,6 +1104,7 @@ fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
         let empty = crate::land::land_with(&fx, args, Some(&bin));
         assert_eq!(empty.code, 2, "{args:?}: {}", empty.stderr);
     }
+    fx.r.git(&["checkout", "--quiet", "-"]);
     // A branch dry run names its ref too, as a tag dry run does.
     let dry = crate::land::land_with(&fx, &["--dry-run", "--json"], Some(&bin));
     assert!(

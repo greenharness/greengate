@@ -31,3 +31,4 @@ install/install.sh text eol=lf
 # The excerpt fixtures are hashed (MANIFEST.sha256) and the hash is compared
 # with amont-agent's copy: any line-ending conversion would change the bytes.
 crates/greengate/tests/fixtures/excerpt/* -text
+docs/programmes/*/map.md merge=programme-map

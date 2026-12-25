@@ -33,8 +33,8 @@ x86_64-linux ci-msrv
 x86_64-linux ci-deps
 x86_64-linux ci-hooks-ubuntu
 x86_64-linux ci-load-ubuntu
-aarch64-macos ci-hooks-macos
-aarch64-macos ci-load-macos
+x86_64-macos ci-hooks-macos
+x86_64-macos ci-load-macos
 x86_64-windows ci-windows-test|pre-push-cargo-test'
 
 # The gates a verified attestation covers on <platform>, one per line.
@@ -44,7 +44,7 @@ covered() {
 
 check() {
   missing=
-  for p in x86_64-linux aarch64-macos x86_64-windows; do
+  for p in x86_64-linux x86_64-macos x86_64-windows; do
     have=$(covered "$p")
     while read -r plat gates; do
       [ "$plat" = "$p" ] || continue

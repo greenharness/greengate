@@ -9,12 +9,13 @@
 # `greensummit/push-gate`, which is that pull request's green — and the full
 # set on each push to main, where failing tests are labelled new or still
 # failing and summed up in the status `greensummit/main-tests`. A v* tag in
-# `rnd` re-runs no test: after main's run the `sign` job signs the gate
+# release, in `rnd` and `maintenance` alike, re-runs no test: after main's run the `sign` job signs the gate
 # `ci-main-js` for main's tree with the CI key (ATTEST_SIGNING_KEY, principal
 # `ci@main`), and the `evidence` job ships only on that verified note for
 # the tagged tree, or refuses; only `audit` and what you add to ship run
-# (ADR-0041, ADR-0087). Any other repository
-# (`maintenance`, or no `set mode`) runs everything everywhere.
+# (ADR-0041, ADR-0087). A repository in `maintenance` (or with no `set mode`)
+# runs everything on a pull request and on main, and posts
+# `greensummit/main-tests` for its green main.
 name: checks
 
 on:
@@ -38,7 +39,7 @@ jobs:
       full: ${{ steps.mode.outputs.full }}
     steps:
       # The head, not GitHub's merge preview: the push gate signed the head.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       # A pull request is `rnd` only when its base branch AND its head say so,
@@ -161,8 +162,8 @@ jobs:
 
   js:
     needs: mode
-    # An `rnd` tag reuses main's evidence instead (the `evidence` job).
-    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))
+    # A tag, in either mode, reuses main's evidence instead (the `evidence` job).
+    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')
     # One run per ref at a time: two main runs would race on the red-main
     # baseline below. holds-until: main merges land further apart than one
     # run; a run still pending when a newer push arrives is replaced and its
@@ -175,8 +176,12 @@ jobs:
     permissions:
       contents: read
       statuses: write # greensummit/main-tests, rnd only
+      # What the reuse step reads: the merged pull request and its check runs.
+      actions: read
+      checks: read
+      pull-requests: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # amont.attest: when every pre-push block gate passed locally, amont
       # left a SIGNED note (refs/notes/greensummit) on the tree it tested.
       # This step verifies that note and reports which gates it covers, so the
@@ -196,21 +201,52 @@ jobs:
       # action.
       - id: attest
         uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: lts/*
+          node-version: 26
           cache: npm
       - run: npm ci
+      # The gate a pull request records and main asks for: the job's check
+      # commands, and the tool versions that ran them, so another version
+      # hashes differently and runs. Keep the commands in step with the steps
+      # below. The workflow path is read, so a renamed copy still matches.
+      - id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A version that cannot be read names this run, which no other run
+          # matches, so the checks run: drop a tool you pruned from this list.
+          versions=$({ node --version && npm --version; } 2>/dev/null | tr '\n' ' ') ||
+            versions="unread in run $GITHUB_RUN_ID"
+          echo "line=ci-main-js=npx --no-install eslint --max-warnings 0 . && npm run typecheck --if-present && npm run test:unit --if-present && npm run test --if-present # $versions" >> "$GITHUB_OUTPUT"
+          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          echo "workflow=${workflow%@*}" >> "$GITHUB_OUTPUT"
+      # main only: the merged pull request's run of this job passed this very
+      # tree (ADR-0110), so its checks below do not run again and `sign` signs
+      # them. Fail-open: any error or a timeout leaves `reused` empty and they
+      # run. Stop it, after a red main on a reused gate, with the repository
+      # variable CI_PR_PROOF_REUSE=off
+      # (https://greenharness.github.io/greengate/ci.html#reusing-a-pull-requests-run).
+      - id: reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.mode.outputs.mode == 'maintenance' && vars.CI_PR_PROOF_REUSE != 'off' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: ${{ steps.gate.outputs.workflow }}
+          job: ${{ github.job }}
+          gates: ${{ steps.gate.outputs.line }}
       - run: npx --no-install eslint --max-warnings 0 . # pre-commit-lint-js — delete if no eslint config
+        if: ${{ steps.reuse.outputs.reused != 'true' }}
       # pre-push-run-tests-js runs whichever gate scripts the package defines,
       # cheapest first; --if-present mirrors "only what the repo declares".
       # In `rnd` the push gate dropped it, so nothing covers these here.
       - run: npm run typecheck --if-present
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test:unit --if-present
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       - run: npm run test --if-present
-        if: ${{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-run-tests-js') }}
       # rnd main: the same suite, with a JSON report the labelling step reads,
       # run even when a step above failed so the status names the red tests.
       # Shown for vitest: adapt this line to the runner the package uses
@@ -224,7 +260,7 @@ jobs:
       # post greensummit/main-tests, which the next merging agent reads.
       - id: baseline
         if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci/baseline
           key: rnd-main-failures-${{ github.sha }}
@@ -404,7 +440,7 @@ jobs:
           echo "save=$gg_save" >> "${GITHUB_OUTPUT:-/dev/null}"
           # <<< greengate main-tests labels
       - if: ${{ always() && steps.label.outputs.save == 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci/baseline
           key: rnd-main-failures-${{ github.sha }}
@@ -436,9 +472,16 @@ jobs:
             2*) ;;
             *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
+      # Last: what main may reuse. Only on success, only on a pull request.
+      - if: ${{ github.event_name == 'pull_request' && needs.mode.outputs.mode == 'maintenance' }}
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          gates: ${{ steps.gate.outputs.line }}
 
-  # rnd main only: sign the gate `ci-main-js` ("the rnd main `js` job
-  # passed on this tree") as a greensummit note, which is what an rnd release
+  # main only, in either mode: sign the gate `ci-main-js` ("main's `js` job
+  # passed on this tree") as a greensummit note, which is what a release
   # ships on (ADR-0041, ADR-0087). Its own job, so the key never shares a
   # container with `npm ci` and the tests, and only after `js` succeeded (the
   # default `success()`, never `always()`): a red main signs nothing. Never
@@ -456,13 +499,13 @@ jobs:
   # still the trust of write access.
   sign:
     needs: [mode, js]
-    if: needs.mode.outputs.mode == 'rnd' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: sign
         uses: greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
         with:
@@ -472,16 +515,18 @@ jobs:
       - name: ci-main-js reached origin
         shell: bash
         env:
+          GATE: ci-main-js
           STATUS: ${{ steps.sign.outputs.status }}
         run: |
           set -euo pipefail
           # >>> greengate sign evidence (keep every copy identical)
+          : "${GATE:?set GATE: ci-main-<family> (rust, go, python or js) in the env of this step}"
           case "$STATUS" in
             pushed | already-present)
-              echo "ci-main-js signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
+              echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
               ;;
             *)
-              echo "::error::ci-main-js not signed (status: ${STATUS:-none}); releases of this tree refuse"
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse"
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
               echo "  .github/allowed_signers, then re-run this job; see" >&2
               echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
@@ -490,8 +535,8 @@ jobs:
           esac
           # <<< greengate sign evidence
 
-  # `rnd` release: main's full run already proved this tree, so a tag
-  # re-runs no test (release.prerequisite-evidence, ADR-0041). It needs
+  # Release, in either mode: main's full run already proved this tree, so a tag
+  # re-runs no test (release.prerequisite-evidence, ADR-0041). In `rnd` it needs
   # main's `greensummit/main-tests` success on a commit of main's
   # first-parent line with the tagged tree; it waits up to 30 min for that
   # run, and refuses when main failed, never runs on the tree (`[skip ci]`),
@@ -506,7 +551,7 @@ jobs:
   # `sign` job.
   evidence:
     needs: mode
-    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     # 30 min for main's status + 15 for its note + about 5 for checkout and
     # verify: the job refuses before the runner would kill it.
@@ -515,12 +560,13 @@ jobs:
       contents: read
       statuses: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: evidence
         name: main's evidence for this tree
         shell: bash
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ needs.mode.outputs.mode }}
         run: |
           set -euo pipefail
           # >>> greengate release evidence (keep every copy identical)
@@ -671,8 +717,16 @@ jobs:
           }
           # <<< greengate release evidence
           GG_API="${GITHUB_API_URL:-$GITHUB_SERVER_URL/api/v1}"
-          sha=$(gg_release_evidence 1800 30)
-          gg_signed_note "$(git rev-parse 'HEAD^{tree}')" 900 30
+          # `rnd` first waits for main's greensummit/main-tests; `maintenance`
+          # posts none, and ships on the verified note alone.
+          if [ "$MODE" = rnd ]; then
+            sha=$(gg_release_evidence 1800 30)
+            note_wait=900
+          else
+            sha=none
+            note_wait=2700 # no status wait came first: 45 min alone
+          fi
+          gg_signed_note "$(git rev-parse 'HEAD^{tree}')" "$note_wait" 30
           echo "sha=$sha" >> "${GITHUB_OUTPUT:-/dev/null}"
       # greensummit verifies the note against the tagged tree's
       # .github/allowed_signers: signed by ci@main, on linux. In `js` an
@@ -704,8 +758,13 @@ jobs:
           }
           # <<< greengate verified gate
           gg_verified_gate "$GATES" "$tree"
-          printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; greensummit/main-tests success on %s; no test job runs\n" \
-            "$tree" "$SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ "$SHA" = none ]; then
+            printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; no test job runs\n" \
+              "$tree" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            printf "release reuses main's evidence for tree %s\n  ci-main-js signed by ci@main; greensummit/main-tests success on %s; no test job runs\n" \
+              "$tree" "$SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
 
   # pre-push-audit-js's split: advisory on branches, blocking on a v* release.
   # An `rnd` pull request skips it (the push gate ran audit-js); main runs it.
@@ -716,8 +775,8 @@ jobs:
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: lts/*
+          node-version: 26
       - run: npm audit

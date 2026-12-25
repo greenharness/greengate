@@ -153,20 +153,28 @@ const USAGE: &str = concat!(
     "                 [--detach: judge HEAD, write a receipt, start a worker that\n",
     "                  pushes only that sha, print the --wait command and exit 0\n",
     "                  (a detached land; no --dry-run; unix only)]\n",
-    "                 land --wait <receipt>  follow a detached land: prints its\n",
-    "                  verdict and exits with the land's code; exits 1 if the\n",
-    "                  worker died, 2 if there is no receipt; takes no other flag\n",
+    "                 land --wait <receipt> [--max-wait SECONDS] [--json]  follow a\n",
+    "                  detached land: prints its verdict and exits with the land's\n",
+    "                  code; 1 if the worker died, 2 if there is no receipt, it\n",
+    "                  became unreadable, or the cap is above 570; 75 when\n",
+    "                  --max-wait (default 540) ends with the worker running, and\n",
+    "                  130 or 143 when SIGINT or SIGTERM stops the waiting (the\n",
+    "                  land goes on), each with `rerun: <command>` last on stderr\n",
     "  slot run       run a heavy command in a host slot, queued with every other\n",
     "                 one on this machine; exits 75 without running it when\n",
-    "                 --max-wait runs out, 74 when the slot queue fails while\n",
+    "                 --wait runs out (the last stderr line is then `rerun:\n",
+    "                 <the command>`), 74 when the slot queue fails while\n",
     "                 queued, 129 when its parent exits while it waits, 128+signal\n",
     "                 when its command is stopped; ends with its parent or on\n",
     "                 SIGTERM/SIGHUP, unless started by init or SIGHUP is ignored\n",
     "                 [--weight N]\n",
-    "                 [--max-wait S, default 90 | --now: skip the queue, run\n",
-    "                 unqueued at once, journalled | --detach: queue as a worker,\n",
-    "                 print its log path, exit 0 (max wait 1800, Unix); the log\n",
-    "                 ends `slot run exited <code>`; kill <pid> cancels]\n",
+    "                 [--wait S (alias --max-wait), default 90, at most 570 |\n",
+    "                 --json: one object on stdout when no command ran |\n",
+    "                 --now: skip the queue, run unqueued at once, journalled |\n",
+    "                 --detach: queue as a worker,\n",
+    "                 print its log path, exit 0 (Unix); it ends after 300 s\n",
+    "                 with no line movement or at 3600 s; the log ends\n",
+    "                 `slot run exited <code>`; kill <pid> cancels]\n",
     "                 -- <command…>\n",
     "  slot promote   move one of this session's waiting jobs ahead, journalled:\n",
     "                 <id> --reason <text> [--to N, default 0: the head]; 3 moves\n",
@@ -197,11 +205,24 @@ const USAGE: &str = concat!(
     "                 missing; GREENGATE_SELECTION=full or git config\n",
     "                 greengate.selection full runs the full suite\n",
     "\n",
+    "  ci wait        wait for a CI run or a commit's checks, name the failing job\n",
+    "                 (--pr N | --sha S | --run ID) [--wait SECONDS] [--json]\n",
+    "                 exits 0 passed, 10 red, 11 blocked, 75 pending at the cap,\n",
+    "                 3 not found, 1 environment, 2 usage\n",
+    "\n",
     "  ship           wait for a pull request's checks, merge it pinned to the judged\n",
     "                 head, verify, and fast-forward the live checkout\n",
     "                 [<pr>] [--wait SECONDS] [--json]\n",
     "                 exits 0 merged, 10 red check, 11 pending, 12 not mergeable,\n",
     "                 13 outcome unknown, 1 environment, 2 usage\n",
+    "\n",
+    "  commit         stage the named paths, commit exactly them, prove HEAD moved\n",
+    "                 <path>… -m <subject> [-m <body>]… [--trailer <line>] [--json]\n",
+    "                 refuses no paths, a directory holding untracked files, a bad\n",
+    "                 subject (prefix, no emoji, <= 50); the trailer is added only\n",
+    "                 for an origin owner in greengate.commit.ownOwners\n",
+    "                 exits 0 committed, 10 refused, 11 hook rejected, 12 HEAD did\n",
+    "                 not advance, 1 environment, 2 usage\n",
     "\n",
     "  add            vendor a pack's declarations into greengate.conf — a pack is a\n",
     "                 git repository carrying a `greengate.pack` of manifest rows.\n",
@@ -256,6 +277,8 @@ enum Sub {
     TestSelected,
     Ship,
     CiSnippets,
+    Commit,
+    Ci,
 }
 
 impl Sub {
@@ -300,6 +323,8 @@ impl Sub {
             Sub::TestSelected => 24,
             Sub::Ship => 25,
             Sub::CiSnippets => 26,
+            Sub::Commit => 27,
+            Sub::Ci => 28,
         }
     }
 }
@@ -309,7 +334,7 @@ impl Sub {
 /// There were previously seven independent string comparisons scattered down
 /// `main`, each asked twice (once of `hook`, once of `rest.first()`), which is
 /// fourteen places for the set of verbs to be. This is one.
-const SUBCOMMANDS: [(&str, Sub); 27] = [
+const SUBCOMMANDS: [(&str, Sub); 29] = [
     ("list", Sub::List),
     ("setup", Sub::Setup),
     ("install", Sub::Install),
@@ -337,6 +362,8 @@ const SUBCOMMANDS: [(&str, Sub); 27] = [
     ("test-selected", Sub::TestSelected),
     ("ship", Sub::Ship),
     ("ci-snippets", Sub::CiSnippets),
+    ("commit", Sub::Commit),
+    ("ci", Sub::Ci),
 ];
 
 /// The only place a string is compared against the verb set.
@@ -743,6 +770,17 @@ fn known_flags(sub: Sub) -> (&'static [&'static str], &'static [&'static str]) {
         Sub::Doctor => (&[], &[]),
         Sub::Changelog => (changelog::SWITCHES, changelog::VALUED),
         Sub::TestSelected => (test_select::SWITCHES, &[]),
+        Sub::Commit => (
+            greengate_runtime::commit_run::SWITCHES,
+            greengate_runtime::commit_run::VALUED,
+        ),
+        #[cfg(unix)]
+        Sub::Ci => (
+            greengate_runtime::ci_wait::SWITCHES,
+            greengate_runtime::ci_wait::VALUED,
+        ),
+        #[cfg(not(unix))]
+        Sub::Ci => (&[], &[]),
         #[cfg(unix)]
         Sub::Ship => (ship_run::SWITCHES, ship_run::VALUED),
         #[cfg(not(unix))]
@@ -980,10 +1018,18 @@ fn run_sub(sub: Sub, args: &[OsString]) -> i32 {
         Sub::AgentsMd => agents_md(args),
         Sub::CiSnippets => ci_snippets(args),
         Sub::Changelog => greengate_runtime::changelog::command(args),
+        Sub::Commit => greengate_runtime::commit_run::command(args),
         // Maintenance's test gate: the selection, the ask-back, the run.
         Sub::TestSelected => greengate_runtime::test_select::command(args),
         #[cfg(unix)]
-        Sub::Ship => greengate_runtime::ship_run::command(args),
+        Sub::Ship => greengate_runtime::ship_command::command(args),
+        #[cfg(unix)]
+        Sub::Ci => greengate_runtime::ci_wait::command(args),
+        #[cfg(not(unix))]
+        Sub::Ci => {
+            eprintln!("{BIN}: ci: why: ci is unix-only");
+            1
+        }
         #[cfg(not(unix))]
         Sub::Ship => {
             eprintln!("{BIN}: ship: why: ship is unix-only");

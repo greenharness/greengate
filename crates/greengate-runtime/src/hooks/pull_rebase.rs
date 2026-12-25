@@ -370,10 +370,21 @@ pub fn run(
                 "{} {remote}/{default_branch} is ahead by {n} commit(s).",
                 warning_sign()
             );
-            crate::say!(
-                "    Consider before merging: {}",
-                highlight(&format!("git merge {remote}/{default_branch}"))
-            );
+            // A rebase, never a merge: `greengate land` refuses a branch
+            // behind its base that overlaps or conflicts with it (ADR-0031;
+            // it lands the rest), and a branch behind its base is
+            // brought up to date by a rebase, not by merging the base in.
+            // `--force` matches land's own `behind-base` next step: step 2
+            // returned early for a branch with no upstream, so this branch
+            // was pushed, and a plain re-land of the rebase is a
+            // non-fast-forward. One command per line, each pasteable.
+            // holds-until: land leases its own rebase (Phase 3 of
+            // docs/plans/2026-12-18-land-refuses-branch-behind-base.md);
+            // then drop `--force` here, in land's `next`, and in the test.
+            let base = crate::land::shell_word(&format!("{remote}/{default_branch}"));
+            crate::say!("    Consider before landing:");
+            crate::say!("        {}", highlight(&format!("git rebase {base}")));
+            crate::say!("        {}", highlight("greengate land --force"));
         }
     }
     Outcome::Passed

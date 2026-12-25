@@ -89,6 +89,17 @@ pub(crate) fn workflow(gates: &[(&str, &str)]) -> String {
     w
 }
 
+/// The verdict must be in before the commit is: for a test whose subject is
+/// what a gate says or proves, not the slack. The default slack (2 s, 0.5 s on
+/// the test clock) lost to a gate a loaded host started late: the verdict
+/// lines the test asserts read "still running when the commit was ready"
+/// instead (f306). The slack caps the wait and adds none: `finish` returns
+/// once every gate is done, and a hung gate is still cancelled at 15 s
+/// real time.
+fn verdict_in_before_commit(r: &Repo) {
+    r.git(&["config", "greengate.treeLintSlack", "60"]);
+}
+
 /// A repository declaring the tree gate `name` running `command` (tool
 /// `tool`), with the matching CI step, trusted, hooks on, tree lint on, and
 /// `a.txt` staged.
@@ -166,6 +177,7 @@ fn an_ignored_module_outside_the_allow_list_withholds_the_proof() {
 
     // Declared as a reproducible output, it no longer stands in the way.
     r.git(&["config", "greengate.snapshotPrepareOutputs", "gen/"]);
+    verdict_in_before_commit(&r);
     warm(&r);
     r.stage("b.txt", "b\n");
     let (ok, out) = commit(&r, "feat: b");
@@ -662,6 +674,7 @@ fn a_hanging_version_probe_never_delays_the_commit() {
 fn a_reword_keeps_the_tree_proof() {
     let r = repo_with("ok", "ruff", "true");
     let remote = attesting(&r);
+    verdict_in_before_commit(&r);
     warm(&r);
     let (ok, out) = commit(&r, "feat: a");
     assert!(ok, "{out}");
@@ -713,6 +726,7 @@ fn a_tree_that_moves_during_the_run_is_withheld() {
         "#!/bin/sh\n[ -e node_modules/move ] && echo moved >> a.txt\nexit 0\n",
     );
     r.stage(".gitignore", "node_modules/\n");
+    verdict_in_before_commit(&r);
     warm(&r);
     r.write("node_modules/move", "");
     r.stage("b.txt", "b\n");
@@ -795,6 +809,7 @@ fn tree_lint_lines_fit_eighty_columns() {
         "#!/bin/sh\necho '12 problems (12 errors, 0 warnings) in app/routes/very/long/path/to/a/component/that/goes/on.tsx'\nexit 1\n",
     );
     attesting(&r);
+    verdict_in_before_commit(&r);
     let no_color = |args: &[&str]| {
         let mut cmd = Command::new("git");
         cmd.args(args)

@@ -147,6 +147,11 @@ pub struct Report {
     /// read back from the records the pre-stage left. Empty when the
     /// pre-stage was interrupted, asked back, or refused before any gate ran.
     pub(crate) gates_unpassed: Vec<crate::land_outcomes::Unpassed>,
+    /// Why a refusal is the one it is, when it has a stable name
+    /// (`behind-base`).
+    pub(crate) reason: Option<&'static str>,
+    /// What the base check learned (ADR-0031); `None` before it ran.
+    pub(crate) base: Option<crate::land_base::BaseFacts>,
 }
 
 /// `"unpassed":[{"gate":…,"outcome":…}]`, always emitted.
@@ -209,11 +214,13 @@ impl Report {
             gates_owed: Vec::new(),
             prestage: PrestageState::NotRun,
             gates_unpassed: Vec::new(),
+            reason: None,
+            base: None,
         }
     }
 
     pub(crate) fn json(&self) -> String {
-        json::object(&[
+        let mut fields = vec![
             json::string_field("branch", &self.branch),
             json::string_field("remote", &self.remote),
             json::string_field("push_url", &self.push_url),
@@ -231,7 +238,25 @@ impl Report {
                     unpassed_field(&self.gates_unpassed),
                 ])
             ),
-        ])
+        ];
+        fields.extend(self.base_fields());
+        if self.reason.is_some() {
+            fields.push(json::string_field("dst", &self.dst));
+            fields.push(json::string_array_field("next", &self.next));
+        }
+        json::object(&fields)
+    }
+
+    /// `reason` and the base check's facts, for the documents that carry them.
+    pub(crate) fn base_fields(&self) -> Vec<String> {
+        let mut fields = Vec::new();
+        if let Some(reason) = self.reason {
+            fields.push(json::string_field("reason", reason));
+        }
+        if let Some(base) = &self.base {
+            fields.extend(base.json_fields());
+        }
+        fields
     }
 }
 
@@ -321,9 +346,21 @@ pub(crate) struct Options {
     pub(crate) receipt: Option<String>,
     pub(crate) lock_fd: Option<i32>,
     pub(crate) wait: Option<String>,
+    pub(crate) quiet: bool,
+    /// `--max-wait SECONDS`: the cap of `--wait`, in seconds.
+    pub(crate) max_wait: Option<u64>,
 }
 
 impl Options {
+    /// Whether the base fetch may print its progress line (`--quiet` hides it).
+    pub(crate) fn progress(&self) -> crate::land_base::Progress {
+        if self.quiet {
+            crate::land_base::Progress::Hidden
+        } else {
+            crate::land_base::Progress::Shown
+        }
+    }
+
     pub(crate) fn mode(&self) -> Mode {
         if self.force {
             Mode::Force
@@ -343,6 +380,9 @@ impl Options {
         if self.json {
             flags.push("--json".to_string());
         }
+        if self.quiet {
+            flags.push("--quiet".to_string());
+        }
         if let Some(tag) = &self.tag {
             flags.push("--tag".to_string());
             flags.push(tag.clone());
@@ -353,17 +393,37 @@ impl Options {
 
 /// The flags `land` takes alone. greengate's dispatcher allowlist reads this
 /// list, and `parse_options` refuses any other before its `match`.
-pub const SWITCHES: &[&str] = &["--force", "--json", "--dry-run", "--detach", "--worker"];
+pub const SWITCHES: &[&str] = &[
+    "--force",
+    "--json",
+    "--dry-run",
+    "--detach",
+    "--worker",
+    "--quiet",
+];
 
-/// The flags `land` takes with a value; only `--tag` and `--wait` also take
+/// The flags `land` takes with a value; only `--tag`, `--wait` and `--max-wait` take
 /// it inline, as `--flag=value`.
-pub const VALUED: &[&str] = &["--tag", "--wait", "--receipt", "--lock-fd"];
+pub const VALUED: &[&str] = &["--tag", "--wait", "--max-wait", "--receipt", "--lock-fd"];
 
 fn unknown_argument(word: &str) -> String {
     format!(
         "unknown argument `{word}`; takes only [--force] [--json] [--dry-run] \
-         [--tag <name>] [--detach], or --wait <receipt> alone"
+         [--quiet] [--tag <name>] [--detach], or --wait <receipt> [--max-wait SECONDS] [--json]"
     )
+}
+
+/// The cap of `--wait`, in seconds: 0 reads the receipt once, above
+/// [`crate::ship::MAX_WAIT_SECONDS`] a call the Bash tool would kill first.
+fn cap_seconds(text: &str) -> Result<u64, String> {
+    let max = crate::ship::MAX_WAIT_SECONDS;
+    match text.parse::<u64>() {
+        Ok(n) if n <= max => Ok(n),
+        Ok(n) => Err(format!(
+            "--max-wait {n} is above {max}: the Bash tool ends a call at 600 s, so a longer cap is no cap"
+        )),
+        Err(_) => Err(format!("--max-wait needs a non-negative integer, got `{text}`")),
+    }
 }
 
 fn parse_options(args: &[OsString]) -> Result<Options, String> {
@@ -387,10 +447,8 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                 options.force = true;
                 others += 1;
             }
-            "--json" => {
-                options.json = true;
-                others += 1;
-            }
+            // `--wait` takes `--json` too, so it is not counted against it.
+            "--json" => options.json = true,
             "--dry-run" => {
                 options.dry_run = true;
                 others += 1;
@@ -401,6 +459,10 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
             }
             "--worker" => {
                 options.worker = true;
+                others += 1;
+            }
+            "--quiet" => {
+                options.quiet = true;
                 others += 1;
             }
             "--tag" => {
@@ -425,6 +487,9 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                 others += 1;
             }
             "--wait" => options.wait = Some(value_of("--wait", &mut it)?),
+            "--max-wait" => {
+                options.max_wait = Some(cap_seconds(&value_of("--max-wait", &mut it)?)?)
+            }
             other if other.starts_with("--tag=") => match &other["--tag=".len()..] {
                 "" => return Err(tag_needs_name()),
                 name => {
@@ -432,6 +497,9 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
                     others += 1;
                 }
             },
+            other if other.starts_with("--max-wait=") => {
+                options.max_wait = Some(cap_seconds(&other["--max-wait=".len()..])?)
+            }
             other if other.starts_with("--wait=") => match &other["--wait=".len()..] {
                 "" => return Err("--wait needs a receipt path".to_string()),
                 path => options.wait = Some(path.to_string()),
@@ -440,7 +508,10 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
         }
     }
     if options.wait.is_some() && others > 0 {
-        return Err("--wait takes a receipt and no other flag".to_string());
+        return Err("--wait takes a receipt, --max-wait and --json, and no other flag".to_string());
+    }
+    if options.max_wait.is_some() && options.wait.is_none() {
+        return Err("--max-wait is the cap of --wait <receipt>; it takes nothing else".to_string());
     }
     if options.detach && options.dry_run {
         return Err("--detach cannot be combined with --dry-run".to_string());
@@ -456,19 +527,33 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
 
 /// `amont land [--force] [--json] [--dry-run] [--detach]`,
 /// `amont land --tag <name> [--json] [--dry-run] [--detach]`, or
-/// `amont land --wait <receipt>`.
+/// `amont land --wait <receipt> [--max-wait SECONDS] [--json]`.
 pub fn command(args: &[OsString]) -> i32 {
     let json_out = args.iter().any(|a| a == "--json");
     let options = match parse_options(args) {
         Ok(options) => options,
         Err(why) => {
             eprintln!("{BIN}: land: {why}");
+            // A usage error of `--wait` prints the wait contract's object.
+            #[cfg(unix)]
+            if json_out {
+                if let Some(target) = wait_target(args) {
+                    let cap = crate::ship_run::DEFAULT_WAIT_SECONDS;
+                    println!("{}", crate::land_detach::usage_json(&target, cap, &why));
+                    return 2;
+                }
+            }
             return finish(&Report::new(Status::Usage), json_out);
         }
     };
     let (dry_run, mode) = (options.dry_run, options.mode());
     if let Some(receipt) = &options.wait {
-        return wait_on(receipt);
+        let output = if options.json {
+            WaitOutput::Json
+        } else {
+            WaitOutput::Text
+        };
+        return wait_on(receipt, options.max_wait, output);
     }
     if options.worker {
         return worker_of(&options);
@@ -500,7 +585,7 @@ pub fn command(args: &[OsString]) -> i32 {
         return i32::from(verdict != "would-land");
     }
     let started = now_nanos();
-    let report = land(mode, None);
+    let report = land(mode, None, options.progress());
     write_receipt(&report, started, now_nanos());
     finish(&report, json_out)
 }
@@ -527,13 +612,41 @@ fn worker_of(options: &Options) -> i32 {
     finish(&Report::new(Status::Usage), options.json)
 }
 
+/// What `--wait` prints: its text lines, or one `--json` object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitOutput {
+    Text,
+    Json,
+}
+
+/// The receipt `--wait` names, in either spelling (`--wait r`, `--wait=r`),
+/// or `None` when the arguments have no `--wait`.
 #[cfg(unix)]
-fn wait_on(receipt: &str) -> i32 {
-    crate::land_detach::wait(receipt)
+fn wait_target(args: &[OsString]) -> Option<String> {
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    words.iter().enumerate().find_map(|(at, word)| {
+        if word == "--wait" {
+            Some(words.get(at + 1).cloned().unwrap_or_default())
+        } else {
+            word.strip_prefix("--wait=").map(str::to_string)
+        }
+    })
+}
+
+#[cfg(unix)]
+fn wait_on(receipt: &str, cap: Option<u64>, output: WaitOutput) -> i32 {
+    crate::land_detach::wait(
+        receipt,
+        cap.unwrap_or(crate::ship_run::DEFAULT_WAIT_SECONDS),
+        output,
+    )
 }
 
 #[cfg(not(unix))]
-fn wait_on(_receipt: &str) -> i32 {
+fn wait_on(_receipt: &str, _cap: Option<u64>, _output: WaitOutput) -> i32 {
     eprintln!("{BIN}: land: --wait needs a unix host");
     finish(&Report::new(Status::Usage), false)
 }
@@ -797,7 +910,8 @@ pub(crate) fn resolve() -> Result<(Resolved, Report), Box<Report>> {
 
 /// `pin` is the sha a detached land judged at launch: it pushes that sha and
 /// nothing else, and never takes the retry after a hook that moved HEAD.
-pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
+/// `progress` says whether the base fetch's progress line may be printed.
+pub(crate) fn land(mode: Mode, pin: Option<&str>, progress: crate::land_base::Progress) -> Report {
     let settings = crate::config::Settings::default();
     let budget = crate::hooks::common::network_probe_budget(&settings);
     let (
@@ -811,6 +925,27 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
     ) = match resolve() {
         Ok(r) => r,
         Err(refused) => return *refused,
+    };
+
+    // ADR-0031: a branch behind its base is refused before any gate runs,
+    // unless its trial merge is clean and no path overlaps.
+    let launch = if pin.is_some() {
+        Launch::Detached
+    } else {
+        Launch::Foreground
+    };
+    let head = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
+    let how = crate::land_base::How::Real { budget, progress };
+    report = match crate::land_base::check(&remote, &head, how) {
+        crate::land_base::Outcome::Go(facts) => {
+            say_accepted(&facts, launch);
+            report.base = Some(facts);
+            report
+        }
+        crate::land_base::Outcome::Behind(facts) => {
+            report.pushed = head;
+            return refuse_behind(report, facts, launch);
+        }
     };
 
     // Where the ref stands.
@@ -837,6 +972,16 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
             }
         }
         report.pushed = sha.clone();
+        // An accepted behind head is bound to the sha it judged: a HEAD that
+        // moved since never inherits the acceptance.
+        if let Some(facts) = report
+            .base
+            .as_ref()
+            .filter(|f| f.accepted() && f.head != sha)
+        {
+            let facts = facts.clone();
+            return refuse_unjudged(report, facts, "HEAD moved since the base check", launch);
+        }
         let lease = match mode {
             Mode::Force => Some(expected_old.as_str()),
             Mode::Plain => None,
@@ -861,7 +1006,12 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
         let land_env = format!("{sha} {}", or_zeros(&expected_old));
         let run = push(&url, &sha, &dst, lease, &land_env);
         match run.outcome {
-            PushOutcome::Done => break sha,
+            PushOutcome::Done => {
+                if report.base.as_ref().is_some_and(|f| f.accepted()) {
+                    journal(&report, "behind-base-accepted");
+                }
+                break sha;
+            }
             PushOutcome::Signal(sig) => {
                 report.status = Status::Interrupted(sig);
                 return report;
@@ -901,6 +1051,28 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
                     report.status = Status::Unreachable;
                     report.next = vec![format!("git ls-remote {remote} refs/heads/{rb}")];
                     return report;
+                }
+            }
+            // An accepted behind head was judged, not the commit the hook
+            // made: judge that one too, and refuse what cannot be judged.
+            if let Some(judged) = report.base.clone().filter(|f| f.accepted()) {
+                let how = crate::land_base::How::Real { budget, progress };
+                report.pushed = head_now.clone();
+                match crate::land_base::check(&remote, &head_now, how) {
+                    crate::land_base::Outcome::Behind(facts) => {
+                        return refuse_behind(report, facts, launch);
+                    }
+                    crate::land_base::Outcome::Go(crate::land_base::BaseFacts {
+                        skipped: Some(skip),
+                        ..
+                    }) => {
+                        let why = format!("the pre-push hook moved HEAD and {skip}");
+                        return refuse_unjudged(report, judged, &why, launch);
+                    }
+                    crate::land_base::Outcome::Go(facts) => {
+                        say_accepted(&facts, launch);
+                        report.base = Some(facts);
+                    }
                 }
             }
             continue;
@@ -958,6 +1130,216 @@ pub(crate) fn land(mode: Mode, pin: Option<&str>) -> Report {
         }
     }
     report
+}
+
+/// The base check of `land --detach`, at launch: the refusal when the branch
+/// is behind its base, so no worker is started. `None` when the land may go
+/// on, or when the worker's own `resolve()` is the one to refuse.
+#[cfg(unix)]
+pub(crate) fn behind_at_launch(progress: crate::land_base::Progress) -> Option<Report> {
+    let settings = crate::config::Settings::default();
+    let budget = crate::hooks::common::network_probe_budget(&settings);
+    let (Resolved { remote, .. }, mut report) = resolve().ok()?;
+    let head = git::stdout(&["rev-parse", "HEAD"])?;
+    let how = crate::land_base::How::Real { budget, progress };
+    match crate::land_base::check(&remote, &head, how) {
+        crate::land_base::Outcome::Go(facts) => {
+            // The worker's stderr goes to its log: say it here too.
+            say_accepted(&facts, Launch::Detached);
+            None
+        }
+        crate::land_base::Outcome::Behind(facts) => {
+            report.pushed = head;
+            Some(refuse_behind(report, facts, Launch::Detached))
+        }
+    }
+}
+
+/// Which land a behind-base refusal answers: the second `next` command repeats
+/// its flags, and only a real land writes the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    DryRun,
+    Foreground,
+    Detached,
+}
+
+/// The most conflicted paths stderr names before `and N more`.
+const CONFLICTS_SHOWN: usize = 5;
+
+/// `3 commits behind`, or `behind` when git did not count them.
+fn behind_words(facts: &crate::land_base::BaseFacts) -> String {
+    facts.behind.map_or_else(
+        || "behind".to_string(),
+        |n| format!("{n} commit{} behind", if n == 1 { "" } else { "s" }),
+    )
+}
+
+/// `<label> (N): a, b and M more` on stderr, when `paths` is not empty.
+fn say_paths(label: &str, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = paths
+        .iter()
+        .take(CONFLICTS_SHOWN)
+        .map(|path| shell_word(path))
+        .collect();
+    let more = match paths.len().saturating_sub(CONFLICTS_SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    eprintln!(
+        "{BIN}: land: {label} ({}): {}{more}",
+        paths.len(),
+        shown.join(", ")
+    );
+}
+
+/// The two lines of a behind head the land goes on with (ADR-0031); nothing
+/// for any other `Go`.
+fn say_accepted(facts: &crate::land_base::BaseFacts, launch: Launch) {
+    let Some(tree) = &facts.trial_merge else {
+        return;
+    };
+    eprintln!(
+        "{BIN}: land: the branch is {} {}",
+        behind_words(facts),
+        facts.base
+    );
+    let end = if launch == Launch::DryRun {
+        "would land"
+    } else {
+        "landing"
+    };
+    eprintln!(
+        "{BIN}: land: trial merge clean (tree {}), no path overlaps; {end}",
+        short(tree)
+    );
+}
+
+/// The refusal of a branch behind its base (ADR-0031): the lines on stderr,
+/// `next`, and, for a real land, the journal line.
+fn refuse_behind(report: Report, facts: crate::land_base::BaseFacts, launch: Launch) -> Report {
+    eprintln!(
+        "{BIN}: land: the branch is {} {}; rebase first",
+        behind_words(&facts),
+        facts.base
+    );
+    say_paths("conflicts", &facts.conflicts);
+    if let Some(overlap) = &facts.overlap {
+        say_paths("changed on both sides", overlap);
+    }
+    if let Some(why) = &facts.unread {
+        eprintln!("{BIN}: land: could not judge the trial merge: {why}");
+    }
+    let named: Vec<String> = facts.carry.files().iter().map(|f| shell_word(f)).collect();
+    let why = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", named.join(", "))
+    };
+    eprintln!(
+        "{BIN}: land: after the rebase, the review carries (advisory, until f428): {}{why}",
+        facts.carry.word()
+    );
+    refused_behind(report, facts, launch)
+}
+
+/// The refusal of an accepted behind head whose commit is no longer the one
+/// judged (a HEAD that moved, or a hook retry the check could not judge):
+/// nothing claims a merge was judged.
+fn refuse_unjudged(
+    report: Report,
+    mut facts: crate::land_base::BaseFacts,
+    why: &str,
+    launch: Launch,
+) -> Report {
+    eprintln!(
+        "{BIN}: land: {why}; the new commit was not checked against {}",
+        facts.base
+    );
+    eprintln!("{BIN}: land: nothing was pushed");
+    // Every answer of the check was about the commit judged, not this one.
+    facts.trial_merge = None;
+    facts.head = report.pushed.clone();
+    facts.unread = Some(why.to_string());
+    facts.overlap = None;
+    facts.behind = None;
+    facts.conflicts.clear();
+    facts.carry = crate::land_base::Carry::Unknown;
+    refused_behind(report, facts, launch)
+}
+
+/// What every `behind-base` refusal sets: status, reason, `next`, the facts
+/// and, for a real land, the journal line.
+fn refused_behind(
+    mut report: Report,
+    facts: crate::land_base::BaseFacts,
+    launch: Launch,
+) -> Report {
+    let mut land = format!("{BIN} land");
+    if launch == Launch::Detached {
+        land.push_str(" --detach");
+    }
+    // Phase 3 of the plan drops this `--force`: until land leases a rebased
+    // branch itself, a plain re-land after the rebase is a non-fast-forward.
+    land.push_str(" --force");
+    report.status = Status::Refused;
+    report.reason = Some("behind-base");
+    report.next = vec![format!("git rebase {}", shell_word(&facts.base)), land];
+    report.base = Some(facts);
+    if launch != Launch::DryRun {
+        journal(&report, "behind-base");
+    }
+    report
+}
+
+/// `<git-common-dir>/greengate/land-journal.jsonl`: one line per real
+/// refusal (`behind-base`), and one per accepted behind head once its push
+/// was accepted (`behind-base-accepted`). A write that fails is said on
+/// stderr and never fails the land.
+fn journal(report: &Report, reason: &str) {
+    let Some(facts) = &report.base else {
+        return;
+    };
+    let mut fields = vec![
+        json::int_field("ts", now_nanos() / 1_000_000_000),
+        json::string_field("branch", &report.branch),
+        json::string_field("base", &facts.base),
+        json::opt_int_field(
+            "behind",
+            facts.behind.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+        ),
+        json::string_field("carry", facts.carry.word()),
+        json::string_array_field("conflicts", &facts.conflicts),
+        json::string_field("reason", reason),
+        json::opt_string_field("base_sha", facts.base_sha.as_deref()),
+        json::string_field("pushed", &report.pushed),
+    ];
+    if let Some(tree) = &facts.trial_merge {
+        fields.push(json::string_field("trial_merge", tree));
+    }
+    let line = json::object(&fields);
+    if let Err(why) = append_journal(&line) {
+        eprintln!("{BIN}: land: journal not written: {why}");
+    }
+}
+
+fn append_journal(line: &str) -> Result<(), String> {
+    let dir = git::stdout(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok_or("git cannot name the common git dir")?;
+    let dir = std::path::PathBuf::from(dir).join(crate::names::STATE_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("land-journal.jsonl");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    // One write, so lands from sibling worktrees never interleave a line.
+    file.write_all(format!("{line}\n").as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The refusal of a detached land whose HEAD is no longer the sha it judged.
@@ -1365,7 +1747,86 @@ pub(crate) fn resolve_tag(name: &str) -> Result<(Report, String, String), Box<Re
         .unwrap_or_else(|| "origin".to_string());
     report.remote = remote.clone();
     let (url, report) = one_push_url(&remote, report)?;
+    let report = refuse_off_line(report, name, &remote)?;
     Ok((report, url, oid))
+}
+
+/// A `v*` tag must sit on the release line's first-parent history: a PR
+/// branch's commit is not what main's push CI ran on, so a release workflow
+/// finds nothing for it and a tag is never moved. The line is
+/// `<remote>/<default branch>`, or `greengate.releaseBranch` (`any` turns the
+/// check off). Judged from local refs, so a stale one is refused with a fetch
+/// hint. No ref for the default line passes; a configured branch with no ref,
+/// or a ref lookup or history git cannot read, is refused.
+fn refuse_off_line(report: Report, name: &str, remote: &str) -> Result<Report, Box<Report>> {
+    if !name.starts_with('v') {
+        return Ok(report);
+    }
+    let branch = git::stdout(&["config", "--get", "greengate.releaseBranch"]).unwrap_or_default();
+    if branch == "any" {
+        return Ok(report);
+    }
+    let Some(commit) = git::stdout(&[
+        "rev-parse",
+        "--verify",
+        "-q",
+        &format!("refs/tags/{name}^{{commit}}"),
+    ]) else {
+        return Ok(report);
+    };
+    let Some((line, verdict)) = crate::land_base::tag_line(remote, &branch, &commit) else {
+        if branch.is_empty() {
+            return Ok(report);
+        }
+        let why = format!(
+            "greengate.releaseBranch is {branch:?} but {remote}/{branch} is not a known ref"
+        );
+        return Err(Box::new(refuse(
+            report,
+            &why,
+            &[&format!("git fetch {remote}")],
+        )));
+    };
+    let merge = match verdict {
+        crate::land_base::TagLine::On => return Ok(report),
+        crate::land_base::TagLine::Unreadable => {
+            let why = format!(
+                "could not read {line} to place {name} (git failed or did not answer in {}s)",
+                crate::land_base::TAG_LINE_WINDOW.as_secs()
+            );
+            let again = again_for(&report.dst);
+            return Err(Box::new(refuse(
+                report,
+                &why,
+                &[&format!("git log --first-parent {line}"), &again],
+            )));
+        }
+        crate::land_base::TagLine::Off(merge) => merge,
+    };
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    let mut next = Vec::new();
+    let why = match &merge {
+        Some(m) => {
+            next.push(format!("git tag -d {name} && git tag {name} {m}"));
+            format!(
+                "{name} is on {} (a branch commit), not on {line}'s first-parent line; \
+                 tag its merge commit {} instead",
+                short(&commit),
+                short(m)
+            )
+        }
+        None => {
+            next.push(format!("git fetch {remote}"));
+            format!(
+                "{name} is on {}, which is not on {line}'s first-parent line; tag a commit \
+                 on {line}, or `git config greengate.releaseBranch <branch>` (or `any`) \
+                 when releases are cut elsewhere",
+                short(&commit)
+            )
+        }
+    };
+    let next: Vec<&str> = next.iter().map(String::as_str).collect();
+    Err(Box::new(refuse(report, &why, &next)))
 }
 
 /// `amont land --tag <name> --dry-run`: steps 1 and 2 only. Nothing is read
@@ -1461,9 +1922,18 @@ pub(crate) fn land_tag(name: &str, pin: Option<&str>) -> Report {
 /// no ref written, no receipt.
 fn dry_run_branch() -> (Report, &'static str) {
     match resolve() {
-        Ok((_, mut report)) => {
+        Ok((Resolved { remote, .. }, mut report)) => {
             report.pushed = git::stdout(&["rev-parse", "HEAD"]).unwrap_or_default();
-            (report, "would-land")
+            match crate::land_base::check(&remote, &report.pushed, crate::land_base::How::DryRun) {
+                crate::land_base::Outcome::Go(facts) => {
+                    say_accepted(&facts, Launch::DryRun);
+                    report.base = Some(facts);
+                    (report, "would-land")
+                }
+                crate::land_base::Outcome::Behind(facts) => {
+                    (refuse_behind(report, facts, Launch::DryRun), "refused")
+                }
+            }
         }
         Err(refused) => (*refused, "refused"),
     }
@@ -1485,7 +1955,7 @@ fn dry_run_json(report: &Report, verdict: &str, mode: Mode) -> String {
     let dir = receipt_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
-    json::object(&[
+    let mut fields = vec![
         json::string_field("branch", &report.branch),
         json::string_field("remote", &report.remote),
         json::string_field("push_url", &report.push_url),
@@ -1496,7 +1966,12 @@ fn dry_run_json(report: &Report, verdict: &str, mode: Mode) -> String {
         json::string_field("status", verdict),
         json::string_field("receipt_dir", &dir),
         json::bool_field("lease", mode == Mode::Force),
-    ])
+    ];
+    fields.extend(report.base_fields());
+    if !report.next.is_empty() {
+        fields.push(json::string_array_field("next", &report.next));
+    }
+    json::object(&fields)
 }
 
 pub(crate) fn now_nanos() -> i64 {
@@ -1804,9 +2279,35 @@ mod tests {
         super::parse_options(&args)
     }
 
+    #[test]
+    fn wait_takes_its_cap_and_json_and_nothing_else() {
+        assert_eq!(
+            parsed(&["--wait", "r", "--max-wait", "60", "--json"])
+                .unwrap()
+                .max_wait,
+            Some(60)
+        );
+        assert_eq!(
+            parsed(&["--wait", "r", "--max-wait=0"]).unwrap().max_wait,
+            Some(0)
+        );
+        assert!(parsed(&["--wait", "r", "--max-wait", "570"]).is_ok());
+        for bad in ["571", "x", "-1"] {
+            assert!(
+                parsed(&["--wait", "r", "--max-wait", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parsed(&["--max-wait", "5"])
+            .err()
+            .unwrap_or_default()
+            .contains("--wait"));
+        assert!(parsed(&["--wait", "r", "--force"]).is_err());
+    }
+
     /// The dispatcher's allowlist reads `SWITCHES` and `VALUED`: each must
-    /// be a flag `parse_options` takes, and only `--tag` and `--wait` take
-    /// their value inline.
+    /// be a flag `parse_options` takes, and only `--tag`, `--wait` and
+    /// `--max-wait` take their value inline.
     #[test]
     fn each_listed_flag_is_parsed_by_land() {
         for flag in super::SWITCHES {
@@ -1817,14 +2318,21 @@ mod tests {
             assert!(parsed(args).is_ok(), "land refused its own {flag}");
         }
         for flag in super::VALUED {
-            let value = if *flag == "--lock-fd" { "3" } else { "v" };
-            assert!(
-                parsed(&[flag, value]).is_ok(),
-                "land refused its own {flag}"
-            );
+            let value = match *flag {
+                "--lock-fd" => "3",
+                "--max-wait" => "5",
+                _ => "v",
+            };
+            let args: &[&str] = if *flag == "--max-wait" {
+                &["--wait", "r", flag, value]
+            } else {
+                &[flag, value]
+            };
+            assert!(parsed(args).is_ok(), "land refused its own {flag}");
         }
         assert!(parsed(&["--tag=v1"]).is_ok());
         assert!(parsed(&["--wait=w"]).is_ok());
+        assert!(parsed(&["--wait=w", "--max-wait=5"]).is_ok());
         for word in ["--receipt=x", "--lock-fd=3", "--force=1", "--bogus", "-f"] {
             let why = parsed(&[word]).err().unwrap_or_default();
             assert!(why.starts_with("unknown argument"), "{word}: {why}");

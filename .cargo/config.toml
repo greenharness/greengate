@@ -49,3 +49,9 @@ GREENGATE_TEST_CLOCK_SCALE = "0.25"
 # stops reaching the tests.
 CLAUDE_CODE_SESSION_ID = { value = "", force = true }
 QUIET_ACTIVE_DIR = { value = "target/quiet-active-test", relative = true, force = true }
+
+# Each test binary gets a TMPDIR of its own, removed when it ends (the script
+# says how). `tests/it/test_tmpdir.rs` fails if this stops reaching the tests. Off unix the
+# tests write to the plain temp directory.
+[target.'cfg(unix)']
+runner = "scripts/test-tmpdir.sh"

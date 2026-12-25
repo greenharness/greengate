@@ -98,6 +98,8 @@ lint:
 	@RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 	@python3 scripts/test_bump_tap.py
 	@python3 -I scripts/test_release_manifest.py
+	@python3 -I scripts/test_check_release_versions.py
+	@python3 -I scripts/check-release-versions.py
 	@python3 -I scripts/test_release_order.py
 	@sh scripts/test_publish_crates.sh
 	@sh scripts/test_publish_npm.sh

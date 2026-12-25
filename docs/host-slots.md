@@ -149,6 +149,12 @@ none, under the admission lock, when:
   since the last admission, unless the waiter's own process already holds a
   slot (one commit's checks are not spaced apart). The cap is
   `max(1, cores/2)`, with `cores` as [Cores](#cores) counts them;
+- **automatic, one slot held:** the floor of 2. The waiter is admitted
+  whatever the load when the grant makes at most 2 held slots, 60 s have
+  passed since the last admission (with no exemption for the waiter's own
+  process), and memory pressure reads `normal`.
+  [`greengate.hostSecondSlot 0`](configuration.md#greengatehostsecondslot--the-off-switch-for-the-second-slot)
+  turns it off;
 - **`greengate.hostSlots N`:** N free slots are enough, with no load test and no
   ramp. `0` turns slots off.
 
@@ -158,9 +164,18 @@ holders' own load: one holder at `jobs 2` measured 12.3 against an idle
 baseline of about 4, so a test against the cores alone kept every other slot
 shut while that holder ran.
 
+The floor of 2 is there because `load1` also counts work outside the queue:
+on 2026-12-23 one slot was held for 92% of busy slot time while others waited.
+**Memory pressure** is its guard. macOS reads
+`kern.memorystatus_vm_pressure_level` (1 `normal`, 2 `warning`, 4 `critical`);
+Linux reads the `some avg10` of `/proc/pressure/memory`, `warning` from 10.
+Where it cannot be read the floor stays closed and the load test decides.
+`greengate slots` prints `memory pressure: …` when it is not `normal`.
+
 A waiter that is not admitted says why, after whom it waits behind:
 `(2 ahead)`, `(slots full 3/3)`,
-`(load 31.0 >= 14 (6 cores + 4×2 holder jobs))` or
+`(load 31.0 >= 14 (6 cores + 4×2 holder jobs))`,
+`(memory pressure warning, load 31.0 >= 14)` or
 `(one new holder per minute)`. The first such line is followed, once, by
 `see: greengate slots`.
 
@@ -181,7 +196,7 @@ name, when:
 | Limit | When |
 |---|---|
 | `no-reason` | the reason is empty |
-| `no-session` | the caller has no session id (`CLAUDE_CODE_SESSION_ID`, `RELAIS_SESSION_ID`, `CLAUDE_SESSION_ID`) |
+| `no-session` | the caller has no session id (`CLAUDE_CODE_SESSION_ID`, `GREENLIFT_SESSION_ID`, `RELAIS_SESSION_ID`, `CLAUDE_SESSION_ID`) |
 | `not-queued`, `ambiguous` | no live ticket has the id, or two do (waiters in two pid namespaces) |
 | `old-client` | the ticket is empty: an older client's, which finds itself by path |
 | `own-session` | the job belongs to another session, the person's included |
@@ -330,9 +345,11 @@ host slot)`, and a wait of a second or more prints
 ## When a wait ends
 
 A hook check's wait ends, from 5.1.1, at its ceiling and nowhere before: it has no
-stall window (ADR-0022, amended). `greengate slot run` has none either, from the
-release after 6.0.0 (amended 2026-11-28): it waits to `--max-wait`. Only relais
-keeps the stall rule, and from relais's release after 0.96.1 its window is the
+stall window (ADR-0022, amended). A foreground `greengate slot run` has none either, from the
+release after 6.0.0 (amended 2026-11-28): it waits to `--max-wait`. A detached
+`slot run` worker takes the crate's 300 s stall window under a 3600 s ceiling,
+from the release after 6.19.0 (amended 2026-12-19). relais
+keeps the stall rule too, and from relais's release after 0.96.1 its window is the
 run's `admission_wait_seconds` (1800 s by default, at least 300 s; a wait with no run around it keeps 300 s), not 300 s
 (relais ADR-0015, amended 2026-11-28). A line has **stalled** when no
 admission anywhere (the `admitted-at` stamp) and no change of the waiter's
@@ -340,7 +357,8 @@ place for the window. The waiter's own marks run on a monotonic clock, so a
 laptop's sleep cannot stall a moving line; a stamp ahead of now counts as just
 now. `GREENHARNESS_SLOT_STALL_S` overrides the window as given (whole seconds
 from 1, no floor). It is a test seam beside
-`GREENHARNESS_SLOT_DIR`, read at its edge by relais only; `slot run` ignores it. A wait also ends at
+`GREENHARNESS_SLOT_DIR`, read at its edge by relais and a detached `slot run` worker; a foreground
+`slot run` ignores it. A wait also ends at
 its caller's hard **ceiling**, or when three polls in a row fail after the
 queue was joined. One loop in the crate, `wait_in_line`, applies the rule for
 every caller; `wait_in_line_paced` is the same loop with the pause between
@@ -353,7 +371,8 @@ it:
 | hook check, `onBusy wait` (and every rehearsal, its snapshot prepare included) | none | `greengate.timeout` (3600 s when 0) | defers to CI |
 | heavy `warn` check of land's pre-stage | none | `greengate.warnSlotWait` (600 s, never above the timeout) | defers |
 | hook check, `onBusy defer` | none | `slotWait` (60 s) | defers |
-| `greengate slot run` | none | `--max-wait` (90 s) | exits 75 (74 when the queue failed) |
+| `greengate slot run` | none | `--wait` (90 s) | exits 75 (74 when the queue failed) |
+| `greengate slot run --detach` worker | 300 s | `--wait` (3600 s) | exits 75 in its log, both ends; the log line says which |
 | relais verification command | `admission_wait_seconds`, at least 300 s (300 s up to relais 0.96.1) | the run's total budget | blocks `admission_wait_exhausted` |
 
 A gate that defers inside a rehearsal or land's pre-stage (only there) writes a
@@ -411,12 +430,21 @@ in `greengate slots`, beside the processes that have the slot file open.
 
 ## Commands
 
-- `greengate slot run [--weight N] [--max-wait S | --now] -- <cmd…>` waits for a
-  slot, then runs the command with the held marker set and passes its
-  exit status through. When `--max-wait` runs out (default 90 s, under Claude
-  Code's 120 s Bash timeout), it exits 75 and runs nothing. A long wait in a
-  full line keeps its place: pass `--max-wait 3000` and run it in the
-  background (the Bash tool kills a foreground command at 120 s). `--now` runs it at once, unqueued and width-bound. From
+- `greengate slot run [--weight N] [--wait S | --now | --detach] [--json] -- <cmd…>`
+  waits for a slot, then runs the command with the held marker set and passes
+  its exit status through (a command's own 75, 10 or 11 is its code and prints no
+  `rerun:`). `--wait` (alias `--max-wait`) is the queue cap, default 90 s; above 570 is
+  exit 2 (ADR-0114, the Bash tool's kill is 600 s). When it runs out, the run exits 75,
+  runs nothing, and the last stderr line is `rerun: greengate slot run [--weight N]
+  [--wait S] -- <cmd…>`, a foreground command to run as it stands; SIGINT and SIGTERM
+  while queued exit 130 and 143 with the same line. `--json` prints one object on
+  stdout (verb, target, state, exit, elapsed_s, cap_s, polls, detail, rerun) when the
+  verb ends without running the command; when the command runs, stdout is its own.
+  A long wait in a full line keeps its place: use `--detach` and follow the log. Its
+  worker ends after 300 s with no admission anywhere and no move in the line, or at
+  3600 s (`no host slot within --wait 3600s (detached default)`); both exit 75, and
+  the rerun line is the foreground form (rerun with `--detach` to queue again). The queue is polled every 200 ms, jittered by 20 %, a
+  stated exception to ADR-0114's 5 s to 30 s (ADR-0028). `--now` runs it at once, unqueued and width-bound. From
   5.0 `--on-timeout run` exits 2, and `--on-timeout exit` warns that it is
   deprecated.
 - `greengate slot promote <id> --reason <text> [--to N]` moves one of the

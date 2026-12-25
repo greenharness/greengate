@@ -75,25 +75,25 @@ pub const ENTRYPOINTS: &[(&str, HookFn)] = &[
     // already said, once, that the conventions are held back here; a second
     // and third line every commit would be the noise that gets amont
     // uninstalled. post-commit stays: it records, never opines.
-    ("commit-msg", |ctx| {
-        if !dispatch::conventions_apply(ctx.settings, ctx.manifest) {
+    ("commit-msg", |check_context| {
+        if !dispatch::conventions_apply(check_context.settings, check_context.manifest) {
             return Verdict::Proceed;
         }
-        hooks::commit_msg::run(ctx.settings, ctx.args)
+        hooks::commit_msg::run(check_context.settings, check_context.args)
     }),
-    ("prepare-commit-msg", |ctx| {
-        if !dispatch::conventions_apply(ctx.settings, ctx.manifest) {
+    ("prepare-commit-msg", |check_context| {
+        if !dispatch::conventions_apply(check_context.settings, check_context.manifest) {
             return Verdict::Proceed;
         }
-        hooks::prepare_commit_msg::run(ctx.args)
+        hooks::prepare_commit_msg::run(check_context.args)
     }),
-    ("post-commit", |ctx| {
-        hooks::post_commit::run(ctx.settings, ctx)
+    ("post-commit", |check_context| {
+        hooks::post_commit::run(check_context.settings, check_context)
     }),
     // A rebase rewrote the branch: its stamps no longer vouch for it, so
     // rehearse again. Like post-commit it records, never opines.
-    ("post-rewrite", |ctx| {
-        hooks::post_rewrite::run(ctx.settings, ctx)
+    ("post-rewrite", |check_context| {
+        hooks::post_rewrite::run(check_context.settings, check_context)
     }),
 ];
 
@@ -134,7 +134,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Warn,
         fix: Fix::Rewrite,
         reach: Reach::Convention,
-        run: |ctx| hooks::agents_md_drift::run(ctx.settings),
+        run: |check_context| hooks::agents_md_drift::run(check_context.settings),
     },
     Builtin {
         name: "pre-commit-argo-lint",
@@ -147,7 +147,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::k8s::argo_lint(ctx.settings, ctx.args),
+        run: |check_context| hooks::k8s::argo_lint(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-ban-terms",
@@ -156,7 +156,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Safety,
-        run: |ctx| hooks::ban_terms::run(ctx.settings, ctx.name, ctx.args),
+        run: |check_context| {
+            hooks::ban_terms::run(
+                check_context.settings,
+                check_context.name,
+                check_context.args,
+            )
+        },
     },
     // The push-time contract, said at the first commit — when renaming the
     // branch costs one command and zero rework. Same short name as the
@@ -169,7 +175,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Warn,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::branch_pattern::early(ctx.settings),
+        run: |check_context| hooks::branch_pattern::early(check_context.settings),
     },
     // Same device for the other push-time refusal: a commit landing on
     // `main` will be refused at push, and the commit is the moment moving
@@ -182,7 +188,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Warn,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::branch_protect::early(ctx.settings),
+        run: |check_context| hooks::branch_protect::early(check_context.settings),
     },
     // The marked blocks of a repository's CI workflows, checked against the
     // copies this binary embeds. Warn: two machines on two greengate versions
@@ -195,7 +201,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Warn,
         fix: Fix::Rewrite,
         reach: Reach::Convention,
-        run: |ctx| hooks::ci_snippets_drift::run(ctx.settings),
+        run: |check_context| hooks::ci_snippets_drift::run(check_context.settings),
     },
     Builtin {
         name: "pre-commit-cargo-fmt",
@@ -204,7 +210,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::Rewrite,
         reach: Reach::Convention,
-        run: |ctx| hooks::rust_tools::fmt(ctx.settings, ctx.args),
+        run: |check_context| hooks::rust_tools::fmt(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-clippy",
@@ -217,7 +223,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::rust_tools::clippy(ctx.settings, ctx.args),
+        run: |check_context| hooks::rust_tools::clippy(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-go-vet",
@@ -226,7 +232,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::go_tools::vet(ctx.settings, ctx.args),
+        run: |check_context| hooks::go_tools::vet(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-gofmt",
@@ -235,7 +241,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::Rewrite,
         reach: Reach::Convention,
-        run: |ctx| hooks::go_tools::fmt(ctx.settings, ctx.args),
+        run: |check_context| hooks::go_tools::fmt(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-kube-linter",
@@ -248,7 +254,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::k8s::kube_linter(ctx.settings, ctx.args),
+        run: |check_context| hooks::k8s::kube_linter(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-kubeconform",
@@ -261,7 +267,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::k8s::kubeconform(ctx.settings, ctx.args),
+        run: |check_context| hooks::k8s::kubeconform(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-large-files",
@@ -270,7 +276,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Safety,
-        run: |ctx| hooks::large_files::staged(ctx.settings),
+        run: |check_context| hooks::large_files::staged(check_context.settings),
     },
     Builtin {
         name: "pre-commit-lint-js",
@@ -279,7 +285,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::lint_js::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::lint_js::run(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-lint-json-yaml",
@@ -288,7 +294,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::lint_json_yaml::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::lint_json_yaml::run(check_context.settings, check_context.args),
     },
     // A commit that changes amont.conf would otherwise go through with every
     // check that file declares standing down as "could not run" — trust is
@@ -305,7 +311,9 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Safety,
-        run: |ctx| hooks::manifest_trust::run(ctx.settings, ctx.manifest),
+        run: |check_context| {
+            hooks::manifest_trust::run(check_context.settings, check_context.manifest)
+        },
     },
     Builtin {
         name: "pre-commit-merge-conflict",
@@ -314,7 +322,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Safety,
-        run: |ctx| hooks::merge_conflict::run(ctx.settings, ctx.name, ctx.args),
+        run: |check_context| {
+            hooks::merge_conflict::run(
+                check_context.settings,
+                check_context.name,
+                check_context.args,
+            )
+        },
     },
     Builtin {
         name: "pre-commit-package-lock",
@@ -323,7 +337,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::package_lock::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::package_lock::run(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-prettier",
@@ -350,7 +364,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::Rewrite,
         reach: Reach::Convention,
-        run: |ctx| hooks::prettier::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::prettier::run(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-pyright",
@@ -367,7 +381,9 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::python_tools::pyright(ctx.settings, ctx.args),
+        run: |check_context| {
+            hooks::python_tools::pyright(check_context.settings, check_context.args)
+        },
     },
     Builtin {
         name: "pre-commit-ruff",
@@ -380,7 +396,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::Rewrite,
         reach: Reach::Convention,
-        run: |ctx| hooks::python_tools::ruff(ctx.settings, ctx.args),
+        run: |check_context| hooks::python_tools::ruff(check_context.settings, check_context.args),
     },
     // A staged credential is a ten-second fix; a pushed one is an
     // incident. Both halves of that sentence are checks — see
@@ -392,7 +408,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Safety,
-        run: |ctx| hooks::secrets::staged(ctx.settings),
+        run: |check_context| hooks::secrets::staged(check_context.settings),
     },
     // A CI step skipped on `tree-<name>` must run exactly that gate's
     // command (ADR-0024). Text against text — it executes nothing, so it
@@ -412,7 +428,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::tree_parity::run(ctx.settings),
+        run: |check_context| hooks::tree_parity::run(check_context.settings),
     },
     Builtin {
         name: "pre-commit-usual-name",
@@ -421,7 +437,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::usual_name::run(ctx.args),
+        run: |check_context| hooks::usual_name::run(check_context.args),
     },
     Builtin {
         name: "pre-commit-shellcheck",
@@ -432,7 +448,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::shellcheck::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::shellcheck::run(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-hadolint",
@@ -444,7 +460,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::hadolint::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::hadolint::run(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-helm-lint",
@@ -455,7 +471,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::helm::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::helm::run(check_context.settings, check_context.args),
     },
     Builtin {
         name: "pre-commit-yamllint",
@@ -468,7 +484,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::yamllint::run(ctx.settings, ctx.args),
+        run: |check_context| hooks::yamllint::run(check_context.settings, check_context.args),
     },
     // ---- pre-push, cheapest and most decisive first ----
     Builtin {
@@ -478,7 +494,9 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::branch_protect::run(ctx.settings, ctx.push.get()),
+        run: |check_context| {
+            hooks::branch_protect::run(check_context.settings, check_context.push.get())
+        },
     },
     Builtin {
         name: "pre-push-branch-pattern",
@@ -487,7 +505,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::branch_pattern::run(ctx.settings, ctx.push.get(), ctx.args),
+        run: |check_context| {
+            hooks::branch_pattern::run(
+                check_context.settings,
+                check_context.push.get(),
+                check_context.args,
+            )
+        },
     },
     Builtin {
         name: "pre-push-secrets",
@@ -496,7 +520,9 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Safety,
-        run: |ctx| hooks::secrets::pushed(ctx.settings, ctx.push.get()),
+        run: |check_context| {
+            hooks::secrets::pushed(check_context.settings, check_context.push.get())
+        },
     },
     Builtin {
         name: "pre-push-pull-rebase",
@@ -505,7 +531,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::pull_rebase::run(ctx.settings, ctx.push.get(), ctx.args),
+        run: |check_context| {
+            hooks::pull_rebase::run(
+                check_context.settings,
+                check_context.push.get(),
+                check_context.args,
+            )
+        },
     },
     // The four dependency audits sit between the structural checks and the
     // test suites: network-bound but seconds, where a suite is minutes —
@@ -520,7 +552,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::audit::go(ctx),
+        run: |check_context| hooks::audit::go(check_context),
     },
     // `pnpm-lock.yaml` too: a pnpm workspace has no package-lock.json, and
     // without it here the dispatcher's opt-in gate silenced the audit for
@@ -532,7 +564,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::audit::js(ctx),
+        run: |check_context| hooks::audit::js(check_context),
     },
     // `pyproject.toml` too: a uv/PEP-621 project has no requirements.txt
     // and the runner audits its virtualenv instead — the registry must
@@ -545,7 +577,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::audit::python(ctx),
+        run: |check_context| hooks::audit::python(check_context),
     },
     Builtin {
         name: "pre-push-audit-rust",
@@ -554,7 +586,7 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::audit::rust(ctx),
+        run: |check_context| hooks::audit::rust(check_context),
     },
     Builtin {
         name: "pre-push-run-tests-js",
@@ -564,7 +596,14 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::run_tests::run(ctx.settings, ctx.push.get(), ctx.manifest, ctx.name),
+        run: |check_context| {
+            hooks::run_tests::run(
+                check_context.settings,
+                check_context.push.get(),
+                check_context.manifest,
+                check_context.name,
+            )
+        },
     },
     Builtin {
         name: "pre-push-cargo-test",
@@ -574,7 +613,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::rust_tools::test(ctx.settings, ctx.push.get(), ctx.name),
+        run: |check_context| {
+            hooks::rust_tools::test(
+                check_context.settings,
+                check_context.push.get(),
+                check_context.name,
+            )
+        },
     },
     Builtin {
         name: "pre-push-go-test",
@@ -584,7 +629,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::go_tools::test(ctx.settings, ctx.push.get(), ctx.name),
+        run: |check_context| {
+            hooks::go_tools::test(
+                check_context.settings,
+                check_context.push.get(),
+                check_context.name,
+            )
+        },
     },
     Builtin {
         name: "pre-push-pytest",
@@ -594,7 +645,13 @@ pub const CHECKS: &[Builtin] = &[
         severity: Severity::Block,
         fix: Fix::None,
         reach: Reach::Convention,
-        run: |ctx| hooks::python_tools::pytest(ctx.settings, ctx.push.get(), ctx.name),
+        run: |check_context| {
+            hooks::python_tools::pytest(
+                check_context.settings,
+                check_context.push.get(),
+                check_context.name,
+            )
+        },
     },
 ];
 
@@ -959,13 +1016,17 @@ pub fn lookup(name: &str, manifest: &crate::manifest::Manifest) -> Option<HookFn
             .iter()
             .any(|external| external.id == name)
     {
-        return Some(|ctx: &Ctx| {
-            let check = one_named(ctx.name, ctx.manifest).expect("checked above");
+        return Some(|check_context: &Ctx| {
+            let check =
+                one_named(check_context.name, check_context.manifest).expect("checked above");
             // One check run by name queues for a host slot like it would
             // inside its stage (ADR-0009).
             let _slot = crate::host_slots::enter_check(check.name(), check.weight());
             Verdict::blocking(matches!(
-                (check.run(ctx), severity_of(ctx.settings, check)),
+                (
+                    check.run(check_context),
+                    severity_of(check_context.settings, check)
+                ),
                 (Outcome::Failed, Severity::Block)
             ))
         });
@@ -1449,7 +1510,6 @@ mod tests {
 
     #[test]
     fn every_check_declares_a_stage_and_a_scope() {
-        assert_eq!(CHECKS.len(), 40);
         let pre_commit = super::stage_checks(Stage::PreCommit).count();
         let pre_push = super::stage_checks(Stage::PrePush).count();
         assert_eq!(

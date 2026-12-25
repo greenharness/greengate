@@ -85,8 +85,14 @@ fn a_small_commit_stays_inside_the_git_spawn_budget() {
     // which skips the read. The wave ledger writes nothing here (no Heavy
     // check reaches a `.txt` change), so it asks git for nothing; a ledger
     // `rev-parse` would make it 28 and fail this budget.
+    // 27 -> 29 (ban-terms, f69): the Go `t.Skip` and the Rust skip-and-return
+    // terms each add one `git diff -G` prefilter, one spawn per term, so the
+    // seven terms became nine. This is the cost of two terms.
+    // holds-until: terms sharing a language share one `git diff -G`
+    // prefilter (one spawn per language, not per term); the budget then
+    // returns to 27.
     assert!(
-        spawns <= 27,
+        spawns <= 29,
         "a one-file commit spawned git {spawns} times — the per-stage snapshot \
          (staged_files/repo_root caching) has regressed, or a check grew its \
          own git habit; raise this budget only with a reason written here"

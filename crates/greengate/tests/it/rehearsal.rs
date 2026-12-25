@@ -504,7 +504,15 @@ fn a_rehearsal_journals_the_source_worktrees_canonical_path() {
         return;
     }
     let r = Repo::new();
-    r.stage("gate.js", "process.exit(0);\n");
+    // The gate runs under the held slot: it reads `slots --json` from there,
+    // so the holder's `repo` is observed while the slot is held.
+    r.stage(
+        "gate.js",
+        "const { spawnSync } = require('child_process');\n\
+         const o = spawnSync(process.env.PROBE_AMONT, ['slots', '--json'], { encoding: 'utf8' });\n\
+         require('fs').writeFileSync(process.env.PROBE_OUT, o.stdout || String(o.error || o.stderr));\n\
+         process.exit(0);\n",
+    );
     r.stage("a.txt", "seed\n");
     r.commit("chore: base");
     let base = head(&r);
@@ -527,6 +535,7 @@ fn a_rehearsal_journals_the_source_worktrees_canonical_path() {
     std::fs::set_permissions(&slots, std::fs::Permissions::from_mode(0o700)).unwrap();
     let link = scratch.join("link");
     std::os::unix::fs::symlink(&r.dir, &link).unwrap();
+    let held_view = scratch.join("slots-while-held.json");
 
     let mut cmd = crate::common::amont_cmd();
     cmd.arg("rehearse")
@@ -536,7 +545,9 @@ fn a_rehearsal_journals_the_source_worktrees_canonical_path() {
     Repo::strip_git_env_impl(&mut cmd);
     cmd.env("GIT_CONFIG_GLOBAL", r.dir.join("fake-gitconfig"))
         .env("GREENHARNESS_SLOT_DIR", &slots)
-        .env("GREENGATE_HOST_SLOTS", "1");
+        .env("GREENGATE_HOST_SLOTS", "1")
+        .env("PROBE_AMONT", env!("CARGO_BIN_EXE_greengate"))
+        .env("PROBE_OUT", &held_view);
     let out = cmd.output().expect("run amont rehearse");
     let said = format!(
         "{}{}",
@@ -558,6 +569,19 @@ fn a_rehearsal_journals_the_source_worktrees_canonical_path() {
     for row in rows {
         assert!(row.contains(&want), "want {want} in {row}");
     }
+
+    // While the slot was held, `slots --json` named the same canonical path
+    // as the holder's `repo`, not the symlink the rehearsal was started from.
+    let held = std::fs::read_to_string(&held_view).unwrap_or_default();
+    assert!(
+        held.contains("\"held\":1"),
+        "the gate saw a held slot: {held}"
+    );
+    assert!(held.contains(&want), "want {want} in the held view: {held}");
+    assert!(
+        !held.contains(&link.display().to_string()),
+        "the symlink path is not the holder's repo: {held}"
+    );
     let _ = std::fs::remove_dir_all(&scratch); // best-effort: scratch under the temp dir
 }
 

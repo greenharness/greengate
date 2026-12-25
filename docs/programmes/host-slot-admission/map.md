@@ -1,5 +1,5 @@
 +++
-status = "approved"
+status = "done"
 approved = "2026-12-13"
 +++
 # Host slots: a fair, measured queue
@@ -80,6 +80,10 @@ ahead, with a reason that is journalled. All of this is shown on one workday of
 - [A grant at once after an overrun spends no admission budget](t40-relais-cumulative-admission-budget.md): relais v0.108.0 (#847). The worker launch's wait starts at its first `Queued` (`LazyWait`), so a grant at once charges nothing; the coordinator queue's own exhaustion and the stall window are unchanged. The 7-day count is [t43](t43-count-relais-exhausted-after-0-108.md); the pre-`Queued` time is [t44](t44-relais-launch-pre-queued-bound.md).
 - [relais's worker launch before a coordinator's first answer](t44-relais-launch-pre-queued-bound.md): evidence only (#732), no new bound. The time before the first `Queued` is one `gate.admit` call, capped by the coordinator client's 5 s `REQUEST_TIMEOUT`; a silent coordinator blocks the run `admission_unavailable` with nothing launched. Two low residuals common to every coordinator call (no connect timeout on a Linux Unix socket; the timeout is per `read`, not per line) are recorded in the ticket.
 
+- [Count `slot run` ceilings and detached runs after the detach release](t41-count-slot-run-after-detach.md): not met. On 2026-12-17, 9 foreground `slot run` ceilings had a grant in their wait (15 on 12-10) and 1 detached worker hit its 1800 s ceiling at `1 ahead` in a moving line. Callers answer a 90 s ceiling with `now` (87 `slot run now` rows in a day, 15 detached runs in 7 days), so they must be pointed at `--detach` (greenbelay follow-ups t74); a detached worker should end on t02's stalled-line rule with a 3600 s ceiling (follow-ups f70). The line is load-bound: 137 of 149 wait ends were the load test.
+- [Count relais's exhausted admission waits a week after v0.108.0](t43-count-relais-exhausted-after-0-108.md): holds (#774). 1 `admission_wait_exhausted` run in the 7 days after the install (baseline 2), class `host_slot`, with 8 overruns charged to the total only; it ended on a 1800 s stall at position 0 after the line moved for about 1.7 h, which is t33's stall rule, not a moving line spending the budget. Four runs on 2026-12-19 ended because the host slot line could not be read (ENOENT): [t45](t45-relais-slot-line-vanishes.md).
+- [relais ends a run when the host slot line vanishes](t45-relais-slot-line-vanishes.md): the remover of `/tmp/greenharness-slots-501` is unidentified; relais rejoins the line up to 5 times per wait, and the `greenharness-slots` crate's `Waiter` remakes a vanished `queue/` and rejoins at the back (greengate #776), so hooks and `slot run` keep waiting too.
+
 ## Handoff
 
 2026-12-14 CET, drained: nothing runs and nothing is ready.
@@ -90,21 +94,52 @@ closed; admission, the stall rules, reordering, the held marker, the relais
 setup lease and the rehearsal's snapshot-prepare slot all ship and are
 installed.
 
-Held, with reasons: two week-after counts, both due 2026-12-18 because each
-needs seven days of `waits.jsonl` after its install.
+2026-12-18: t41 closed (not met; follow-ups f70 here and greenbelay t74).
 
-- t41-count-slot-run-after-detach: counts `slot run` rows a week after the
-  detach fix (greengate 6.16.0, installed 2026-12-11).
+2026-12-19, drained: nothing runs and nothing is ready. Every ticket is closed
+except t43, which is open, not ready, and past its due date (2026-12-18).
+
+Held, with reasons: one week-after count. It needs seven days of relais run
+events after its install (relais v0.108.0, installed 2026-12-11), and the
+drain did not dispatch it. Its answer is still owed: the count, the one line
+per remaining exhausted run with its `waiting_for_slot` class, and a verdict
+on relais against the Destination.
+
 - t43-count-relais-exhausted-after-0-108: counts relais
   `admission_wait_exhausted` blocks a week after relais v0.108.0 (installed
   2026-12-11).
 
-The map stays `approved`; it closes when both counts are filed. Two follow-ups
+The map stays `approved`; it closes when t43 is filed. No follow-ups were filed
+on this drain.
+
+2026-12-19: t43 closed (#774): the fix holds for relais. Filed t45, the host
+slot line vanishing under four waiting runs at 00:13Z; the map stays
+`approved` until t45 closes.
+
+- t45-relais-slot-line-vanishes: open, afk, repo relais.
+
+2026-12-19, drained again: nothing runs and nothing is ready. Every ticket is
+closed except t45, which is open and not ready, and the drain did not dispatch
+it. Done since the last drain: t43 closed (#774; the fix holds for relais) and
+t45 filed.
+
+Held, with reasons: t45 owes the cause of the host slot line directory
+vanishing at 2026-12-19 00:13Z under four waiting relais runs (what removed
+`/tmp/greenharness-slots-501`), and a relais fix (retry or recreate the line)
+or a fix of the remover. No machine step is left unfiled and no hitl ticket
+is needed. The map stays `approved` until t45 closes.
+
+Two follow-ups
 outside the Destination went to the decisions follow-ups programme (npm's
 publish step reads a Sigstore 500 as a lost version; a worktree sweep removed
 a live ticket's worktree). `waits.jsonl` lives under
 `~/.local/state/greenharness-slots/` now; the tickets that still name
 `/tmp/greenharness-slots-501/waits.jsonl` mean that file.
+
+2026-12-20: t45 closed (#776): the remover stays unidentified; the line is
+rejoined by relais and by the crate. Every ticket is closed and the map is
+`done`. relais picks up the crate fix on its next routine dependency bump; it
+already has its own rejoin, so no ticket is filed.
 
 Steps left to the person: none.
 
@@ -119,6 +154,8 @@ Steps left to the person: none.
 - Whether the hook rows in `waits.jsonl` (`host_slots.rs`) should carry `why`
   as `slot run` timeout rows do since t39; they do not yet.
 
+- Whether `now` runs should count toward the admission load term, or be
+  capped: they rose 4.4x by 12-17 and load refuses 92% of wait ends (t41).
 - Whether outside load the queue does not own (many agent sessions, swap
   pressure) needs its own defence beyond the load test, such as memory pressure
   as an admission input.

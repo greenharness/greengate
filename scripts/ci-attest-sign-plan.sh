@@ -10,6 +10,11 @@
 # written by a job that ran the pull request's code: nothing here executes
 # them, and a field that does not match is a gate that is not signed.
 #
+# REUSED_LINUX, REUSED_MACOS and REUSED_WINDOWS (space-separated) are the
+# gates main reused from the merged pull request's run (decisions ADR-0110):
+# each is signed beside the results, only on the platform declared for it
+# here, once, with or without a results directory.
+#
 # Writes `linux`, `macos` and `windows` (space-separated gate lists, one sign
 # call per platform) to $GITHUB_OUTPUT, stdout when it is unset. Exit 0 always
 # once it could read git: nothing to sign is not an error.
@@ -25,7 +30,7 @@ tree=$(git rev-parse 'HEAD^{tree}')
 expected() {
   case $1 in
     ci-rust | ci-msrv | ci-deps | ci-hooks-ubuntu | ci-load-ubuntu) echo x86_64-linux ;;
-    ci-hooks-macos | ci-load-macos) echo aarch64-macos ;;
+    ci-hooks-macos | ci-load-macos) echo x86_64-macos ;;
     ci-windows-test) echo x86_64-windows ;;
     *) return 1 ;;
   esac
@@ -46,8 +51,7 @@ if [ -d "$dir" ]; then
     # The gate a file names must be the one its artifact is named for: one
     # artifact per gate, in a directory of its own (no merge-multiple), so a
     # result cannot claim a gate its artifact does not carry.
-    if [ "$(basename "$f")" != "attest-result-$gate.json" ] \
-      || [ "$(basename "$(dirname "$f")")" != "attest-result-$gate" ]; then
+    if [ "$f" != "$dir/attest-result-$gate/attest-result-$gate.json" ]; then
       echo "ci-attest-sign-plan: $f: names gate $gate but is not artifact attest-result-$gate, ignored"
       continue
     fi
@@ -64,12 +68,32 @@ if [ -d "$dir" ]; then
       echo "ci-attest-sign-plan: $gate: signing for $want"
       case $want in
         x86_64-linux) linux="$linux $gate" ;;
-        aarch64-macos) macos="$macos $gate" ;;
+        x86_64-macos) macos="$macos $gate" ;;
         x86_64-windows) windows="$windows $gate" ;;
       esac
     fi
   done
 fi
+
+# reused <platform> <gates>: add each gate declared on that platform.
+reused() {
+  for gate in $2; do
+    if ! want=$(expected "$gate") || [ "$want" != "$1" ]; then
+      echo "ci-attest-sign-plan: $gate: reused, but not a gate of $1, not signed"
+      continue
+    fi
+    case $1 in
+      x86_64-linux) case "$linux " in *" $gate "*) continue ;; esac; linux="$linux $gate" ;;
+      x86_64-macos) case "$macos " in *" $gate "*) continue ;; esac; macos="$macos $gate" ;;
+      x86_64-windows) case "$windows " in *" $gate "*) continue ;; esac; windows="$windows $gate" ;;
+    esac
+    echo "ci-attest-sign-plan: $gate: reused from the pull request's run, signing for $1"
+  done
+}
+set -f # the lists are split on blanks, never globbed
+reused x86_64-linux "${REUSED_LINUX:-}"
+reused x86_64-macos "${REUSED_MACOS:-}"
+reused x86_64-windows "${REUSED_WINDOWS:-}"
 
 {
   echo "linux=${linux# }"

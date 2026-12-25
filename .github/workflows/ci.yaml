@@ -33,6 +33,16 @@ on:
 # tree it is itself standing on. `make attest-inputs` (run in `verify`, never
 # skipped) proves the declaration covers every tracked file, because an
 # undeclared new file changes no fingerprint and would otherwise skip silently.
+#
+# WHAT A PULL REQUEST ALREADY RAN (decisions ADR-0110). Each leg ends by
+# recording the gate it passed (`reuse/` `mode: record`). On the push to main
+# `verify` reads that record for every gate no signature covers, so a leg that
+# passed on the same tree does not run again and `sign` signs it. The fallback
+# for a signature that is missing: `sign` waits for every leg, a record does
+# not. To stop it, after a red main on a reused gate:
+# `gh variable set CI_PR_PROOF_REUSE --body off` (docs/ci.md). The label
+# `no-pr-sign` leaves a pull request unsigned: it only removes trust. Set it
+# when opening: removing it later signs nothing until the next push.
 # Trust: whoever can push a branch here can edit this file and the signers,
 # exactly as with write access; a fork PR verifies but cannot sign.
 
@@ -60,7 +70,7 @@ jobs:
     name: excerpt fixtures match amont-agent's
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The quiet excerpt is duplicated in greenbelay (a shared crate for one
       # function would couple more than it saves), so the two copies are held
@@ -97,7 +107,7 @@ jobs:
     name: architecture decisions resolve
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The local gate reports a GAP rather than blocking when the binary is
       # absent, which is correct — a command that never ran has judged nothing.
@@ -164,8 +174,19 @@ jobs:
   verify:
     name: attestations
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Above the sum of the eight `reuse` steps' timeouts: a forge API that
+    # hangs must cost the reuse, never the legs.
+    timeout-minutes: 30
+    # What `reuse` reads: the merged pull request and its check runs.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
+      reused_linux: ${{ steps.plan.outputs.reused_linux }}
+      reused_macos: ${{ steps.plan.outputs.reused_macos }}
+      reused_windows: ${{ steps.plan.outputs.reused_windows }}
       rust_covered: ${{ steps.plan.outputs.rust_covered }}
       msrv_covered: ${{ steps.plan.outputs.msrv_covered }}
       deps_covered: ${{ steps.plan.outputs.deps_covered }}
@@ -176,11 +197,11 @@ jobs:
       load_matrix: ${{ steps.plan.outputs.load_matrix }}
       load_any: ${{ steps.plan.outputs.load_any }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The pull request's base must be reachable to say what it changed.
           fetch-depth: 0
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -203,7 +224,7 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
         uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
         with:
-          platform: aarch64-macos
+          platform: x86_64-macos
       - id: windows
         if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
         uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
@@ -221,9 +242,106 @@ jobs:
           out=$(./scripts/ci-platform-touched.sh "$BASE")
           printf '%s\n' "$out"
           echo "touched=$(printf '%s\n' "$out" | tail -n 1)" >> "$GITHUB_OUTPUT"
+      # What the merged pull request already passed on this very tree, read for
+      # each gate no signature covers (ADR-0110). Push to main only. Fail-open:
+      # a step that errors or times out leaves its outputs empty, and the leg
+      # runs. The `job` is the leg's check-run name and the `gates` line is the
+      # one the leg records, byte for byte (a test holds both).
+      - id: reuse_rust
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-rust') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: rust
+          platform: x86_64-linux
+          gates: ci-rust=make lint
+      - id: reuse_msrv
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-msrv') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: msrv (the commit path builds on 1.74)
+          platform: x86_64-linux
+          gates: ci-msrv=cargo +1.74.0 check -p greengate -p greengate-runtime
+      - id: reuse_deps
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-deps') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: hook binary has no external dependencies
+          platform: x86_64-linux
+          gates: ci-deps=./scripts/check-no-deps.sh
+      - id: reuse_windows
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.windows.outputs.gates || '[]'), 'ci-windows-test') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: windows
+          platform: x86_64-windows
+          gates: ci-windows-test=cargo test -- --show-output
+      - id: reuse_hooks_ubuntu
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-hooks-ubuntu') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: hooks (ubuntu-latest)
+          platform: x86_64-linux
+          gates: ci-hooks-ubuntu=make test
+      - id: reuse_hooks_macos
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.macos.outputs.gates || '[]'), 'ci-hooks-macos') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: hooks (macos-15-intel)
+          platform: x86_64-macos
+          gates: ci-hooks-macos=make test
+      - id: reuse_load_ubuntu
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.linux.outputs.gates || '[]'), 'ci-load-ubuntu') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: load (ubuntu-latest)
+          platform: x86_64-linux
+          gates: ci-load-ubuntu=make test-load
+      - id: reuse_load_macos
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_PR_PROOF_REUSE != 'off' && !contains(fromJSON(steps.macos.outputs.gates || '[]'), 'ci-load-macos') }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          workflow: .github/workflows/ci.yaml
+          job: load (macos-15-intel)
+          platform: x86_64-macos
+          gates: ci-load-macos=make test-load
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
+          REUSE_SWITCH: ${{ vars.CI_PR_PROOF_REUSE }}
+          REUSED_LINUX: ${{ steps.reuse_rust.outputs.gates }} ${{ steps.reuse_msrv.outputs.gates }} ${{ steps.reuse_deps.outputs.gates }} ${{ steps.reuse_hooks_ubuntu.outputs.gates }} ${{ steps.reuse_load_ubuntu.outputs.gates }}
+          REUSED_MACOS: ${{ steps.reuse_hooks_macos.outputs.gates }} ${{ steps.reuse_load_macos.outputs.gates }}
+          REUSED_WINDOWS: ${{ steps.reuse_windows.outputs.gates }}
+          WHY_CI_RUST: ${{ steps.reuse_rust.outputs.summary }}
+          WHY_CI_MSRV: ${{ steps.reuse_msrv.outputs.summary }}
+          WHY_CI_DEPS: ${{ steps.reuse_deps.outputs.summary }}
+          WHY_CI_WINDOWS_TEST: ${{ steps.reuse_windows.outputs.summary }}
+          WHY_CI_HOOKS_UBUNTU: ${{ steps.reuse_hooks_ubuntu.outputs.summary }}
+          WHY_CI_HOOKS_MACOS: ${{ steps.reuse_hooks_macos.outputs.summary }}
+          WHY_CI_LOAD_UBUNTU: ${{ steps.reuse_load_ubuntu.outputs.summary }}
+          WHY_CI_LOAD_MACOS: ${{ steps.reuse_load_macos.outputs.summary }}
           LINUX: ${{ steps.linux.outputs.gates }}
           MACOS: ${{ steps.macos.outputs.gates }}
           WINDOWS: ${{ steps.windows.outputs.gates }}
@@ -237,7 +355,7 @@ jobs:
     if: ${{ needs.verify.outputs.deps_covered != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Supply chain: this binary runs on every commit with the developer's
       # credentials, so every transitive crate is code running in that
       # position. A dependency reaches the commit path through
@@ -264,11 +382,19 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ci-deps
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-deps
           path: ${{ runner.temp }}/attest-result-ci-deps.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-linux
+          gates: ci-deps=./scripts/check-no-deps.sh
 
   rust:
     name: rust
@@ -277,8 +403,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -303,6 +429,8 @@ jobs:
         run: cargo doc --no-deps --workspace
       - run: python3 scripts/test_bump_tap.py
       - run: python3 -I scripts/test_release_manifest.py
+      - run: python3 -I scripts/test_check_release_versions.py
+      - run: python3 -I scripts/check-release-versions.py
       - run: python3 -I scripts/test_release_order.py
       - run: sh scripts/test_publish_crates.sh
       - run: sh scripts/test_publish_npm.sh
@@ -318,11 +446,19 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ci-rust
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-rust
           path: ${{ runner.temp }}/attest-result-ci-rust.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-linux
+          gates: ci-rust=make lint
 
 
   # The floor `rust-version` claims, compiled against.
@@ -348,7 +484,7 @@ jobs:
       # Keep in step with [workspace.package] rust-version in Cargo.toml.
       MSRV: "1.74.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$MSRV" --profile minimal --no-self-update
       - name: cargo +MSRV check (greengate, greengate-runtime)
         run: |
@@ -377,11 +513,19 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ci-msrv
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-msrv
           path: ${{ runner.temp }}/attest-result-ci-msrv.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-linux
+          gates: ci-msrv=cargo +1.74.0 check -p greengate -p greengate-runtime
 
 
   # The workspace's one dependency tree, watched.
@@ -408,8 +552,8 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -504,7 +648,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: The shims parse as POSIX sh
         run: |
@@ -560,8 +704,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -589,7 +733,7 @@ jobs:
         if: ${{ steps.cargotest.outcome == 'success' }}
         run: ./scripts/ci-attest-result.sh ci-windows-test
       - if: ${{ steps.cargotest.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-ci-windows-test
           path: ${{ runner.temp }}/attest-result-ci-windows-test.json
@@ -775,6 +919,16 @@ jobs:
             || { echo "::error::commit did not happen"; exit 1; }
           echo "windows unbaked-shim OK"
 
+      # Last: the record `verify` reads on main (ADR-0110). Only when the suite
+      # ran and passed here, and every later step did too.
+      - if: ${{ steps.cargotest.outcome == 'success' }}
+        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: x86_64-windows
+          gates: ci-windows-test=cargo test -- --show-output
+
   test:
     name: hooks (${{ matrix.os }})
     # Only the legs `verify` found uncovered. A job-level `if` cannot see the
@@ -787,13 +941,14 @@ jobs:
     needs: verify
     if: ${{ needs.verify.outputs.test_any == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Intel macOS runners take about 1.7 times as long as the arm64 ones did.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.verify.outputs.test_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # WHAT IS INSTALLED HERE, AND WHY EACH ONE.
       #
@@ -816,9 +971,63 @@ jobs:
       # and reported success. The Rust ports use `git ls-files` and native
       # matching, so the guard added for that (#13) retired with the shell it
       # protected.
-      - name: Install ruff (macOS)
+      # macOS takes every tool from PyPI or its own release, never Homebrew:
+      # Homebrew no longer supports Intel, and `brew install ruff` alone ran
+      # past this job's limit (2026-12-24). Same pins as the Linux steps
+      # below, but for hadolint; shellcheck and helm come with the Linux image,
+      # so only this step names a version for them.
+      - name: Install the linters and k8s tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ruff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pipx install ruff
+          pipx install uv
+          pipx install yamllint
+          bin="$HOME/.local/bin"
+          dl="$RUNNER_TEMP/tools"
+          mkdir -p "$bin" "$dl"
+          # gh_dl <tag> <owner/repo> <asset>: three attempts, into $dl/<asset>.
+          gh_dl() {
+            local attempt
+            for attempt in 1 2 3; do
+              gh release download "$1" --repo "$2" --pattern "$3" -O "$dl/$3" --clobber && return 0
+              sleep $((attempt * 5))
+            done
+            echo "::error::could not download $3 from $2 $1"
+            return 1
+          }
+          # Not the Linux pin: v2.12.0's Mac binary crashes on current macOS.
+          gh_dl v2.14.0 hadolint/hadolint hadolint-macos-x86_64
+          install -m 0755 "$dl/hadolint-macos-x86_64" "$bin/hadolint"
+          gh_dl v4.44.6 mikefarah/yq yq_darwin_amd64
+          install -m 0755 "$dl/yq_darwin_amd64" "$bin/yq"
+          gh_dl v0.10.0 koalaman/shellcheck shellcheck-v0.10.0.darwin.x86_64.tar.xz
+          tar xf "$dl/shellcheck-v0.10.0.darwin.x86_64.tar.xz" -C "$dl"
+          install -m 0755 "$dl/shellcheck-v0.10.0/shellcheck" "$bin/shellcheck"
+          gh_dl v0.7.2 stackrox/kube-linter kube-linter-darwin.tar.gz
+          tar xf "$dl/kube-linter-darwin.tar.gz" -C "$bin" kube-linter
+          gh_dl v0.6.7 yannh/kubeconform kubeconform-darwin-amd64.tar.gz
+          tar xf "$dl/kubeconform-darwin-amd64.tar.gz" -C "$bin" kubeconform
+          gh_dl kustomize/v5.4.3 kubernetes-sigs/kustomize kustomize_v5.4.3_darwin_amd64.tar.gz
+          tar xf "$dl/kustomize_v5.4.3_darwin_amd64.tar.gz" -C "$bin" kustomize
+          curl -fsSL --retry 3 -o "$dl/helm.tar.gz" https://get.helm.sh/helm-v3.16.4-darwin-amd64.tar.gz
+          echo "8dc25671120a4af197afe7ad9041fb8e1dd71bc01e5ef73dba1139cbc9e9f44b  $dl/helm.tar.gz" | shasum -a 256 -c -
+          tar xf "$dl/helm.tar.gz" -C "$dl"
+          install -m 0755 "$dl/darwin-amd64/helm" "$bin/helm"
+          echo "$bin" >> "$GITHUB_PATH"
+          export PATH="$bin:$PATH"
+          ruff --version
+          uv --version
+          yamllint --version
+          shellcheck --version
+          helm version
+          hadolint --version
+          yq --version
+          kube-linter version
+          kubeconform -v
+          kustomize version
 
       - name: Install ruff (Linux)
         if: runner.os == 'Linux'
@@ -841,10 +1050,6 @@ jobs:
       # verdict, but they now measure it having traversed the uv branch and
       # rejected it — which is the first branch of that function and was
       # previously never taken here at all.
-      - name: Install uv (macOS)
-        if: runner.os == 'macOS'
-        run: brew install uv
-
       - name: Install uv (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -859,10 +1064,6 @@ jobs:
       # run in CI. Both assert real yamllint behaviour (a trailing-space finding
       # blocks; a `-weird.yaml` filename is still content-checked rather than
       # eaten by argparse), so they were pure decoration until now.
-      - name: Install yamllint (macOS)
-        if: runner.os == 'macOS'
-        run: brew install yamllint
-
       - name: Install yamllint (Linux)
         if: runner.os == 'Linux'
         run: pipx install yamllint
@@ -871,11 +1072,9 @@ jobs:
       #
       # That asymmetry is exactly what the reporter at the bottom exists to
       # catch: both suites passed on ubuntu and skipped silently on macOS, so
-      # half the matrix was proving nothing about either check. Linux needs no
-      # step; naming that here is cheaper than someone rediscovering it.
-      - name: Install shellcheck and helm (macOS)
-        if: runner.os == 'macOS'
-        run: brew install shellcheck helm
+      # half the matrix was proving nothing about either check. The macOS step
+      # above installs both. Linux needs no step; naming that here is cheaper
+      # than someone rediscovering it.
 
       # hadolint — the new `pre-commit-hadolint` cases would otherwise be
       # decoration, and the reporter at the bottom of this job FAILS rather
@@ -884,10 +1083,6 @@ jobs:
       # Pinned rather than `latest`, for the reason spelled out under yq: a
       # floating tag makes this job's behaviour change without a commit. There
       # is no apt package, so Linux takes the release binary directly.
-      - name: Install hadolint (macOS)
-        if: runner.os == 'macOS'
-        run: brew install hadolint
-
       - name: Install hadolint (Linux)
         if: runner.os == 'Linux'
         env:
@@ -925,14 +1120,10 @@ jobs:
       # differently. Installing the wrong one would make six cases in
       # linters.rs fail in a way that looks like a hook bug.
       #
-      # So: Homebrew's `yq` formula IS mikefarah's, and on Linux the release
-      # binary is fetched directly at a PINNED tag rather than through a distro
+      # So: the release binary is fetched directly at a PINNED tag, on both
+      # platforms (macOS in the step above), rather than through a distro
       # package (Ubuntu's `yq` is the Python one) or `latest` (which would make
       # this job's behaviour change without a commit).
-      - name: Install yq — mikefarah/yq (macOS)
-        if: runner.os == 'macOS'
-        run: brew install yq
-
       - name: Install yq — mikefarah/yq (Linux)
         if: runner.os == 'Linux'
         env:
@@ -1024,6 +1215,13 @@ jobs:
       - name: Install the tools the hooks drive
         run: npm i -g eslint prettier pyright pnpm
 
+      # The macOS image has npm 10, whose `install --dry-run --json` prints
+      # counts without the lists that snapshot_prep.rs reads, so the real-npm
+      # tests in snapshot_deps.rs fail. Same pin as release.yaml.
+      - name: Install npm 11 (macOS)
+        if: runner.os == 'macOS'
+        run: npm install -g npm@11.6.2 && npm --version
+
       # snapshotDeps reuse clones node_modules copy-on-write or refuses; it
       # never falls back to a plain copy (clone_dir). The runner's root is
       # ext4, which cannot clone, so every test that expects a reuse would see
@@ -1067,10 +1265,6 @@ jobs:
       # one tool over. kustomize rides along because the kubeconform check
       # requires both. Versions pinned: an upstream release must not be able
       # to change what this suite asserts.
-      - name: Install the k8s tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install kube-linter kubeconform kustomize
-
       - name: Install the k8s tools (Linux)
         if: runner.os == 'Linux'
         env:
@@ -1116,15 +1310,8 @@ jobs:
       # tee, not a second run: the skip check below reads this output rather
       # than paying for the whole suite twice. Depends on the workflow-level
       # `shell: bash` above for pipefail — see the comment there.
-      # The CPU sampler's smoke test (proctree::tests::the_platform_sees_a_
-      # burning_child_and_its_reaped_time) is the only test that catches reading
-      # macOS mach ticks as nanoseconds — and ticks EQUAL nanoseconds on Intel,
-      # so it only means something on Apple Silicon. Fail loudly if the macOS
-      # leg ever stops being arm64 rather than let that test pass vacuously.
-      - name: The macOS leg is Apple Silicon (mach ticks are not ns there)
-        if: runner.os == 'macOS'
-        run: test "$(uname -m)" = arm64
-
+      # The CPU sampler's smoke test proves nothing on Intel, where mach ticks
+      # equal nanoseconds: macos-arm64-weekly.yaml runs it on Apple Silicon.
       - name: make test
         run: make test 2>&1 | tee /tmp/hooks-test.log
 
@@ -1225,11 +1412,19 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ${{ matrix.gate }}
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-${{ matrix.gate }}
           path: ${{ runner.temp }}/attest-result-${{ matrix.gate }}.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: ${{ runner.os == 'macOS' && 'x86_64-macos' || 'x86_64-linux' }}
+          gates: ${{ matrix.gate }}=make test
 
   # The real-clock load scenarios no commit runs (ADR-0009, "leaning on CI"),
   # on both platforms the CPU sampler supports, as gates of their own
@@ -1240,13 +1435,13 @@ jobs:
     needs: verify
     if: ${{ needs.verify.outputs.load_any == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.verify.outputs.load_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Git identity for the throwaway test repos
         run: |
           git config --global user.email ci@example.com
@@ -1258,11 +1453,19 @@ jobs:
         if: ${{ success() }}
         run: ./scripts/ci-attest-result.sh ${{ matrix.gate }}
       - if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attest-result-${{ matrix.gate }}
           path: ${{ runner.temp }}/attest-result-${{ matrix.gate }}.json
           if-no-files-found: error
+      # Last: the record `verify` reads on main (ADR-0110). Only on success, so
+      # a failed gate is never recorded.
+      - uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        continue-on-error: true
+        with:
+          mode: record
+          platform: ${{ runner.os == 'macOS' && 'x86_64-macos' || 'x86_64-linux' }}
+          gates: ${{ matrix.gate }}=make test-load
 
   # The one job that holds the key. It never runs the test suite: it reads result
   # files, signs the ones that name THIS tree on the platform declared for the
@@ -1271,7 +1474,9 @@ jobs:
   # the scripts it runs come from the ref under test, and any job running that
   # code could upload an artifact under any name. Against a hostile pull
   # request the guarantee is the trust of write access (see the header comment).
-  # Never for a fork (no secret, read-only token) and never on `schedule`.
+  # Never for a fork (no secret, read-only token), never on `schedule`, and
+  # never for a pull request labelled `no-pr-sign`. A gate `verify` reused on
+  # main (ADR-0110) is signed here as if its leg had run.
   # `if: always()` so a job that failed does not stop the others' passes being
   # recorded; a failed job uploaded nothing, so nothing of its is signed.
   sign:
@@ -1281,20 +1486,64 @@ jobs:
       ${{ always() && needs.verify.result == 'success' &&
       (github.event_name == 'push' ||
       (github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository)) }}
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.labels.*.name, 'no-pr-sign'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Outside the checkout: the signer refuses a dirty tree.
-      - uses: actions/download-artifact@v4
+      # One step per gate, by exact name: the directory a result lands in is then
+      # ours, never the upload's. (With `pattern:`, a lone match unpacks with no
+      # directory at all.) A gate that did not run has no artifact: the step
+      # fails and is passed over.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          pattern: attest-result-*
-          path: ${{ runner.temp }}/attest-results
+          name: attest-result-ci-rust
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-msrv
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-msrv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-deps
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-deps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-hooks-ubuntu
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-hooks-ubuntu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-load-ubuntu
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-load-ubuntu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-hooks-macos
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-hooks-macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-load-macos
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-load-macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: attest-result-ci-windows-test
+          path: ${{ runner.temp }}/attest-results/attest-result-ci-windows-test
       - id: plan
+        env:
+          REUSED_LINUX: ${{ needs.verify.outputs.reused_linux }}
+          REUSED_MACOS: ${{ needs.verify.outputs.reused_macos }}
+          REUSED_WINDOWS: ${{ needs.verify.outputs.reused_windows }}
         run: ./scripts/ci-attest-sign-plan.sh "$RUNNER_TEMP/attest-results"
       # One block per platform: a payload names one, and the signer defaults to
       # its own runner's. The platform below is the one the plan validated.
@@ -1310,7 +1559,7 @@ jobs:
         with:
           key: ${{ secrets.ATTEST_SIGNING_KEY }}
           gates: ${{ steps.plan.outputs.macos }}
-          platform: aarch64-macos
+          platform: x86_64-macos
           producer: attest-sign-macos
       - if: ${{ steps.plan.outputs.windows != '' }}
         uses: greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0

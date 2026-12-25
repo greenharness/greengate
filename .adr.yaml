@@ -110,8 +110,18 @@ keys:
     description: How a check is named where a human or a config refers to it
   cli.land-verb:
     description: How a branch is pushed and the remote ref proven to have moved
+  cli.land-refuses-behind-base:
+    description: Whether land refuses a branch whose base moved past it, before the gates, and what the refusal names for a guard
   cli.ship-verb:
     description: How a pull request is waited on, merged pinned to the judged head, and the live checkout fast-forwarded
+  cli.ship-wait-contract:
+    description: How long `ship` waits, which exits end it, the re-run line, and the shape of its --json object, under the shared wait contract
+  cli.slot-run-wait-contract:
+    description: How long `slot run` waits for a slot, its exits, the re-run line, its --json object, and what it keeps from the shared wait contract
+  cli.land-wait-contract:
+    description: How long `land --wait` follows a detached land, which exits end it besides the land's own, the re-run line, and the shape of its --json object, under the shared wait contract
+  cli.ci-wait-verb:
+    description: How a CI run or a commit's checks are waited on under the shared wait contract, and the failing job named
   hooks.runner-stamps:
     description: How a runner other than the commit hook earns a gate stamp for a tree, and how a tree's stamps are queried
     scopes: [hook-binary]

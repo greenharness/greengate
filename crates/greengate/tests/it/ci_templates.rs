@@ -158,17 +158,17 @@ fn every_copy_of_the_snippets_is_identical() {
 /// The names each language's template marks, spelled out: the expected
 /// result is the plan's list, not read back from the templates.
 fn expected_names(lang: &str) -> std::collections::BTreeSet<String> {
-    let mut names = vec!["project mode", "pull-request mode", "main-tests labels"];
+    let mut names = vec![
+        "project mode",
+        "pull-request mode",
+        "main-tests labels",
+        "sign evidence",
+    ];
     match lang {
-        "js" => names.extend([
-            "failing tests js",
-            "release evidence",
-            "sign evidence",
-            "verified gate",
-        ]),
-        "rust" => names.push("failing tests rust"),
-        "go" => names.push("failing tests go"),
-        "python" => names.push("failing tests python"),
+        "js" => names.extend(["failing tests js", "release evidence", "verified gate"]),
+        "rust" => names.extend(["failing tests rust", "main note", "main verified"]),
+        "go" => names.extend(["failing tests go", "main note", "main verified"]),
+        "python" => names.extend(["failing tests python", "main note", "main verified"]),
         other => panic!("no language {other}"),
     }
     names.into_iter().map(str::to_string).collect()
@@ -225,7 +225,7 @@ fn the_templates_mark_exactly_the_known_names() {
         .iter()
         .map(|s| s.name.to_string())
         .collect();
-    assert_eq!(known.len(), 11);
+    assert_eq!(known.len(), 13);
     let deprecated = "red-main labels";
     assert!(known.contains(deprecated));
     let mut marked = std::collections::BTreeSet::new();
@@ -729,16 +729,21 @@ fn the_labels_follow_main_from_red_to_green() {
 /// The `rnd` release wiring, in both templates: a tag skips `js`, runs
 /// `evidence`, and keeps `audit`.
 #[test]
-fn an_rnd_tag_runs_evidence_and_audit_not_the_tests() {
+fn a_tag_in_either_mode_runs_evidence_and_audit_not_the_tests() {
     for forge in ["github", "forgejo"] {
         // A Windows checkout may carry CRLF line ends.
         let template_text = template(forge).replace("\r\n", "\n");
+        let from = template_text.find("  evidence:\n").unwrap();
+        let to = template_text.find("  audit:\n").unwrap();
+        assert_timeout_exceeds_wait(&format!("{forge}/js"), &template_text[from..to]);
         for want in [
-            "    if: needs.mode.outputs.full == 'true' && !(needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/'))\n",
-            "  evidence:\n    needs: mode\n    if: needs.mode.outputs.mode == 'rnd' && startsWith(github.ref, 'refs/tags/')\n",
+            "    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')\n",
+            "  evidence:\n    needs: mode\n    if: startsWith(github.ref, 'refs/tags/')\n",
             "    timeout-minutes: 50\n",
             "    permissions:\n      contents: read\n      statuses: read\n",
-            "          sha=$(gg_release_evidence 1800 30)\n          gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" 900 30\n",
+            "            sha=$(gg_release_evidence 1800 30)\n            note_wait=900\n",
+            "            sha=none\n            note_wait=2700 # no status wait came first: 45 min alone\n",
+            "          gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" \"$note_wait\" 30\n",
             "greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          principal: ci@main\n          platform: linux\n",
             "          gg_verified_gate \"$GATES\" \"$tree\"\n",
             "  audit:\n    needs: mode\n    if: needs.mode.outputs.full == 'true'\n",
@@ -1087,7 +1092,7 @@ fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
 }
 
 /// The comment that opens the job after `sign` in both templates.
-const AFTER_SIGN: &str = "\n  # `rnd` release";
+const AFTER_SIGN: &str = "\n  # Release, in either mode";
 
 /// The `sign` job of `forge`'s template, from its key to the next job.
 fn sign_job(forge: &str) -> String {
@@ -1108,7 +1113,7 @@ fn only_the_sign_job_holds_the_key_and_only_after_js_passed() {
     for forge in ["github", "forgejo"] {
         let job = sign_job(forge);
         for want in [
-            "  sign:\n    needs: [mode, js]\n    if: needs.mode.outputs.mode == 'rnd' && github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
+            "  sign:\n    needs: [mode, js]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
             "      contents: write # refs/notes/greensummit\n",
             "/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          key: ${{ secrets.ATTEST_SIGNING_KEY }}\n          gates: ci-main-js\n",
             "            pushed | already-present)\n",
@@ -1286,6 +1291,223 @@ fn only_a_verified_ci_main_js_ships_the_release() {
         if code == 1 {
             assert!(
                 stderr.contains("no verified ci-main-js on linux for tree abc1234"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// The longest wait of an `evidence` job: the numbers its `gg_main_note`
+/// call or `note_wait=` assignments carry, and for the JS `rnd` path the
+/// status wait first (`gg_release_evidence <wait> <poll>`) and then the
+/// 900 s note wait.
+fn longest_wait(job: &str) -> u64 {
+    let number = |s: &str| s.trim_matches('"').parse::<u64>().ok();
+    let mut longest = 0;
+    let mut status = 0;
+    for l in job.lines().map(str::trim) {
+        if let Some(rest) = l.strip_prefix("gg_main_note ") {
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            longest = longest.max(number(w[w.len() - 2]).unwrap_or(0));
+        } else if let Some(rest) = l.strip_prefix("note_wait=") {
+            longest =
+                longest.max(number(rest.split_whitespace().next().unwrap_or("")).unwrap_or(0));
+            if rest.starts_with("900") {
+                // the `rnd` leg: the status wait came first
+                longest = longest.max(900 + status);
+            }
+        } else if let Some(rest) = l.split("gg_release_evidence ").nth(1) {
+            status = number(rest.split_whitespace().next().unwrap_or("")).unwrap_or(0);
+        }
+    }
+    longest
+}
+
+fn assert_timeout_exceeds_wait(name: &str, job: &str) {
+    let minutes: u64 = job
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("timeout-minutes: "))
+        .and_then(|v| v.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("{name}: evidence has no timeout-minutes"));
+    let wait = longest_wait(job);
+    assert!(wait > 0, "{name}: found no wait in the evidence job");
+    assert!(
+        minutes * 60 > wait,
+        "{name}: timeout-minutes {minutes} does not exceed its {wait} s wait"
+    );
+}
+
+/// The rust, go and python templates in a Maintenance (or any) repository:
+/// a `v*` tag skips the suite job and runs `evidence`, main's push signs
+/// `ci-main-<lang>` in a job of its own, only after the suite job passed.
+#[test]
+fn a_tag_in_every_language_template_runs_evidence_not_the_suite() {
+    for forge in ["github", "forgejo"] {
+        for lang in ["rust", "go", "python"] {
+            let text = template_of(forge, lang).replace("\r\n", "\n");
+            let gate = format!("ci-main-{lang}");
+            for want in [
+                "    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')\n".to_string(),
+                format!("  sign:\n    needs: {lang}\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"),
+                "      contents: write # refs/notes/greensummit\n".to_string(),
+                format!("/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          key: ${{{{ secrets.ATTEST_SIGNING_KEY }}}}\n          gates: {gate}\n"),
+                "  evidence:\n    if: startsWith(github.ref, 'refs/tags/')\n".to_string(),
+                "    timeout-minutes: 50\n".to_string(),
+                format!("          gg_main_note {gate} \"$(git rev-parse 'HEAD^{{tree}}')\" 2700 30\n"),
+                "          principal: ci@main\n          platform: linux\n".to_string(),
+                format!("          gg_main_verified {gate} \"$GATES\" \"$tree\"\n"),
+            ] {
+                assert!(text.contains(&want), "{forge}/{lang}: missing {want:?}");
+            }
+            let sign = &text[text.find("  sign:\n").unwrap()..text.find("  evidence:\n").unwrap()];
+            assert!(
+                !sign.contains("always()"),
+                "{forge}/{lang}: sign runs on a red main"
+            );
+            assert_eq!(
+                text.matches("ATTEST_SIGNING_KEY }}").count(),
+                1,
+                "{forge}/{lang}: another job sees the key"
+            );
+            // The suite job is the only one that tests; `evidence` and
+            // `sign` run no repository code.
+            let evidence = &text
+                [text.find("  evidence:\n").unwrap()..text.find("  # pre-push-audit-").unwrap()];
+            for test in ["cargo ", "go test", "pytest", "pip "] {
+                assert!(
+                    !evidence.contains(test) && !sign.contains(test),
+                    "{forge}/{lang}: {test}"
+                );
+            }
+            // The job outlives the longest wait it makes.
+            assert_timeout_exceeds_wait(&format!("{forge}/{lang}"), evidence);
+            // `audit` still runs on a tag, blocking.
+            assert!(text.contains("  audit:\n"), "{forge}/{lang}: no audit");
+        }
+    }
+}
+
+/// `gg_main_note` and `gg_main_verified`, as the rust template carries them:
+/// a tree main never signed is refused after the wait; a note naming the
+/// gate as a whole word ships; only a verified element of the gate passes.
+#[cfg(unix)]
+#[test]
+fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
+    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
+        return;
+    }
+    let snippet = between(&template_of("github", "rust"), "greengate main note");
+    let stub = scratch("lang-note-stub");
+    let call = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 2 1";
+
+    let (origin, _) = evidence_origin();
+    let run = evidence_call(&snippet, &origin, 'm', &stub, call, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    for want in [
+        "evidence: waiting for the ci-main-rust note on tree",
+        "no ci-main-rust note for tree",
+        "why: main's CI never passed this tree",
+        "secret ATTEST_SIGNING_KEY, re-run main's sign job, then this",
+    ] {
+        assert!(run.stderr.contains(want), "{want}: {}", run.stderr);
+    }
+    assert!(
+        run.stderr
+            .lines()
+            .all(|l| l.starts_with("evidence:") || l.starts_with("  ")),
+        "a line without the prefix or an indent: {}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.lines().all(|l| l.len() <= 80),
+        "a line wider than 80 columns: {}",
+        run.stderr
+    );
+
+    // A note naming another language's gate, or a longer name, is no evidence.
+    let once = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
+    note(&origin, "t-m", "ci-main-js ci-main-rust2");
+    let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("has a note, but it names no ci-main-rust"),
+        "{}",
+        run.stderr
+    );
+    // The word itself is found at once.
+    note(&origin, "t-m", "pre-push-cargo-test ci-main-rust");
+    let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    // No gate, or a non-numeric wait, is a usage error.
+    let run = evidence_call(
+        &snippet,
+        &origin,
+        'm',
+        &stub,
+        "gg_main_note '' tree 1 1",
+        Some(TOKEN),
+    );
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    for bad in [
+        "gg_main_note ci-main-rust '' 1 1",
+        "gg_main_note ci-main-rust tree x 1",
+        "gg_main_note ci-main-rust tree 1 ''",
+    ] {
+        let run = evidence_call(&snippet, &origin, 'm', &stub, bad, Some(TOKEN));
+        assert_eq!(run.code, 2, "{bad}: {}", run.stderr);
+        assert!(run.stderr.starts_with("evidence: usage:"), "{}", run.stderr);
+    }
+    // Origin cannot be read: 3, with the reason and what to do.
+    let unreachable = format!(
+        "git remote set-url origin file://{}/gone && {once}",
+        origin.display()
+    );
+    let run = evidence_call(&snippet, &origin, 'm', &stub, &unreachable, Some(TOKEN));
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("evidence: could not read refs/notes/greensummit")
+            && run.stderr.contains("evidence: next: check the network"),
+        "{}",
+        run.stderr
+    );
+    // A poll below 1 would hammer origin: usage too.
+    let zero = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 5 0";
+    let run = evidence_call(&snippet, &origin, 'm', &stub, zero, Some(TOKEN));
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    let zeros = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 5 00";
+    let run = evidence_call(&snippet, &origin, 'm', &stub, zeros, Some(TOKEN));
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    let _ = std::fs::remove_dir_all(&origin);
+
+    let verified = between(&template_of("forgejo", "go"), "greengate main verified");
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{verified}gg_main_verified '' '[]' abc1234\n"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    for (gates, code) in [
+        ("", 1),
+        ("[]", 1),
+        (r#"["ci-main-go2"]"#, 1),
+        (r#"["ci-main-js"]"#, 1),
+        (r#"["pre-push-go-test","ci-main-go"]"#, 0),
+    ] {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "set -euo pipefail\n{verified}gg_main_verified ci-main-go \"$GATES\" abc1234\n"
+            ))
+            .env("GATES", gates)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{gates:?}: {stderr}");
+        if code == 1 {
+            assert!(
+                stderr.contains("evidence: no verified ci-main-go on linux for tree abc1234"),
                 "{stderr}"
             );
         }
@@ -1712,26 +1934,22 @@ fn runs(jobs: &[Job], context: &Context) -> Vec<String> {
 }
 
 /// Which jobs each template runs on each event, spelled out: an `rnd` pull
-/// request runs only `mode`; only the JS template signs and ships evidence;
-/// a Rust, Go or Python tag runs the suite, since nothing else would test the
-/// tagged tree.
+/// request runs only `mode`; a push to main runs the suite and signs it, and a
+/// tag ships on that evidence without running the suite again.
 #[test]
 fn the_jobs_each_template_runs_per_event() {
     for (forge, _) in FORGES {
         for lang in LANGS {
             let jobs = jobs_of(&template_of(forge, lang));
             for (label, context) in events() {
-                let want: Vec<&str> = match (lang, label) {
-                    (_, "rnd pull request") => vec!["mode"],
-                    ("js", "rnd main") => vec!["audit", "js", "mode", "sign"],
-                    ("js", "rnd tag") => vec!["audit", "evidence", "mode"],
-                    ("js", _) => vec!["audit", "js", "mode"],
-                    (_, _) => {
-                        let mut want = vec!["audit", "mode", lang];
-                        want.sort_unstable();
-                        want
-                    }
+                let mut want: Vec<&str> = match label {
+                    "rnd pull request" => vec!["mode"],
+                    "maintenance pull request" => vec!["audit", "mode", lang],
+                    "rnd main" | "maintenance main" => vec!["audit", "mode", "sign", lang],
+                    "rnd tag" | "maintenance tag" => vec!["audit", "evidence", "mode"],
+                    other => panic!("no event {other}"),
                 };
+                want.sort_unstable();
                 assert_eq!(
                     runs(&jobs, &context),
                     want,
@@ -1819,16 +2037,20 @@ fn the_language_jobs_carry_the_mode_wiring() {
             assert!(text.contains(post), "{at}: the main-tests post");
             let jobs = jobs_of(&text);
             let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
-            assert_eq!(names, ["mode", lang, "audit"], "{at}");
-            for job in &jobs[1..] {
+            assert_eq!(names, ["mode", lang, "sign", "evidence", "audit"], "{at}");
+            let full = "needs.mode.outputs.full == 'true'";
+            let no_tag = format!("{full} && !startsWith(github.ref, 'refs/tags/')");
+            for (job, condition) in [(&jobs[1], no_tag.as_str()), (&jobs[4], full)] {
                 assert_eq!(job.needs, ["mode"], "{at}: {}", job.name);
                 assert_eq!(
                     job.condition.as_deref(),
-                    Some("needs.mode.outputs.full == 'true'"),
-                    "{at}: {} has no tag exclusion",
+                    Some(condition),
+                    "{at}: {}",
                     job.name
                 );
             }
+            // A red suite signs nothing: `sign` needs the test job.
+            assert_eq!(jobs[2].needs, [lang], "{at}: sign");
             let test_job = &jobs[1].body;
             for want in [
                 "    permissions:\n      contents: read\n      statuses: write",
@@ -1857,7 +2079,7 @@ fn the_language_jobs_carry_the_mode_wiring() {
                 label.contains("TEST_OUTCOME: ${{ steps.test.outcome }}"),
                 "{at}"
             );
-            assert!(!jobs[2].body.contains("permissions:"), "{at}: audit");
+            assert!(!jobs[4].body.contains("permissions:"), "{at}: audit");
         }
         // The JS jobs keep what they had: `sign` after `js`, `evidence`
         // on an rnd tag, and the label step now reads the shared blocks.
@@ -2486,4 +2708,220 @@ fn a_step_with_no_test_output_labels_it_instead_of_ending() {
         run.stdout
     );
     let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+/// No template installs or selects a tool by a moving name. Go is read from
+/// the repository's own `go.mod` (toolchain.one-pin-read-by-both) or, where an
+/// image is the launcher, declared a float with its reason on the line before;
+/// `govulncheck` is an exact version and Node a major.
+#[test]
+fn every_template_tool_is_pinned_or_read_from_the_repository() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for forge in ["forgejo", "github"] {
+        for entry in std::fs::read_dir(root.join("templates/ci").join(forge)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "yaml") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files.push(root.join("docs/ci.md"));
+
+    let mut seen = 0;
+    let mut offenders = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let body = line.trim();
+            let declared = index > 0 && lines[index - 1].trim_start().starts_with("# float:");
+            if body.starts_with("go-version-file: go.mod")
+                || body.starts_with("image: golang:latest") && declared
+                || body.contains("govulncheck@v")
+                || body.starts_with("node-version: 2")
+                || body.starts_with("image: node:2")
+            {
+                seen += 1;
+            }
+            let moving = body.contains("go install") && body.contains("@latest")
+                || body.starts_with("go-version: stable")
+                || body.starts_with("image: golang:latest") && !declared
+                || body.starts_with("node-version: lts")
+                || body.starts_with("node-version: latest")
+                || body.starts_with("image: node:lts")
+                || body.starts_with("image: node:latest")
+                || body.starts_with("image: node:current");
+            if moving {
+                offenders.push(format!("{}:{}: {body}", path.display(), index + 1));
+            }
+        }
+    }
+    // A floor, so a matcher that stops matching cannot pass with nothing read.
+    assert!(
+        seen >= 10,
+        "read only {seen} pinned tool lines, expected at least 10"
+    );
+    assert!(
+        offenders.is_empty(),
+        "tool(s) selected by a moving name:\n{}\n\npin an exact version (govulncheck@vX.Y.Z, node-version: <major>), \
+         read go from go.mod, or put `# float: <reason>` on the line before",
+        offenders.join("\n")
+    );
+}
+
+// A push to main reuses the pull request's run (decisions ADR-0110).
+
+/// The `run: |` script of the step `- id: <id>` in `text`, dedented.
+fn step_script(text: &str, id: &str) -> String {
+    let from = text
+        .find(&format!("      - id: {id}\n"))
+        .unwrap_or_else(|| panic!("no step {id}"));
+    let body = &text[from..];
+    let body = &body[body.find("        run: |\n").unwrap() + "        run: |\n".len()..];
+    body.lines()
+        .take_while(|l| l.is_empty() || l.starts_with("          "))
+        .map(|l| l.strip_prefix("          ").unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The suite job of a GitHub template: from its key to the `sign` job's comment.
+fn suite_job(text: &str, job: &str) -> String {
+    let from = text.find(&format!("\n  {job}:\n")).unwrap();
+    let rest = &text[from..];
+    rest[..rest.find("\n  # main only").unwrap()].to_string()
+}
+
+fn github_suite_jobs() -> [(&'static str, String); 4] {
+    ["rust", "go", "python", "js"].map(|lang| {
+        let text = template_of("github", lang);
+        (lang, suite_job(&text.replace("\r\n", "\n"), lang))
+    })
+}
+
+#[test]
+fn every_github_template_reuses_in_maintenance_and_records_last() {
+    for (lang, job) in github_suite_jobs() {
+        let mode = "needs.mode.outputs.mode";
+        for want in [
+            "      actions: read\n      checks: read\n      pull-requests: read\n".to_string(),
+            format!("if: ${{{{ github.event_name == 'push' && github.ref == 'refs/heads/main' && {mode} == 'maintenance' && vars.CI_PR_PROOF_REUSE != 'off' }}}}\n        timeout-minutes: 2\n        continue-on-error: true\n"),
+            "          workflow: ${{ steps.gate.outputs.workflow }}\n          job: ${{ github.job }}\n          gates: ${{ steps.gate.outputs.line }}\n".to_string(),
+        ] {
+            assert!(job.contains(&want), "{lang}: missing {want:?}");
+        }
+        let record = format!(
+            "      - if: ${{{{ github.event_name == 'pull_request' && {mode} == 'maintenance' }}}}\n        uses: greenharness/greensummit/reuse@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0\n        continue-on-error: true\n        with:\n          mode: record\n          gates: ${{{{ steps.gate.outputs.line }}}}"
+        );
+        assert!(
+            job.trim_end().ends_with(&record),
+            "{lang}: record is not the job's last step"
+        );
+    }
+}
+
+/// A check step the reuse does not guard runs twice; one that the gate line
+/// does not name is skipped on a record that never ran it.
+#[test]
+fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
+    for (lang, job) in github_suite_jobs() {
+        let line = step_script(&format!("{job}\n"), "gate");
+        let line = line.split("line=ci-main-").nth(1).unwrap();
+        let line = line.split(" # $versions").next().unwrap();
+        let (gate, commands) = line.split_once('=').unwrap();
+        assert_eq!(gate, lang);
+        let after = &job[job.find("      - id: reuse\n").unwrap()..];
+        let lines: Vec<&str> = after.lines().collect();
+        let mut checks = 0;
+        for (i, step_line) in lines.iter().enumerate() {
+            let Some(run) = step_line.strip_prefix("      - run: ") else {
+                continue;
+            };
+            checks += 1;
+            assert!(
+                lines[i + 1].contains("steps.reuse.outputs.reused != 'true'"),
+                "{lang}: {run} runs although reused"
+            );
+            let run = run.split(" # ").next().unwrap().trim_end();
+            let run = match run {
+                "out=$(gofmt -l .) && test -z \"$out\"" => "gofmt -l .",
+                other => other,
+            };
+            assert!(commands.contains(run), "{lang}: {run} is not in {commands}");
+        }
+        assert_eq!(checks, commands.split(" && ").count(), "{lang}: {commands}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_gate_step_names_the_tool_versions_and_the_renamed_workflow() {
+    let script = step_script(&template_of("github", "go"), "gate");
+    let dir = scratch("gate-step");
+    // `go` as a shell function: a stub file executed right after it is
+    // written can be busy under a parallel test's fork.
+    let line_for = |go: &str, run_id: &str| {
+        let out = dir.join("out");
+        std::fs::write(&out, "").unwrap();
+        let status = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!("go() {{ {go}; }}\n{script}"))
+            .env("GITHUB_OUTPUT", &out)
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_RUN_ID", run_id)
+            .env(
+                "GITHUB_WORKFLOW_REF",
+                "o/r/.github/workflows/renamed.yml@refs/heads/main",
+            )
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let one = line_for("echo go version go1.25.1", "1");
+    assert!(
+        one.contains("workflow=.github/workflows/renamed.yml\n"),
+        "{one}"
+    );
+    assert!(one.contains("# go version go1.25.1"), "{one}");
+    assert_ne!(one, line_for("echo go version go1.25.2", "1"));
+    // A version nobody could read matches no other run.
+    assert_ne!(line_for("return 1", "1"), line_for("return 1", "2"));
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+}
+
+/// A missing `gofmt` writes nothing to stdout, so `test -z "$(gofmt -l .)"`
+/// passed on a runner without Go (f88).
+#[cfg(unix)]
+#[test]
+fn the_go_format_step_fails_when_gofmt_cannot_run() {
+    // Shell functions, not stub files: a file executed right after it is
+    // written can be busy under a parallel test's fork.
+    let stub = |body: &str| format!("gofmt() {{ [ \"$*\" = '-l .' ] || return 64; {body}; }}\n");
+    // Not an empty PATH: that searches the current directory.
+    let cases = [
+        ("missing", "PATH=/nonexistent\n".to_string(), 127),
+        ("cannot parse", stub("return 2"), 2),
+        ("lists a file", stub("echo a.go"), 1),
+        ("clean", stub("return 0"), 0),
+    ];
+    for forge in ["forgejo", "github"] {
+        let text = template_of(forge, "go");
+        let runs: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("      - run: "))
+            .filter_map(|l| l.trim_end().strip_suffix(" # pre-commit-gofmt"))
+            .collect();
+        assert_eq!(runs.len(), 1, "{forge}: {runs:?}");
+        for (case, setup, want) in &cases {
+            let status = std::process::Command::new("bash")
+                .args(["--noprofile", "--norc", "-e", "-c"])
+                .arg(format!("{setup}{}", runs[0]))
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(*want), "{forge}, gofmt {case}");
+        }
+    }
 }

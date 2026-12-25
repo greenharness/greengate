@@ -4,7 +4,7 @@ status: accepted
 decisions:
   - key: hooks.host-concurrency
     scope: hook-binary
-    choice: "Every heavy job on the host (greengate's gates, relais's verification commands, and any command run through `greengate slot run`) takes host slots through one std-only crate, `greenharness-slots`. The crate counts physical cores (macOS `hw.physicalcpu`, Linux sysfs `core_cpus_list`, then `/proc/cpuinfo`), never more than the logical count, and that one count sizes the cap, the width and the load test. It also resolves the two host keys for every client, `greengate.hostCores` (1..=1024) and `greengate.hostSlots` (0..=64), from `GREENGATE_HOST_CORES` / `GREENGATE_HOST_SLOTS`, then the last `--global` or `--system` row, then the detected default, returning warnings for the caller to print. Automatic sizing (`greengate.hostSlots` unset): at most max(1, cores/2) slots; a further slot is taken only while the 1-minute load is below `cores + 4 × Σjobs(holders)`, Σjobs counting each lease's `jobs` once and `parallelism(1, cores, cap)` for a held slot with no record or a record naming none; when no slot is held, the first waiter is always admitted, whatever its weight; at most one new holder every 60 s. Waiters are served in ticket order, under one admission lock taken without blocking inside each caller's own deadline. An agent session may move one of its own waiting jobs ahead, up to the head, with `greengate slot promote <id> --reason <text>` (amended 2026-11-26, greengate 5.2.0): the ticket is renamed to sort earlier under the admission lock after a `promoted` line with the reason is journalled; at most 3 moves per session in a rolling 24 h, never past a job that has waited 20 minutes or more, never another session's job, and only a ticket that records its waiter (crate 5.2 or later); a refusal names its limit. A wait ends at its caller's hard ceiling, when its line has stalled, or when a poll fails after the queue was joined; nothing runs outside the queue because a wait ended, and the journal line says which in `end`. The stall rule (no admission anywhere and no change of the waiter's place for 300 s, the waiter's own marks on a monotonic clock; `GREENHARNESS_SLOT_STALL_S` is a test seam) applies to relais, whose callers are waiting at a command. A hook check has no stall window (amended 2026-11-26, greengate 5.1.1), and neither has `greengate slot run` (amended 2026-11-28): it waits in line to its ceiling, `greengate.timeout` (3600 s when 0), `greengate.warnSlotWait` for a heavy `warn` check of land's pre-stage, `slotWait` under `onBusy defer`, and defers there Skipping the queue is a choice made up front and journalled `now`: `greengate slot run --now`, and `GREENGATE_ON_BUSY=now` for one run's hook checks. `greengate slot run` exits 75 when `--max-wait` runs out, its only bound; `--on-timeout run` is refused. A holder records who it is in `holders/`. Only the process that took a slot holds it: slot descriptors are close-on-exec. A holder exports `GREENHARNESS_HOST_SLOT=held:<lease>` to what it runs, and a child skips the queue only when the crate's one reader finds that lease live: a holder record naming it, its writer alive, and its slot locked (amended 2026-11-26, greengate 5.4.0; the bare `held` older holders export is refused from greengate 6.2.0, amended 2026-11-30). Any other value queues, with one stderr line and a `marker_refused` journal row naming the reason. `greengate.hostSlots N` fixes the count with no load test, and `0` turns slots off"
+    choice: "Every heavy job on the host (greengate's gates, relais's verification commands, and any command run through `greengate slot run`) takes host slots through one std-only crate, `greenharness-slots`. The crate counts physical cores (macOS `hw.physicalcpu`, Linux sysfs `core_cpus_list`, then `/proc/cpuinfo`), never more than the logical count, and that one count sizes the cap, the width and the load test. It also resolves the two host keys for every client, `greengate.hostCores` (1..=1024) and `greengate.hostSlots` (0..=64), from `GREENGATE_HOST_CORES` / `GREENGATE_HOST_SLOTS`, then the last `--global` or `--system` row, then the detected default, returning warnings for the caller to print. Automatic sizing (`greengate.hostSlots` unset): at most max(1, cores/2) slots; a further slot is taken only while the 1-minute load is below `cores + 4 × Σjobs(holders)`, Σjobs counting each lease's `jobs` once and `parallelism(1, cores, cap)` for a held slot with no record or a record naming none; a second slot is taken whatever the load once 60 s have passed since the last admission, while the host's memory pressure reads normal, unless `greengate.hostSecondSlot 0` or `GREENGATE_HOST_SECOND_SLOT=0` turns that off (amended 2026-12-24); when no slot is held, the first waiter is always admitted, whatever its weight; at most one new holder every 60 s. Waiters are served in ticket order, under one admission lock taken without blocking inside each caller's own deadline. An agent session may move one of its own waiting jobs ahead, up to the head, with `greengate slot promote <id> --reason <text>` (amended 2026-11-26, greengate 5.2.0): the ticket is renamed to sort earlier under the admission lock after a `promoted` line with the reason is journalled; at most 3 moves per session in a rolling 24 h, never past a job that has waited 20 minutes or more, never another session's job, and only a ticket that records its waiter (crate 5.2 or later); a refusal names its limit. A wait ends at its caller's hard ceiling, when its line has stalled, or when a poll fails after the queue was joined; nothing runs outside the queue because a wait ended, and the journal line says which in `end`. The stall rule (no admission anywhere and no change of the waiter's place for 300 s, the waiter's own marks on a monotonic clock; `GREENHARNESS_SLOT_STALL_S` is a test seam) applies to relais, whose callers are waiting at a command. A detached `greengate slot run --detach` worker keeps it too, under a 3600 s ceiling (amended 2026-12-19). A hook check has no stall window (amended 2026-11-26, greengate 5.1.1), and neither has a foreground `greengate slot run` (amended 2026-11-28): it waits in line to its ceiling, `greengate.timeout` (3600 s when 0), `greengate.warnSlotWait` for a heavy `warn` check of land's pre-stage, `slotWait` under `onBusy defer`, and defers there Skipping the queue is a choice made up front and journalled `now`: `greengate slot run --now`, and `GREENGATE_ON_BUSY=now` for one run's hook checks. `greengate slot run` exits 75 when `--max-wait` runs out, its only bound; `--on-timeout run` is refused. A holder records who it is in `holders/`. Only the process that took a slot holds it: slot descriptors are close-on-exec. A holder exports `GREENHARNESS_HOST_SLOT=held:<lease>` to what it runs, and a child skips the queue only when the crate's one reader finds that lease live: a holder record naming it, its writer alive, and its slot locked (amended 2026-11-26, greengate 5.4.0; the bare `held` older holders export is refused from greengate 6.2.0, amended 2026-11-30). Any other value queues, with one stderr line and a `marker_refused` journal row naming the reason. `greengate.hostSlots N` fixes the count with no load test, and `0` turns slots off"
     replaces: [ADR-0021]
     reason: "One holder at `jobs 2` drove the load to 12.3 by itself on a 6-core host, so a load test against the cores alone kept slots 2 and 3 shut while it ran (2026-11-22: 1 of 3 held, 5 waiting); and a budget that counted all of a wait's time in line timed out jobs whose line was moving, after which 38 checks ran unqueued in a week, some at load 400 to 563"
   - key: hooks.busy-policy
@@ -184,6 +184,64 @@ cases the journal still held someone was admitted within 10 minutes. relais
 does not take `window: None` as `slot run` did, because its other bound,
 `total_seconds`, is hours long. `GREENHARNESS_SLOT_STALL_S` still overrides
 relais's window. The crate does not change.
+
+## Amendment 2026-12-19: a detached `slot run` worker stalls
+
+Plan: [`docs/plans/2026-12-19-detached-slot-run-ends-on-stall.md`](../docs/plans/2026-12-19-detached-slot-run-ends-on-stall.md).
+Programme `docs/programmes/follow-ups`, ticket f70. It takes effect in the
+greengate release after 6.19.0.
+
+host-slot-admission t41 (2026-12-18) found a detached worker (`slot run
+--detach`, t39) that ended `exited 75` at its fixed 1800 s ceiling at `1
+ahead`, while 6 hook waits were admitted during its wait: the line was
+moving. Admitted waits reached 2043 s on 2026-12-17 (4 of 263 over 1800 s).
+The 2026-11-28 amendment took the stall window off `slot run` because a
+foreground caller is a session that retries, and its retries joined the back
+of the line. A detached worker has no caller at a terminal: it is the case the
+stall rule was written for. So a worker (`GREENGATE_SLOT_DETACHED` set) takes
+the crate's 300 s window, and `GREENHARNESS_SLOT_STALL_S` as its test seam,
+under a ceiling of 3600 s, a safety bound that a moving line reaches only
+past an hour. A foreground `slot run` keeps `window: None`.
+
+Consequences: a worker behind one long holder, with no admission anywhere for
+300 s, ends `exited 75` with `no progress in the host slot line for 300s`
+where it used to wait to 1800 s, and its caller reruns it. Rollback: reinstall
+the previous greengate and note it here; trigger: detached rows with
+`"end":"stalled"` followed by a same-session rerun in most cases. A count of
+detached rows by `end` a week after the release is a follow-up ticket.
+
+## Amendment 2026-12-24: a second slot whatever the load
+
+Plan: [`docs/plans/2026-12-24-second-host-slot-floor.md`](../docs/plans/2026-12-24-second-host-slot-floor.md).
+Programme `docs/programmes/follow-ups`, tickets grey-tent (the measure and
+the options) and exact-plow (the build). It takes effect in the greengate
+release after 6.25.0.
+
+`load1` counts work the queue does not own. On 2026-12-22 and 12-23, 92% of
+busy slot time had one slot held, and over 12-12 to 12-23 the load was under
+the limit of 14 for 9% of the time a job waited beside one holder. No moderate
+limit opens the slot: 27% of that time was under 30. So "outside load of 300
+still holds it back" no longer holds for the second slot. The head of the line
+takes it once 60 s have passed since the last admission, when the grant makes
+at most 2 held slots and memory pressure is normal. A sibling's ramp exemption
+does not apply to it. The third slot keeps the load test, and the cap and the
+ramp stay.
+
+Memory is the guard because it is the real risk of a second build: the host
+had 13.4 of 15.4 GB of swap in use on 12-23. Pressure that cannot be read
+closes the floor. The 10% of the Linux reading is chosen, not measured.
+`greengate.hostSecondSlot 0` turns the floor off; the environment can only
+turn it off.
+
+Consequences: two holders each run slower at a high load, by an amount no
+row measures yet (no shared hold exists at load 50 or more). `waits.jsonl`
+gains `memory_ms` and the reason `memory`. The crate gains
+`Sizing::AutoLoad`, which breaks a client that matches `Sizing` exhaustively.
+relais keeps the load test until it updates the crate, and its job at the head
+holds back those behind it until then. Rollback: `git config --global
+greengate.hostSecondSlot 0`, no reinstall; trigger: the median `held_ms` of a
+gate in shared holds above twice its median alone at a like load, or
+`greengate slots` reading `memory pressure: critical` while two jobs hold.
 
 ## Consequences
 

@@ -167,8 +167,11 @@ pub mod capture;
 pub mod changelog;
 pub mod check;
 pub mod ci_snippets;
+#[cfg(unix)]
+pub mod ci_wait;
 pub mod clock;
 pub mod cluster;
+pub mod commit_run;
 pub mod commit_style;
 pub mod config;
 pub mod content;
@@ -190,6 +193,7 @@ pub mod install;
 pub mod json;
 pub mod json_read;
 pub mod land;
+pub(crate) mod land_base;
 #[cfg(unix)]
 pub(crate) mod land_detach;
 pub(crate) mod land_hook;
@@ -214,6 +218,10 @@ pub mod rehearsal;
 pub mod run_stamp;
 pub mod setup;
 pub mod ship;
+#[cfg(unix)]
+pub mod ship_command;
+#[cfg(unix)]
+pub mod ship_gateway;
 #[cfg(unix)]
 pub mod ship_run;
 pub mod skew;
@@ -1029,18 +1037,19 @@ fn branch_style_json() -> String {
     ])
 }
 
-/// `git ls-files` — every check's default scope evaluation, unchanged from
-/// what `list_checks` always did.
+/// `git ls-files` of the whole repository, repo-relative whatever the current
+/// directory (a bare `ls-files` lists only the cwd, f286): every check's
+/// default scope evaluation.
 ///
 /// Through `git::stdout_paths`, i.e. with `-z`. A raw `ls-files` QUOTES any
 /// path holding an unusual byte: `é.json` comes back as the nine-byte literal
 /// `"\303\251.json"`, which ends with a quote rather than an extension, so
 /// `Scope::matches` reports a check as irrelevant to a repository it plainly
 /// covers. Cosmetic here (this only decides what `list` prints) and not
-/// cosmetic in `dispatch::enter_all_files_mode`, which is the same bug — so
-/// both ask the same way.
+/// cosmetic in `dispatch::enter_all_files_mode`, which has the same quoting bug
+/// (and still lists only the cwd from a subdirectory).
 pub(crate) fn tracked_paths() -> Vec<String> {
-    git::stdout_paths(&["ls-files"]).unwrap_or_default()
+    git::stdout_paths(&["ls-files", "--full-name", "--", ":/"]).unwrap_or_default()
 }
 
 /// The pushed-range file list, computed standalone rather than from a real

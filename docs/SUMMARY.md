@@ -8,6 +8,8 @@
 - [Rolling out to a team](team-rollout.md)
 - [The CI backstop](ci.md)
 - [Shipping a pull request](ship.md)
+- [Committing named paths](commit.md)
+- [Waiting for a CI run](ci-wait.md)
 - [The checks](checks.md)
 - [Where the hooks fit in your flow](coding-flow.md)
 - [Commit and branch conventions](commit-convention.md)

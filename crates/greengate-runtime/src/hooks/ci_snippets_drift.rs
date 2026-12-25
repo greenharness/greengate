@@ -3,14 +3,17 @@
 //!
 //! A repository that copies greengate's marked CI snippets into its own
 //! workflows (see [`crate::ci_snippets`]) learns here, at commit time, that a
-//! copy differs from what the installed greengate embeds. Warn, never block:
-//! two machines on two greengate versions would otherwise block each other,
-//! and a repository raises the severity with a `severity` line.
+//! copy differs from what the installed greengate embeds. The check is
+//! declared `warn`, never blocking by default: two machines on two greengate
+//! versions would otherwise block each other. A drifted copy it does not
+//! rewrite is reported as `Failed`, so a repository that raises the severity
+//! with a `severity` line blocks on it; at `warn` the runner downgrades it.
 //!
 //! With `greengate.fix true` it rewrites, re-stages and reports `Fixed`, as
 //! `pre-commit-agents-md` does — except for a file that is untracked or has
-//! unstaged changes, which it warns about and leaves alone, so that `git add` stages nothing
-//! else of the user's.
+//! unstaged changes, which it warns about and leaves alone, so that `git add`
+//! stages nothing else of the user's. A file left alone is still drifted, so
+//! it reports `Failed` too.
 //!
 //! ## Cost
 //!
@@ -112,7 +115,7 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
                 ));
             }
         }
-        return Outcome::Warned;
+        return Outcome::Failed;
     }
     let mut written: Vec<String> = Vec::new();
     let mut left_alone = false;
@@ -144,8 +147,9 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
         }
         written.push(file.relative.clone());
     }
+    // A copy left alone is still drifted.
     if written.is_empty() {
-        return Outcome::Warned;
+        return Outcome::Failed;
     }
     match restage(&written) {
         Restaged::Staged | Restaged::Nothing => {
@@ -159,7 +163,7 @@ pub fn run_in(settings: &crate::config::Settings, root: &Path) -> Outcome {
                 ),
             );
             if left_alone {
-                Outcome::Warned
+                Outcome::Failed
             } else {
                 Outcome::Fixed
             }

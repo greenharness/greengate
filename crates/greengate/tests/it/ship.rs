@@ -10,7 +10,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The judged head: a real commit of the forge repository every fixture makes
+/// (see [`Fixture::make_forge`]), published there as `refs/pull/7/head`. The
+/// fixed identity and dates make its id the same on every run.
+const HEAD: &str = "38153b07241a3d041af54edc1e58dc9e0218d06f";
 const MOVED: &str = "fedcba9876543210fedcba9876543210fedcba98";
 const TOKEN: &str = "s3cr3t-token-value-9f8e7d";
 /// One "second" of the binary's clock, in milliseconds.
@@ -21,6 +24,7 @@ state_dir="$(dirname "$0")/state"
 echo "gh $*" >> "$state_dir/calls.log"
 case "$1 $2" in
 "pr view")
+  if [ -f "$state_dir/view.fail" ]; then cat "$state_dir/view.fail" >&2; exit 1; fi
   view_count=$(cat "$state_dir/views" 2>/dev/null || echo 0); view_count=$((view_count+1)); echo $view_count > "$state_dir/views"
   if [ -e "$state_dir/merged" ]; then view_file="$state_dir/view.merged"
   elif [ -f "$state_dir/view.$view_count" ]; then view_file="$state_dir/view.$view_count"
@@ -36,11 +40,19 @@ case "$1 $2" in
 esac
 "#;
 
-/// Stands in for `git` only to answer `fetch origin` from a local repository
-/// named in `state/origin`; every other call reaches the real git.
+/// Stands in for `git` only to say where `fetch origin` reads from, as the
+/// fixture's forge URL is not reachable; every call reaches the real git. The
+/// base check's fetches (`fetch -q`) read the forge repository in the state
+/// directory. The live checkout's fetch reads the repository named in
+/// `state/origin`, when there is one.
 const FAKE_GIT: &str = r#"#!/bin/sh
 state_dir="$(dirname "$0")/state"
-if [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
+case " $* " in
+*" fetch -q origin "*)
+  echo "git $*" >> "$state_dir/calls.log"
+  exec "__REAL_GIT__" -c "url.$state_dir/forge.git.insteadOf=__URL__" "$@" ;;
+esac
+if [ "$1" = "-C" ] && [ "$3" = "fetch" ] && [ -f "$state_dir/origin" ]; then
   exec "__REAL_GIT__" -C "$2" fetch --quiet "$(cat "$state_dir/origin")" '+refs/heads/*:refs/remotes/origin/*'
 fi
 exec "__REAL_GIT__" "$@"
@@ -50,11 +62,28 @@ const FAKE_CURL: &str = r#"#!/bin/sh
 state_dir="$(dirname "$0")/state"
 echo "curl $*" >> "$state_dir/calls.log"
 case "$*" in
-*/merge)
-  body=$(cat); echo "body $body" >> "$state_dir/calls.log"; touch "$state_dir/merged"; exit 0 ;;
-*/status) cat "$state_dir/checks" ;;
+*/merge|*/merge\ *)
+  body=$(cat); echo "body $body" >> "$state_dir/calls.log"
+  if [ -f "$state_dir/merge.race" ]; then
+    rm "$state_dir/merge.race"
+    echo '{"message":"PushRejected with remote message: incorrect old value provided"}'
+    echo "curl: (22) The requested URL returned error: 409" >&2; exit 22
+  fi
+  if [ -f "$state_dir/merge.slow" ]; then sleep "$(cat "$state_dir/merge.slow")"; fi
+  touch "$state_dir/merged"; exit 0 ;;
+*/status\?*)
+  page=$(echo "$*" | sed -n 's/.*[?&]page=\([0-9]*\).*/\1/p')
+  if [ -f "$state_dir/checks.endless" ] && [ "$page" -gt 1 ]; then
+    echo "{\"statuses\":[{\"context\":\"c$page\",\"status\":\"success\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}"
+  elif [ "$page" = 1 ] || [ -z "$page" ]; then cat "$state_dir/checks"
+  elif [ -f "$state_dir/checks.$page" ]; then cat "$state_dir/checks.$page"
+  else echo '{"state":"pending","statuses":[]}'; fi ;;
+*/pulls\?*) cat "$state_dir/pulls" ;;
 */pulls/*)
-  if [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
+  if [ -f "$state_dir/view.1" ]; then
+    cat "$state_dir/view.1"; rm "$state_dir/view.1"
+    [ ! -f "$state_dir/view.2" ] || mv "$state_dir/view.2" "$state_dir/view.1"
+  elif [ -e "$state_dir/merged" ]; then cat "$state_dir/view.merged"; else cat "$state_dir/view.last"; fi ;;
 *) exit 9 ;;
 esac
 "#;
@@ -71,7 +100,9 @@ struct Ran {
 }
 
 fn gh_view(state: &str, sha: &str) -> String {
-    format!("{{\"state\":\"{state}\",\"headRefOid\":\"{sha}\",\"mergeable\":\"MERGEABLE\"}}")
+    format!(
+        "{{\"state\":\"{state}\",\"headRefOid\":\"{sha}\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\"}}"
+    )
 }
 
 /// Check runs as the GitHub check-runs API answers, from a short bucket word.
@@ -127,7 +158,42 @@ impl Fixture {
         }
         common::fixture_exec(&fixture.bin().join("gh"), FAKE_GH);
         common::fixture_exec(&fixture.bin().join("curl"), FAKE_CURL);
+        fixture.make_forge();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real = std::env::split_paths(&path)
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git on PATH");
+        let body = FAKE_GIT
+            .replace("__REAL_GIT__", real.to_str().expect("utf8"))
+            .replace("__URL__", url);
+        common::fixture_exec(&fixture.bin().join("git"), &body);
         fixture
+    }
+
+    /// The bare repository the base check reads: `main` at one commit, and
+    /// [`HEAD`] on top of it as `refs/pull/7/head`.
+    fn make_forge(&self) {
+        let forge = self.forge();
+        std::fs::create_dir_all(&forge).expect("mkdir forge");
+        git_at(&forge, &["init", "-q", "--bare", "-b", "main"]);
+        let base = commit_at(&forge, None, "base");
+        let head = commit_at(&forge, Some(&base), "head");
+        assert_eq!(head, HEAD, "the fixture's head commit changed");
+        git_at(&forge, &["update-ref", "refs/heads/main", &base]);
+        git_at(&forge, &["update-ref", "refs/pull/7/head", &head]);
+    }
+
+    fn forge(&self) -> PathBuf {
+        self.bin().join("state/forge.git")
+    }
+
+    /// Move the forge's `main` past the commit [`HEAD`] was made from.
+    fn advance_base(&self) {
+        let forge = self.forge();
+        let base = git_at(&forge, &["rev-parse", "refs/heads/main"]);
+        let next = commit_at(&forge, Some(&base), "sibling");
+        git_at(&forge, &["update-ref", "refs/heads/main", &next]);
     }
 
     fn git(&self, args: &[&str]) -> std::process::Output {
@@ -162,13 +228,19 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.verb(&["ship"], args)
+    }
+
+    fn verb(&self, verb: &[&str], args: &[&str]) -> Command {
         let mut command = common::amont_cmd();
         command
-            .arg("ship")
+            .args(verb)
             .args(args)
             .current_dir(&self.repo)
             .stdin(Stdio::null())
-            .env("GREENGATE_SHIP_TIME_UNIT_MS", UNIT_MS);
+            .env("GREENGATE_SHIP_TIME_UNIT_MS", UNIT_MS)
+            // The host's certificate would add `--cert` to every curl call.
+            .env_remove("SSL_CLIENT_CERT");
         common::sandbox_env(&mut command);
         let rest = std::env::var_os("PATH").unwrap_or_default();
         let path =
@@ -188,7 +260,7 @@ impl Fixture {
     }
 
     /// A local origin one commit ahead of this repository, which the fake git
-    /// fetches from. The commit adds `tip_file`. Returns the origin's tip.
+    /// answers the live checkout's fetch from. The commit adds `tip_file`. Returns the origin's tip.
     fn with_origin(&self, tip_file: &str) -> String {
         let origin = self.dir.join("origin");
         std::fs::create_dir_all(&origin).expect("mkdir origin");
@@ -228,13 +300,6 @@ impl Fixture {
         commit(tip_file);
         let tip = git_at(&origin, &["rev-parse", "HEAD"]);
         self.state("origin", origin.to_str().expect("utf8"));
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let real = std::env::split_paths(&path)
-            .map(|directory| directory.join("git"))
-            .find(|candidate| candidate.is_file())
-            .expect("git on PATH");
-        let body = FAKE_GIT.replace("__REAL_GIT__", real.to_str().expect("utf8"));
-        common::fixture_exec(&self.bin().join("git"), &body);
         tip
     }
 
@@ -265,6 +330,29 @@ fn git_at(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// A commit of the empty tree in `dir`, with a fixed identity and date.
+fn commit_at(dir: &Path, parent: Option<&str>, message: &str) -> String {
+    let mut command = Command::new("git");
+    command
+        .args(["commit-tree", "-m", message])
+        .current_dir(dir);
+    if let Some(parent) = parent {
+        command.args(["-p", parent]);
+    }
+    command.arg("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    common::Repo::strip_git_env_impl(&mut command);
+    common::sandbox_env(&mut command);
+    for role in ["AUTHOR", "COMMITTER"] {
+        command
+            .env(format!("GIT_{role}_NAME"), "t")
+            .env(format!("GIT_{role}_EMAIL"), "t@t")
+            .env(format!("GIT_{role}_DATE"), "1765533600 +0000");
+    }
+    let output = command.output().expect("git");
+    assert!(output.status.success(), "git commit-tree: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
 fn stdout_is_one_line(ran: &Ran) {
     assert_eq!(ran.stdout.lines().count(), 1, "stdout: {:?}", ran.stdout);
     assert!(ran.stdout.ends_with('\n'));
@@ -278,13 +366,17 @@ fn green_checks_merge_with_a_pinned_put_and_never_gh_pr_merge() {
     assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
     stdout_is_one_line(&ran);
     assert!(
-        ran.stdout.starts_with("merged #7 0123456"),
+        ran.stdout.starts_with("merged #7 38153b0"),
         "{}",
         ran.stdout
     );
     let merges = fixture.merge_calls();
     assert_eq!(merges.len(), 1, "{merges:?}");
     assert!(merges[0].starts_with("gh api --method PUT"), "{merges:?}");
+    let calls = fixture.calls();
+    let asked = calls.iter().position(|c| c.starts_with("git "));
+    let merged = calls.iter().position(|c| *c == merges[0]);
+    assert!(asked.is_some() && asked < merged, "{calls:?}");
     assert!(merges[0].contains(&format!("sha={HEAD}")), "{merges:?}");
     assert!(merges[0].contains("merge_method=merge"), "{merges:?}");
     assert!(!fixture.calls().iter().any(|c| c.starts_with("gh pr merge")));
@@ -301,25 +393,54 @@ fn a_red_check_exits_10_naming_it_and_merges_nothing() {
 }
 
 #[test]
-fn a_pending_check_at_wait_5_exits_11_with_a_next_line_naming_wait() {
+fn a_pending_check_at_wait_5_exits_75_and_ends_on_the_rerun_line() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let ran = fixture.ship(&["7", "--wait", "5"]);
-    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
-    let next = ran
-        .stderr
-        .lines()
-        .find(|l| l.contains("next:") && l.contains("--wait"));
-    assert!(next.is_some(), "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stderr.lines().last(),
+        Some("rerun: greengate ship 7 --wait 5"),
+        "stderr: {}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("<seconds>"), "{}", ran.stderr);
     assert!(ran.stderr.contains("build"));
     assert!(fixture.merge_calls().is_empty());
 }
 
 #[test]
-fn wait_0_reads_once_and_exits_11_when_pending() {
+fn the_default_cap_leaves_the_wait_flag_out_of_the_rerun_line() {
+    let fixture = Fixture::github(&[("build", "pending")]);
+    let ran = fixture.ship(&["7", "--wait", "540", "--json"]);
+    // 540 s of the shrunken test unit is a fraction of a second.
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
+    assert_eq!(ran.stderr.lines().last(), Some("rerun: greengate ship 7"));
+    let object = ran.stdout.clone();
+    assert!(object.contains("\"verb\":\"greengate ship\""), "{object}");
+    assert!(object.contains("\"state\":\"pending\""), "{object}");
+    assert!(object.contains("\"cap_s\":540"), "{object}");
+    assert!(
+        object.contains("\"rerun\":\"greengate ship 7\""),
+        "{object}"
+    );
+    assert!(object.contains("\"status\":\"pending\""), "{object}");
+}
+
+#[test]
+fn a_cap_above_570_is_a_usage_error() {
+    let fixture = Fixture::github(&[("build", "pending")]);
+    let ran = fixture.ship(&["7", "--wait", "571"]);
+    assert_eq!(ran.code, 2, "stderr: {}", ran.stderr);
+    assert!(ran.stderr.contains("570"), "{}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn wait_0_reads_once_and_exits_75_when_pending() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let ran = fixture.ship(&["7", "--wait", "0"]);
-    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty());
     let reads = fixture
         .calls()
@@ -340,6 +461,30 @@ fn a_moved_head_exits_12_without_a_merge() {
     assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
     assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn a_head_behind_its_base_exits_12_behind_without_a_merge_request() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.advance_base();
+    let ran = fixture.ship(&["7", "--json"]);
+    assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+    assert!(
+        ran.stdout.contains("\"status\":\"behind\""),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr.contains("does not contain origin/main"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("git rebase origin/main"),
+        "{}",
+        ran.stderr
+    );
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
 
 #[test]
@@ -364,7 +509,7 @@ fn forgejo() -> (Fixture, PathBuf) {
     let fixture = Fixture::new("https://forge.example.test/o/r.git");
     let forgejo_view = |merged: bool| {
         format!(
-            "{{\"state\":\"open\",\"merged\":{merged},\"mergeable\":true,\"head\":{{\"sha\":\"{HEAD}\"}}}}"
+            "{{\"state\":\"open\",\"merged\":{merged},\"mergeable\":true,\"head\":{{\"sha\":\"{HEAD}\"}},\"base\":{{\"ref\":\"main\"}}}}"
         )
     };
     fixture.state("view.last", &forgejo_view(false));
@@ -419,7 +564,7 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
     let output = command.output().expect("run");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(stdout.starts_with("merged #7 0123456"), "{stdout}");
+    assert!(stdout.starts_with("merged #7 38153b0"), "{stdout}");
     let calls = fixture.calls();
     let merges = fixture.merge_calls();
     assert_eq!(merges.len(), 1, "{calls:?}");
@@ -428,6 +573,84 @@ fn a_forgejo_green_pr_with_the_gate_on_merges_once_through_curl_pinned_to_the_ju
     let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
     assert!(calls.contains(&body), "{calls:?}");
     assert!(!calls.join("\n").contains(TOKEN));
+}
+
+/// The fake merge outlasts a plain call's deadline (2 s, the floor, in 20 ms
+/// units) and not the merge's (6.1 s). A real wait: the deadline under test
+/// kills a process.
+#[test]
+fn a_slow_forgejo_merge_is_not_hung_up_on() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("merge.slow", "3");
+    let mut command = fixture.command(&["7"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let merges = fixture.merge_calls();
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert!(merges[0].contains("--max-time 300"), "{merges:?}");
+}
+
+#[test]
+fn a_forgejo_pr_still_being_re_tested_at_the_first_read_merges_with_no_push() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    let re_testing = format!(
+        "{{\"state\":\"open\",\"merged\":false,\"mergeable\":false,\"head\":{{\"sha\":\"{HEAD}\"}},\"base\":{{\"ref\":\"main\"}}}}"
+    );
+    // The opening read and the first re-read; every later read is mergeable.
+    fixture.state("view.1", &re_testing);
+    fixture.state("view.2", &re_testing);
+    let mut command = fixture.command(&["7"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stdout.starts_with("merged #7 38153b0"), "{stdout}");
+    assert!(
+        stderr.contains("not mergeable (2/3), forge may be re-testing; retrying in"),
+        "{stderr}"
+    );
+    assert_eq!(fixture.merge_calls().len(), 1, "{:?}", fixture.calls());
+    let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
+    assert!(fixture.calls().contains(&body), "{:?}", fixture.calls());
+}
+
+#[test]
+fn a_forgejo_merge_that_lost_a_race_is_asked_again_and_merges_with_no_push() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("merge.race", "");
+    let mut command = fixture.command(&["7"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stdout.starts_with("merged #7 38153b0"), "{stdout}");
+    assert!(
+        stderr.contains("merge lost a race with another merge (1/3); retrying in"),
+        "{stderr}"
+    );
+    let merges = fixture.merge_calls();
+    assert_eq!(merges.len(), 2, "{:?}", fixture.calls());
+    let body = format!("body {{\"Do\":\"merge\",\"head_commit_id\":\"{HEAD}\"}}");
+    assert_eq!(
+        fixture.calls().iter().filter(|c| **c == body).count(),
+        2,
+        "both requests pinned to the judged head"
+    );
 }
 
 #[test]
@@ -448,7 +671,7 @@ fn a_forgejo_remote_with_the_gate_unset_reads_the_checks_then_refuses_only_the_m
         "{stderr}"
     );
     let calls = fixture.calls();
-    assert!(calls.iter().any(|c| c.ends_with("/status")), "{calls:?}");
+    assert!(calls.iter().any(|c| c.contains("/status?")), "{calls:?}");
     assert!(fixture.merge_calls().is_empty(), "{calls:?}");
 }
 
@@ -520,11 +743,24 @@ fn wait_exit(child: &mut Child) -> Option<i32> {
     None
 }
 
+/// The last line a finished child wrote to its piped standard error.
+fn last_stderr_line(child: &mut Child) -> String {
+    use std::io::Read;
+    let mut text = String::new();
+    child
+        .stderr
+        .take()
+        .expect("piped stderr")
+        .read_to_string(&mut text)
+        .expect("read stderr");
+    text.lines().last().unwrap_or_default().to_string()
+}
+
 #[test]
 fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let mut child = fixture
-        .command(&["7", "--wait", "100000"])
+        .command(&["7", "--wait", "570"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -537,6 +773,10 @@ fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
     assert!(sent.success());
     let code = wait_exit(&mut child);
     assert_eq!(code, Some(143));
+    assert_eq!(
+        last_stderr_line(&mut child),
+        "rerun: greengate ship 7 --wait 570"
+    );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
 
@@ -544,7 +784,7 @@ fn sigterm_during_a_poll_exits_143_and_records_no_merge() {
 fn sigint_during_a_poll_exits_130_and_records_no_merge() {
     let fixture = Fixture::github(&[("build", "pending")]);
     let mut child = fixture
-        .command(&["7", "--wait", "100000"])
+        .command(&["7", "--wait", "570"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -556,6 +796,10 @@ fn sigint_during_a_poll_exits_130_and_records_no_merge() {
         .expect("kill");
     assert!(sent.success());
     assert_eq!(wait_exit(&mut child), Some(130));
+    assert_eq!(
+        last_stderr_line(&mut child),
+        "rerun: greengate ship 7 --wait 570"
+    );
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
 
@@ -568,12 +812,12 @@ fn alive(pid: &str) -> bool {
 }
 
 #[test]
-fn a_hanging_gh_ends_in_11_within_its_bound_and_leaves_no_child() {
+fn a_hanging_gh_ends_in_1_within_its_bound_and_leaves_no_child() {
     let fixture = Fixture::github(&[("build", "pass")]);
     fixture.state("hang", "");
     let started = Instant::now();
     let ran = fixture.ship(&["7", "--wait", "1"]);
-    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "{:?}",
@@ -638,10 +882,12 @@ fn zero_checks_on_a_dirty_pull_request_exit_12() {
     fixture.state(
         "view.last",
         &format!(
-            "{{\"state\":\"OPEN\",\"headRefOid\":\"{HEAD}\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"DIRTY\"}}"
+            "{{\"state\":\"OPEN\",\"headRefOid\":\"{HEAD}\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"DIRTY\"}}"
         ),
     );
-    let ran = fixture.ship(&["7", "--wait", "5"]);
+    // A round at the cap makes one forge call and skips the conflict read, so the
+    // cap must outlast the first round (60 units = 1.2 s) on a loaded host.
+    let ran = fixture.ship(&["7", "--wait", "60"]);
     assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
     assert!(ran.stdout.is_empty());
     assert!(fixture.merge_calls().is_empty());
@@ -677,4 +923,225 @@ fn a_stale_untracked_agents_md_is_moved_aside_and_the_checkout_fast_forwarded() 
         "AGENTS.md"
     );
     assert!(!fixture.repo.join("AGENTS.md.greengate-bak").exists());
+}
+
+#[test]
+fn a_merged_pull_request_says_what_the_live_checkout_was_fast_forwarded_to() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    let tip = fixture.with_origin("next.txt");
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    let short = git_at(&fixture.repo, &["rev-parse", "--short", &tip]);
+    assert_eq!(
+        ran.stdout,
+        format!("merged #7 38153b0; live: fast-forwarded to {short}\n")
+    );
+}
+
+#[test]
+fn a_dirty_live_checkout_is_left_alone_with_the_command_to_run() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.with_origin("next.txt");
+    std::fs::write(fixture.repo.join("base.txt"), "edited").expect("write");
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stdout,
+        "merged #7 38153b0; live: left alone (tracked files have uncommitted changes)\n"
+    );
+    let live = std::fs::canonicalize(&fixture.repo).expect("canonicalize");
+    let expected = format!(
+        "greengate: ship: live: left alone (tracked files have uncommitted changes); run: git -C '{}' pull --ff-only",
+        live.display()
+    );
+    assert!(
+        ran.stderr.lines().any(|line| line == expected),
+        "want {expected:?} in {}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn a_branch_with_no_pull_request_exits_3_on_github() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.state("view.fail", "no pull requests found for branch \"x\"\n");
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 3, "stderr: {}", ran.stderr);
+    assert!(ran.stdout.is_empty(), "stdout: {:?}", ran.stdout);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn a_failed_branch_lookup_on_github_stays_exit_1() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.state("view.fail", "gh: authentication required\n");
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
+}
+
+#[test]
+fn a_branch_with_no_open_pull_request_exits_3_on_forgejo() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", "[]");
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn an_unreadable_branch_list_on_forgejo_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", "not json");
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_detached_head_with_no_pr_argument_stays_exit_1() {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    let committed = fixture.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "x",
+    ]);
+    assert!(committed.status.success());
+    assert!(fixture
+        .git(&["checkout", "--detach", "-q"])
+        .status
+        .success());
+    let ran = fixture.ship(&[]);
+    assert_eq!(ran.code, 1, "stderr: {}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty());
+}
+
+#[test]
+fn a_matching_forgejo_pull_request_without_a_number_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    let branch = fixture.git(&["symbolic-ref", "--short", "HEAD"]);
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    fixture.state("pulls", &format!("[{{\"head\":{{\"ref\":\"{branch}\"}}}}]"));
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_full_page_without_the_branch_on_forgejo_stays_exit_1() {
+    let (fixture, home) = forgejo();
+    let entry = "{\"number\":1,\"head\":{\"ref\":\"other\"}}";
+    fixture.state("pulls", &format!("[{}]", vec![entry; 50].join(",")));
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_failed_branch_list_call_on_forgejo_stays_exit_1() {
+    // No `pulls` state file: the fake curl's `cat` fails, so the call fails.
+    let (fixture, home) = forgejo();
+    let mut command = fixture.command(&[]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn a_forgejo_aggregate_on_a_later_status_page_holds_the_merge_while_pending() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state(
+        "checks.2",
+        "{\"state\":\"pending\",\"statuses\":[{\"context\":\"PR Validation / CI green (pull_request)\",\"status\":\"pending\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}",
+    );
+    let mut command = fixture.command(&["7", "--wait", "0"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(75), "{stderr}");
+    assert!(
+        stderr.contains("PR Validation / CI green (pull_request)"),
+        "{stderr}"
+    );
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+    let calls = fixture.calls();
+    assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
+}
+
+#[test]
+fn a_forgejo_head_whose_status_pages_never_end_is_unreadable_and_never_merges() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("checks.endless", "");
+    let mut command = fixture.command(&["7", "--wait", "0"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("read failed"), "{stderr}");
+    assert!(
+        fixture.calls().iter().any(|c| c.contains("page=2")),
+        "{:?}",
+        fixture.calls()
+    );
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+}
+
+/// What Forgejo answers past the last status page: `null`, never `[]`.
+const NULL_STATUS_PAGE: &str = "{\"state\":\"success\",\"statuses\":null}";
+
+#[test]
+fn a_null_forgejo_status_page_ends_the_list_and_ship_merges_on_page_one() {
+    let (fixture, home) = forgejo();
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+    fixture.state("checks.2", NULL_STATUS_PAGE);
+    let mut command = fixture.command(&["7", "--wait", "0"]);
+    command.env("HOME", &home);
+    let output = command.output().expect("run");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fixture.merge_calls().len(), 1, "{:?}", fixture.calls());
+    let calls = fixture.calls();
+    assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
+}
+
+#[test]
+fn a_null_forgejo_status_page_ends_the_list_and_ci_wait_judges_page_one() {
+    for (status, code) in [("success", 0), ("failure", 10)] {
+        let (fixture, home) = forgejo();
+        fixture.state(
+            "checks",
+            &format!("{{\"state\":\"{status}\",\"statuses\":[{{\"context\":\"ci\",\"status\":\"{status}\",\"updated_at\":\"2026-12-12T10:00:00Z\"}}]}}"),
+        );
+        fixture.state("checks.2", NULL_STATUS_PAGE);
+        let mut command = fixture.verb(&["ci", "wait"], &["--pr", "7", "--wait", "0"]);
+        command.env("HOME", &home);
+        let output = command.output().expect("run");
+        assert_eq!(output.status.code(), Some(code), "{status}: {output:?}");
+        let calls = fixture.calls();
+        assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
+    }
 }

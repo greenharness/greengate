@@ -1,0 +1,68 @@
+# main's signed note for a release (release.prerequisite-evidence): the
+# `sign` job of main's run signs the gate <gate> for the tree it passed, as a
+# note of refs/notes/greensummit; a v* tag ships on that note, verified, and
+# runs no test. gg_main_note waits for a note on the tree whose `gates` line
+# names the gate as a whole word. Unverified: it only says when to stop
+# waiting; the verify step decides. Returns 0 found; 1 none after the wait
+# (what, why, next on stderr); 2 usage (a poll below 1 too); 3 origin's notes, or the note on the
+# tree, could not be read (a missing ref is "not yet").
+gg_main_note() { # <gate> <tree> <wait-s> <poll-s>
+  local gate=${1:-} tree=${2:-} start now rc note err said=
+  case "${3:-}:${4:-}" in
+    *[!0-9:]* | :* | *:) tree= ;;
+  esac
+  case "${4:-}" in
+    *[!0]*) ;;
+    *) tree= ;; # a poll of 0 would hammer origin
+  esac
+  if [ -z "$gate" ] || [ -z "$tree" ]; then
+    echo "evidence: usage: gg_main_note <gate> <tree> <wait-s> <poll-s>" >&2
+    return 2
+  fi
+  start=$(date +%s)
+  while :; do
+    rc=0
+    err=$(GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/notes/greensummit 2>&1 > /dev/null) || rc=$?
+    if [ "$rc" = 0 ]; then
+      err=$(GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --depth=1 origin \
+        '+refs/notes/greensummit:refs/notes/greensummit' 2>&1) || rc=128
+    fi
+    if [ "$rc" = 0 ]; then
+      err=$(git notes --ref greensummit list "$tree" 2>&1 > /dev/null) || rc=$?
+      case $rc in
+        0)
+          if ! note=$(git notes --ref greensummit show "$tree" 2>&1); then
+            err=$note rc=128
+          elif printf '%s\n' "$note" | awk -v g="$gate" '$1 == "gates" { for (i = 2; i <= NF; i++) if ($i == g) f = 1 } END { exit !f }'; then
+            return 0
+          elif [ -z "$said" ]; then
+            echo "evidence: tree ${tree:0:7} has a note, but it names no $gate" >&2
+            said=1
+          fi
+          ;;
+        1) rc=0 ;; # no note on the tree yet
+      esac
+    elif [ "$rc" = 2 ]; then
+      rc=0 # origin has no notes yet
+    fi
+    if [ "$rc" != 0 ]; then
+      echo "evidence: could not read refs/notes/greensummit from origin:" >&2
+      printf '  %s\n' "$(printf '%s\n' "$err" | tail -n 1 | cut -c1-76)" >&2
+      echo "evidence: next: check the network and the job token, then re-run this release" >&2
+      return 3
+    fi
+    now=$(date +%s)
+    if [ $((now - start)) -ge "$3" ]; then
+      echo "evidence: no $gate note for tree ${tree:0:7} after $((now - start))s." >&2
+      echo "evidence: why: main's CI never passed this tree (red, [skip ci]," >&2
+      echo "  not merged), or its sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
+      echo "evidence: next: fix main and tag the new merge commit, or set the" >&2
+      echo "  secret ATTEST_SIGNING_KEY, re-run main's sign job, then this" >&2
+      echo "  release; see" >&2
+      echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
+      return 1
+    fi
+    echo "evidence: waiting for the $gate note on tree ${tree:0:7} ($((now - start))/$3 s)" >&2
+    sleep "$4"
+  done
+}

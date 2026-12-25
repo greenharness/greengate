@@ -8,10 +8,12 @@
 # push gate's signed note on the head and posts the commit status
 # `greensummit/push-gate`, which is that pull request's green — and the full
 # set on each push to main, where failing tests are labelled new or still
-# failing and summed up in the status `greensummit/main-tests`. A v* tag runs
-# the suite as in `maintenance`: this template has no `sign` or `evidence`
-# job. Any other repository (`maintenance`, or no `set mode`) runs everything
-# everywhere.
+# failing and summed up in the status `greensummit/main-tests`. A v* tag, in
+# `rnd` and `maintenance` alike, re-runs no test: after a green main the `sign`
+# job signs the gate `ci-main-go`, and the `evidence` job ships only on that
+# verified note for the tagged tree, or refuses; `audit` still runs. Any other
+# repository (`maintenance`, or no greengate.conf) runs everything on a pull
+# request and on main.
 name: checks
 
 on:
@@ -27,7 +29,7 @@ jobs:
   mode:
     runs-on: docker
     container:
-      image: node:lts
+      image: node:26
     timeout-minutes: 5
     permissions:
       contents: read
@@ -37,7 +39,7 @@ jobs:
       full: ${{ steps.mode.outputs.full }}
     steps:
       # The head, not a merge preview: the push gate signed the head.
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       # A pull request is `rnd` only when its base branch AND its head say so,
@@ -160,7 +162,8 @@ jobs:
 
   go:
     needs: mode
-    if: needs.mode.outputs.full == 'true'
+    # A v* tag, in either mode, reuses main's signed evidence instead (the `evidence` job).
+    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')
     # One run per ref at a time: two main runs would race on the baseline
     # below. holds-until: main merges land further apart than one run; a run
     # still pending when a newer push arrives is replaced and its commit gets
@@ -170,13 +173,32 @@ jobs:
       cancel-in-progress: false
     runs-on: docker
     container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
       image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
     timeout-minutes: 20
     permissions:
       contents: read
       statuses: write # greensummit/main-tests, rnd only
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # amont.attest: when every pre-push block gate passed locally, amont
       # left a SIGNED note (refs/notes/greensummit) on the tree it tested.
       # This step verifies that note and reports which gates it covers, so the
@@ -196,7 +218,7 @@ jobs:
       # action.
       - id: attest
         uses: https://github.com/greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
-      - run: test -z "$(gofmt -l .)" # pre-commit-gofmt
+      - run: out=$(gofmt -l .) && test -z "$out" # pre-commit-gofmt
       - run: go vet ./... # pre-commit-go-vet
       - run: go test ./... # pre-push-go-test
         if: ${{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') }}
@@ -215,7 +237,7 @@ jobs:
       # post greensummit/main-tests, which the next merging agent reads.
       - id: baseline
         if: ${{ always() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
-        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: https://code.forgejo.org/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci/baseline
           key: rnd-main-failures-${{ github.sha }}
@@ -443,7 +465,7 @@ jobs:
           echo "save=$gg_save" >> "${GITHUB_OUTPUT:-/dev/null}"
           # <<< greengate main-tests labels
       - if: ${{ always() && steps.label.outputs.save == 'true' }}
-        uses: https://code.forgejo.org/actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: https://code.forgejo.org/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci/baseline
           key: rnd-main-failures-${{ github.sha }}
@@ -476,16 +498,249 @@ jobs:
             *) echo "::error::posting greensummit/main-tests failed: HTTP $code"; cat status.out >&2; exit 1 ;;
           esac
 
+  # main only: sign the gate `ci-main-go` ("main's `go` job passed on this
+  # tree") as a greensummit note, which is what a release ships on
+  # (ADR-0041, ADR-0087, ADR-0094: in `rnd` and `maintenance` alike a release
+  # reuses main's evidence and re-runs no suite). Its own job, so the key
+  # never shares a runner with the tests, and only after `go` succeeded (the
+  # default `success()`, never `always()`): a red main signs nothing. Setup,
+  # once per repository (https://greenharness.github.io/greengate/ci.html#signing-mains-evidence):
+  # an ed25519 key whose private half is the secret ATTEST_SIGNING_KEY, and
+  # whose public half is a `ci@main namespaces="greensummit" ssh-ed25519 …`
+  # line in .forgejo/allowed_signers. Without them this job fails and main is red.
+  sign:
+    needs: go
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: docker
+    container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
+      image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
+    timeout-minutes: 10
+    permissions:
+      contents: write # refs/notes/greensummit
+    steps:
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: sign
+        uses: https://github.com/greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        with:
+          key: ${{ secrets.ATTEST_SIGNING_KEY }}
+          gates: ci-main-go
+          producer: main-sign
+      - name: ci-main-go reached origin
+        shell: bash
+        env:
+          GATE: ci-main-go
+          STATUS: ${{ steps.sign.outputs.status }}
+        run: |
+          set -euo pipefail
+          # >>> greengate sign evidence (keep every copy identical)
+          : "${GATE:?set GATE: ci-main-<family> (rust, go, python or js) in the env of this step}"
+          case "$STATUS" in
+            pushed | already-present)
+              echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
+              ;;
+            *)
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse"
+              echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
+              echo "  .forgejo/allowed_signers, then re-run this job; see" >&2
+              echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
+              exit 1
+              ;;
+          esac
+          # <<< greengate sign evidence
+
+  # Release: main's run already proved this tree, so a v* tag re-runs no
+  # test (release.prerequisite-evidence, ADR-0041). It waits up to 45 min for
+  # the `sign` job's note naming `ci-main-go` on the tagged tree, and ships only
+  # when greensummit verifies that note, signed by `ci@main` on linux, against
+  # the tagged tree's allowed_signers; a tree main never passed (a red main,
+  # a `[skip ci]` commit, a tree not merged) is refused. A job that publishes
+  # what ships needs `evidence` (and `audit`). It holds a runner while it
+  # waits: the pool needs a second slot for main's run.
+  evidence:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: docker
+    container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
+      image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: main's signed note for this tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          # >>> greengate main note (keep every copy identical)
+          # main's signed note for a release (release.prerequisite-evidence): the
+          # `sign` job of main's run signs the gate <gate> for the tree it passed, as a
+          # note of refs/notes/greensummit; a v* tag ships on that note, verified, and
+          # runs no test. gg_main_note waits for a note on the tree whose `gates` line
+          # names the gate as a whole word. Unverified: it only says when to stop
+          # waiting; the verify step decides. Returns 0 found; 1 none after the wait
+          # (what, why, next on stderr); 2 usage (a poll below 1 too); 3 origin's notes, or the note on the
+          # tree, could not be read (a missing ref is "not yet").
+          gg_main_note() { # <gate> <tree> <wait-s> <poll-s>
+            local gate=${1:-} tree=${2:-} start now rc note err said=
+            case "${3:-}:${4:-}" in
+              *[!0-9:]* | :* | *:) tree= ;;
+            esac
+            case "${4:-}" in
+              *[!0]*) ;;
+              *) tree= ;; # a poll of 0 would hammer origin
+            esac
+            if [ -z "$gate" ] || [ -z "$tree" ]; then
+              echo "evidence: usage: gg_main_note <gate> <tree> <wait-s> <poll-s>" >&2
+              return 2
+            fi
+            start=$(date +%s)
+            while :; do
+              rc=0
+              err=$(GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/notes/greensummit 2>&1 > /dev/null) || rc=$?
+              if [ "$rc" = 0 ]; then
+                err=$(GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --depth=1 origin \
+                  '+refs/notes/greensummit:refs/notes/greensummit' 2>&1) || rc=128
+              fi
+              if [ "$rc" = 0 ]; then
+                err=$(git notes --ref greensummit list "$tree" 2>&1 > /dev/null) || rc=$?
+                case $rc in
+                  0)
+                    if ! note=$(git notes --ref greensummit show "$tree" 2>&1); then
+                      err=$note rc=128
+                    elif printf '%s\n' "$note" | awk -v g="$gate" '$1 == "gates" { for (i = 2; i <= NF; i++) if ($i == g) f = 1 } END { exit !f }'; then
+                      return 0
+                    elif [ -z "$said" ]; then
+                      echo "evidence: tree ${tree:0:7} has a note, but it names no $gate" >&2
+                      said=1
+                    fi
+                    ;;
+                  1) rc=0 ;; # no note on the tree yet
+                esac
+              elif [ "$rc" = 2 ]; then
+                rc=0 # origin has no notes yet
+              fi
+              if [ "$rc" != 0 ]; then
+                echo "evidence: could not read refs/notes/greensummit from origin:" >&2
+                printf '  %s\n' "$(printf '%s\n' "$err" | tail -n 1 | cut -c1-76)" >&2
+                echo "evidence: next: check the network and the job token, then re-run this release" >&2
+                return 3
+              fi
+              now=$(date +%s)
+              if [ $((now - start)) -ge "$3" ]; then
+                echo "evidence: no $gate note for tree ${tree:0:7} after $((now - start))s." >&2
+                echo "evidence: why: main's CI never passed this tree (red, [skip ci]," >&2
+                echo "  not merged), or its sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
+                echo "evidence: next: fix main and tag the new merge commit, or set the" >&2
+                echo "  secret ATTEST_SIGNING_KEY, re-run main's sign job, then this" >&2
+                echo "  release; see" >&2
+                echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
+                return 1
+              fi
+              echo "evidence: waiting for the $gate note on tree ${tree:0:7} ($((now - start))/$3 s)" >&2
+              sleep "$4"
+            done
+          }
+          # <<< greengate main note
+          gg_main_note ci-main-go "$(git rev-parse 'HEAD^{tree}')" 2700 30
+      - id: signed
+        uses: https://github.com/greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        with:
+          principal: ci@main
+          platform: linux
+      - name: the release reuses it
+        shell: bash
+        env:
+          GATES: ${{ steps.signed.outputs.gates }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse --short=7 'HEAD^{tree}')
+          # >>> greengate main verified (keep every copy identical)
+          # The decision: 0 when the verify step's `gates` (a JSON array) holds the
+          # gate as an element; else what and next on stderr, and 1 (2 when the gate is empty).
+          gg_main_verified() { # <gate> <gates-json> <short-tree>
+            if [ -z "${1:-}" ]; then
+              echo "evidence: usage: gg_main_verified <gate> <gates-json> <short-tree>" >&2
+              return 2
+            fi
+            case "${2:-}" in
+              *"\"$1\""*) return 0 ;;
+            esac
+            echo "evidence: no verified $1 on linux for tree ${3:-?} signed by ci@main" >&2
+            echo "evidence: next: read the verify step's reasons above, or run" >&2
+            echo "  greensummit covered --principal ci@main --platform linux" >&2
+            return 1
+          }
+          # <<< greengate main verified
+          gg_main_verified ci-main-go "$GATES" "$tree"
+          printf "release reuses main's evidence for tree %s\n  ci-main-go signed by ci@main; no test job runs\n" \
+            "$tree" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
   # pre-push-audit-go's split: advisory on branches, blocking on a v* release.
   audit:
     needs: mode
     if: needs.mode.outputs.full == 'true'
     runs-on: docker
     container:
+      # float: only the launcher; GOTOOLCHAIN=auto runs the version go.mod names
       image: golang:latest
+      env:
+        GOTOOLCHAIN: auto
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      # The image carries no Node, and the checkout and cache actions below are
+      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # a Node action too). Needs curl and ca-certificates, which the full Debian-based
+      # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
+      - name: Install Node 24 for the actions
+        run: |
+          set -eu
+          case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
+          base=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          curl -fsSL "$base/$f" -o "/tmp/$f"
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
+          node --version
+      - uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: govulncheck ./...

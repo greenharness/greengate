@@ -74,7 +74,7 @@ $ curl -fsSL https://raw.githubusercontent.com/greenharness/greengate/main/templ
 | `pre-commit-ruff` / `pre-commit-pyright` | `ruff check .` / `pyright --warnings` |
 | `pre-push-pytest` | `pytest` |
 | `pre-push-audit-python` | `pip-audit -r requirements.txt` |
-| `pre-commit-gofmt` / `pre-commit-go-vet` | `test -z "$(gofmt -l .)"` / `go vet ./...` |
+| `pre-commit-gofmt` / `pre-commit-go-vet` | `out=$(gofmt -l .) && test -z "$out"` / `go vet ./...` |
 | `pre-push-go-test` | `go test ./...` |
 | `pre-push-audit-go` | `govulncheck ./...` |
 | `ban-terms`, `secrets`, `large-files`, `merge-conflict`, commit/branch conventions, `pull-rebase` | **deliberately local-only** — see above |
@@ -117,10 +117,17 @@ greengate ci-snippets           # rewrites the differing bodies in place
 greengate ci-snippets --root ../other-repo
 ```
 
-The eleven names are `failing tests go`, `failing tests js`, `failing tests
-python`, `failing tests rust`, `main-tests labels`, `project mode`,
-`pull-request mode`, `red-main labels`, `release evidence`, `sign evidence`
-and `verified gate`; `greengate ci-snippets --help` lists them, one per line.
+The thirteen names are `failing tests go`, `failing tests js`, `failing tests
+python`, `failing tests rust`, `main note`, `main verified`, `main-tests
+labels`, `project mode`, `pull-request mode`, `red-main labels`, `release
+evidence`, `sign evidence` and `verified gate`; `greengate ci-snippets --help`
+lists them, one per line. Every template carries `project mode`, `pull-request
+mode`, `main-tests labels`, its language's extractor and `sign evidence`, which
+reads its gate from the step's `GATE` variable (`ci-main-js`, `ci-main-rust`,
+…), so the body is identical in every family. The Rust, Go and Python templates
+add `main note` and `main verified`, the wait for main's signed note and its
+decision; the JS templates add `release evidence` and `verified gate`, the same
+for a release that also reads main's status in `rnd`.
 `red-main labels` is deprecated: no template marks it any more, it stays
 embedded so a copy that already carries it keeps matching, and it is removed
 after ticket-vision migrates (t05). A name this greengate does not know is warned
@@ -160,7 +167,8 @@ difference at commit time and, with `greengate.fix true`, rewrites and
 re-stages the file, leaving a file with unstaged changes alone. It warns rather
 than blocks, because two machines on two greengate versions would otherwise
 block each other; raise it with a `severity` line once every machine has the
-same release.
+same release. Raised to `block`, it refuses the commit while any copy differs,
+a file it left alone included.
 
 ## Project mode rnd
 
@@ -193,14 +201,15 @@ the `mode` job and moves the proof to main:
   since <sha>` or `new (no baseline)`, and posts the status
   `greensummit/main-tests`: `main green`, or `red main since <sha>: <ids>`.
   The next agent that merges reads it and files it; nothing blocks the
-  merge (`ci.red-rnd-main-is-fixed-forward`). In the JS templates, when the
-  `js` job succeeded, the `sign` job signs the gate `ci-main-js` for main's
-  tree with the CI key (see [Signing main's evidence](#signing-mains-evidence));
-  a red main signs nothing.
-- **A `v*` tag** in the Rust, Go and Python templates still runs the whole
-  suite: they have no `sign` or `evidence` job, and nothing else would test
-  the tagged tree. In the JS templates it re-runs no test
-  (`release.prerequisite-evidence`, ADR-0041). The `js` job is skipped, and the `evidence` job fetches main's
+  merge (`ci.red-rnd-main-is-fixed-forward`). When the test job succeeded, the
+  `sign` job signs the gate `ci-main-<lang>` (`ci-main-js`, `ci-main-rust`, …)
+  for main's tree with the CI key (see [Signing main's
+  evidence](#signing-mains-evidence)); a red main signs nothing.
+- **A `v*` tag** re-runs no test (`release.prerequisite-evidence`, ADR-0041).
+  In the Rust, Go and Python templates the `evidence` job waits for the signed
+  note alone, in either mode (see [A release in
+  `maintenance`](#a-release-in-maintenance)). In the JS templates the `js` job
+  is skipped, and the `evidence` job fetches main's
   last 50 commits and looks, on main's first-parent line, for a commit with
   the tagged tree whose `greensummit/main-tests` status is `success`. A
   merge commit shares its tree with the pull request's head, so a tag on
@@ -281,10 +290,37 @@ labelling script and the release-evidence snippet sit between `# >>>` and
 `# <<<` markers and are copied verbatim; greengate's own tests run them
 (`tests/it/ci_templates.rs`).
 
+### A release in `maintenance`
+
+ADR-0094 has a release reuse main's evidence for the exact tree in both
+modes, so the release path above is not `rnd`'s alone:
+
+- **JS.** In `maintenance` (or with no `set mode`) a pull request and main
+  run everything, as before. After a green main the `sign` job signs
+  `ci-main-js`, and a `v*` tag skips the `js` job and runs `evidence`, which
+  waits up to 45 minutes for that note and ships only when greensummit
+  verifies it. `maintenance` posts no `greensummit/main-tests` and the
+  evidence job does not read it: the signed note is the evidence.
+- **Rust, Go and Python.** A release reads no mode: `evidence` needs only
+  the signed note. Main's
+  push signs `ci-main-rust`, `ci-main-go` or `ci-main-python` after the suite
+  job passed; a `v*` tag skips the suite and runs `evidence`, which waits up
+  to 45 minutes for the note on the tagged tree and refuses when there is
+  none (a red main, a `[skip ci]` commit, a tree not merged to main, no
+  `ATTEST_SIGNING_KEY`). `audit` still runs on a tag, blocking.
+
+Both need the CI key of [Signing main's evidence](#signing-mains-evidence):
+without it main goes red and the release refuses, rather than re-running the
+suite.
+
+To go back, revert the templates, or your own copy of them: the suite job
+then runs on a tag again. Notes already written to `refs/notes/greensummit`
+stay inert.
+
 ### Signing main's evidence
 
-An `rnd` repository needs a CI key before it adopts the template's `sign`
-job (greengate 6.9.0); without it main goes red and every release refuses.
+A repository needs a CI key before it adopts the template's `sign`
+job (greengate 6.9.0; every mode since the next release); without it main goes red and every release refuses.
 Once per repository:
 
 ```sh
@@ -540,14 +576,72 @@ holds the key:
    passed writes a result file (gate, platform, tree) and uploads it.
    The load scenarios (`make test-load`) are the `load` job, gates
    `ci-load-ubuntu` and `ci-load-macos`.
-3. **`sign`** is the only job with the key. It signs a result only when it
+3. **`sign`** is the only job with the key. It signs the gates `verify` reused
+   from a pull request (below), and a result only when it
    succeeded, names the tree `sign` itself is standing on, and names the
    platform the workflow declares for that gate (`scripts/ci-attest-sign-plan.sh`),
    one block per platform. It runs on `push` and on same-repository pull
-   requests, never for a fork (no secret) and never on `schedule`. A branch
+   requests, never for a fork (no secret), never for a pull request labelled
+   `no-pr-sign`, and never on `schedule`. A branch
    push runs through `pull_request`, so that is where a branch's signatures are
    made; the merge to `main` finds them again because the declared inputs are
    unchanged.
+
+### Reusing a pull request's run
+
+A pull request's passing leg proves the tree it checked out. When the push to
+`main` checks out that same tree, the leg need not run again (decisions
+ADR-0110), even where no signature was made: `sign` waits for every leg, so a
+pull request merged while one hung, or one labelled `no-pr-sign`, leaves
+none. greensummit's
+[`reuse/`](https://github.com/greenharness/greensummit/tree/main/reuse)
+sub-action does both halves:
+
+- the leg's **last step** records the gate it passed, with a hash of its
+  command (`mode: record`, on success only);
+- **on a push to `main`**, the same gate is asked back from the merged pull
+  request's run of the same job. A signature is asked first.
+
+The run says which happened, one line per gate:
+
+```text
+ci-rust: skipped, reused rust from run 50828000093 (ADR-0110)
+ci-msrv: running, no valid signature; not reused: no merged pull request …
+```
+
+In greengate's `ci.yaml`, `verify` does the asking and `sign` signs the reused
+gates. In the GitHub templates the suite job asks for itself, its check steps
+are skipped, and `sign` signs `ci-main-<lang>` as if they had run. Both reuse
+in `maintenance` only. A template's gate line is the job's check commands
+followed by the tool versions, so another version runs the checks: keep it in
+step with the steps when you edit them. The job needs `actions: read`,
+`checks: read` and `pull-requests: read`. A read that fails, or times out,
+runs the checks. GitHub only: Forgejo has no check run to read.
+
+greengate's own legs compare the command, not the version of each linter
+installed on the runner, as a signature does not either.
+
+**Stopping it.** A red `main` on a gate that an earlier run reused on that
+tree means the reuse missed a failure. Whoever handles the red run turns it
+off the same day, with no commit:
+
+```sh
+gh variable set CI_PR_PROOF_REUSE --body off --repo <owner>/<repo>
+```
+
+Then:
+
+- hold releases until a push run on `main` shows that gate running and
+  passing. The signature made from the reuse outlives the switch and covers
+  every tree with the same inputs, so the fix must change one the gate reads;
+  when the cause was outside the repository (a runner image, a service),
+  change the workflow file, which every gate reads;
+- file a ticket to revisit ADR-0110;
+- once the cause is fixed, `gh variable delete CI_PR_PROOF_REUSE --repo
+  <owner>/<repo>`.
+
+greengate's weekly `schedule` run reuses nothing. The templates have no such
+run: a miss there is seen when a later change fails on the same behaviour.
 
 ### Which event proves what
 
@@ -557,7 +651,7 @@ a bad release (decisions plan 2026-10-17-amont-ci-proves-platforms-once):
 | event | runs |
 |---|---|
 | pull request | Linux: `rust`, `msrv`, `deps`, `hooks (ubuntu)` |
-| push to `main` | what the pull request deferred: `hooks (macos)`, the Windows `cargo test`, both `load` legs, each skipped where a signature covers the tree |
+| push to `main` | what the pull request deferred: `hooks (macos)`, the Windows `cargo test`, both `load` legs, each skipped where a signature covers the tree; a leg the pull request did pass on this tree is skipped by reuse |
 | tag | nothing new: the release waits until every gate is attested for the tagged tree |
 
 A pull request runs macOS, Windows and `load` too when it changes something
