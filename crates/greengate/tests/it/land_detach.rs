@@ -722,3 +722,141 @@ fn a_tag_line_whose_history_cannot_be_read_is_refused() {
     .expect("dangling ref");
     assert_tag_line_unreadable(&fx, "no-such-command", "origin/main");
 }
+
+/// The last line of stderr, which the wait contract fixes at 75, 130 and 143.
+fn last_stderr_line(ran: &Ran) -> &str {
+    ran.stderr.trim_end().lines().last().unwrap_or_default()
+}
+
+#[test]
+fn a_wait_whose_cap_ends_with_the_worker_running_exits_75_and_prints_the_rerun_line_last() {
+    let fx = ahead();
+    let shim = parking_shim(&fx);
+    let launched = run(&fx, &["--detach", "--json"], Some(&shim));
+    assert_eq!(launched.code, 0, "{}", launched.stderr);
+    let receipt = receipt_of(&launched);
+    worker_pid(&receipt);
+    let waited = run(&fx, &["--wait", &receipt, "--max-wait", "0"], None);
+    assert_eq!(waited.code, 75, "{}{}", waited.stdout, waited.stderr);
+    assert_eq!(
+        last_stderr_line(&waited),
+        format!("rerun: greengate land --wait '{receipt}' --max-wait 0")
+    );
+    assert_eq!(waited.stdout, "", "no verdict while it runs");
+    // The wait ended, not the land: the worker finishes, and the rerun line works.
+    release(&shim);
+    assert_eq!(wait_for(&fx, &receipt).code, 0);
+}
+
+#[test]
+fn json_prints_one_object_at_75_and_at_the_end() {
+    let fx = ahead();
+    let shim = parking_shim(&fx);
+    let launched = run(&fx, &["--detach", "--json"], Some(&shim));
+    let receipt = receipt_of(&launched);
+    worker_pid(&receipt);
+    let pending = run(
+        &fx,
+        &["--wait", &receipt, "--max-wait", "0", "--json"],
+        None,
+    );
+    assert_eq!(pending.code, 75, "{}", pending.stderr);
+    assert_eq!(
+        pending.stdout.trim().lines().count(),
+        1,
+        "{}",
+        pending.stdout
+    );
+    for key in [
+        "\"verb\":\"greengate land --wait\"",
+        "\"state\":\"pending\"",
+        "\"exit\":75",
+        "\"cap_s\":0",
+        "\"polls\":1",
+        "\"detail\":{\"status\":\"running\"}",
+        "\"rerun\":\"greengate land --wait ",
+    ] {
+        assert!(pending.stdout.contains(key), "{key} in {}", pending.stdout);
+    }
+    assert!(last_stderr_line(&pending).starts_with("rerun: greengate land --wait "));
+    release(&shim);
+    let done = run(&fx, &["--wait", &receipt, "--json"], None);
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    assert_eq!(done.stdout.trim().lines().count(), 1, "{}", done.stdout);
+    assert!(done.stdout.contains("\"state\":\"ok\""), "{}", done.stdout);
+    assert!(done.stdout.contains("\"cap_s\":540"), "{}", done.stdout);
+    assert!(!done.stdout.contains("\"rerun\""), "{}", done.stdout);
+}
+
+#[test]
+fn a_cap_above_570_is_a_usage_error_and_json_still_prints_an_object() {
+    let fx = ahead();
+    let missing = run(
+        &fx,
+        &["--wait", "/nonexistent", "--max-wait", "7", "--json"],
+        None,
+    );
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    assert!(
+        missing.stdout.contains("\"cap_s\":7"),
+        "a missing receipt reports the cap given: {}",
+        missing.stdout
+    );
+    let refused = run(&fx, &["--wait", "r", "--max-wait", "571"], None);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(refused.stderr.contains("above 570"), "{}", refused.stderr);
+    let json = run(&fx, &["--wait", "r", "--max-wait", "571", "--json"], None);
+    assert_eq!(json.code, 2);
+    assert_eq!(json.stdout.trim().lines().count(), 1, "{}", json.stdout);
+    assert!(
+        json.stdout.contains("\"state\":\"error\""),
+        "{}",
+        json.stdout
+    );
+    let inline = run(&fx, &["--wait=r", "--max-wait", "571", "--json"], None);
+    assert_eq!(inline.code, 2);
+    assert!(
+        inline.stdout.contains("\"verb\":\"greengate land --wait\""),
+        "the inline spelling prints the wait object too: {}",
+        inline.stdout
+    );
+    assert_eq!(run(&fx, &["--max-wait", "5"], None).code, 2);
+}
+
+#[test]
+fn sigterm_stops_the_waiting_only_with_143_and_the_rerun_line() {
+    let fx = ahead();
+    let shim = parking_shim(&fx);
+    let launched = run(&fx, &["--detach", "--json"], Some(&shim));
+    let receipt = receipt_of(&launched);
+    worker_pid(&receipt);
+    let mut cmd = common::amont_cmd();
+    cmd.args(["land", "--wait", &receipt])
+        .current_dir(&fx.r.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    common::Repo::strip_git_env_impl(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn the wait");
+    // Its first line comes after the handlers are installed.
+    let mut stderr = std::io::BufReader::new(child.stderr.take().expect("stderr"));
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stderr, &mut first).expect("first line");
+    assert!(first.starts_with("waiting on "), "{first}");
+    let started = Instant::now();
+    signal(child.id(), "-TERM");
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).expect("the rest of stderr");
+    let out = child.wait_with_output().expect("wait output");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "stopped before the cap"
+    );
+    assert_eq!(out.status.code(), Some(143));
+    let last = rest.trim_end().lines().last().unwrap_or_default();
+    assert_eq!(last, format!("rerun: greengate land --wait '{receipt}'"));
+    // The land itself was not stopped.
+    assert_eq!(receipt_field(&receipt_text(&receipt), "status"), "running");
+    release(&shim);
+    assert_eq!(wait_for(&fx, &receipt).code, 0);
+}
