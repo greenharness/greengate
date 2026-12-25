@@ -233,5 +233,6 @@ and the Go one over a real `go test -json` run, when go is installed.
 - lang:rust (sonnet): approve-with-changes, Delta approve; job-key reader widened (85k+13k).
 - unix (sonnet): approve-with-changes, Delta approve; cancelled baseline fixed (57k+19k).
 - platform (sonnet): approve-with-changes, Delta approve; one template per repository documented (73k+19k). Earlier rounds: this file at e18fe0a00.
+- Phase 2, release commit ab345dbfa: implementation-review (opus) and backend, lang:rust, unix, platform (sonnet) approve, round 1 (87k+48k+39k+48k+47k). Kept: the notes cite ADR-0114, deliberate: the source comments do too, and ADR-0119 only narrows it.
 
 <!-- panel: repos=greengate adds=contract reviewers=backend,lang:rust,platform,tui,unix,architect,po,codex body-sha=c8423c59dcad -->
