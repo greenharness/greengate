@@ -414,9 +414,9 @@ fn unknown_argument(word: &str) -> String {
 }
 
 /// The cap of `--wait`, in seconds: 0 reads the receipt once, above
-/// [`crate::ship_run::MAX_WAIT_SECONDS`] a call the Bash tool would kill first.
+/// [`crate::ship::MAX_WAIT_SECONDS`] a call the Bash tool would kill first.
 fn cap_seconds(text: &str) -> Result<u64, String> {
-    let max = crate::ship_run::MAX_WAIT_SECONDS;
+    let max = crate::ship::MAX_WAIT_SECONDS;
     match text.parse::<u64>() {
         Ok(n) if n <= max => Ok(n),
         Ok(n) => Err(format!(
