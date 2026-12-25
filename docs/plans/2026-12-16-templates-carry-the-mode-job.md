@@ -202,6 +202,7 @@ and the Go one over a real `go test -json` run, when go is installed.
 
 - After merging main (2026-12-25): `cargo test --locked -p greengate --test it ci_` → all pass → 105 passed, 0 failed; `cargo test --locked -p greengate-runtime ci_snippets` → pass → 9 passed; `actionlint` on the four GitHub templates → clean → exit 0.
 - Pilot after the merge: the `test` and `label` steps read out of the merged Rust and Go templates, both forges, run on scratch projects with one red test, twice → non-zero test step, `new (no baseline)` then `still failing since aaaaaaa`, `save=true` → as expected (`pilot::breaks`, `ex.com/p.TestA/s`).
+- Final tree 8294cb6aa (2026-12-25): `cargo test --locked -p greengate --test it ci_` → all pass → 106 passed, 0 failed, `a_cancelled_run_names_its_red_tests_and_keeps_the_baseline` among them (`save=false`, baseline unchanged); `ci_snippets` → 9 passed; `actionlint` → clean.
 
 ## Decision log
 
@@ -221,13 +222,14 @@ and the Go one over a real `go test -json` run, when go is installed.
 - 2026-12-16 — Implementation went through relais run-662c2236cbe31-11606; it was cancelled at its wall time after hours in the host's verify queue, its only red check being the five base-red `ship::` tests. Its candidate (unchanged by the repair attempt) is salvaged as this commit and verified by hand above.
 
 - 2026-12-25 — Merged main, where f295, f346 and ADR-0110 had meanwhile given the Rust, Go and Python templates `sign`, `evidence` and the pull-request-run reuse. The non-goal "no `sign` or `evidence` job" and "a `v*` tag runs the suite" are therefore overtaken: the test job carries the JS job's tag exclusion, `sign` and `evidence` stay as main has them, and the reuse steps read the mode from the `mode` job instead of a second reader in the test job, as `js.yaml` does. `ci-snippets` knows 13 names (main's `main note` and `main verified` added). The Verification bullet "the Rust, Go and Python test jobs carry no tag exclusion" is overtaken with them; the tests assert the exclusion. The decisions pack is refreshed in its own commit, as every branch does when it is behind. The new `uses:` lines take main's pins (checkout v7.0.1, cache v6.1.0) and the Forgejo `mode` job main's `node:26`.
+- 2026-12-25 — A cancelled test step names the red tests it reached but never saves its partial list, so Behaviour's "saves the baseline" holds for a run that finished. Found in review; what a real forge reports as the outcome of a cancelled step is not observed yet.
 
 ## Implementation review
 
-- implementation-review (opus): round 1 approve-with-changes (renames fixed; plan tick, `--color=no`, wording fixed here); Delta and confirming Delta approve-with-changes, plan-only items fixed here (91k+62k+35k, 131+93+53 s).
-- backend (sonnet): approve-with-changes; `LC_ALL=C` on the awk extractors fixed; re-run, compile-error and cancelled-run behaviour documented; Delta approve-with-changes, trap checked (one per step), UTF-8 extractor fixture deliberate: low (60k+21k).
-- lang:rust (sonnet): approve-with-changes; `cfg(unix)` fixtures and `LANGS` fixed; `is_none_or` deliberate: MSRV 1.74; `embedded()` String and token clones deliberate: test-only; Delta approve (64k+16k).
-- unix (sonnet): approve-with-changes; EXIT trap for temp files fixed; cancelled-run failure documented; Delta approve (59k+20k).
-- platform (sonnet): approve, no change asked (49k, 50 s).
+- implementation-review (opus): after the merge with main, approve-with-changes, then Delta approve-with-changes; docs, pack and plan findings fixed; `branch:` deliberate: it names the pull request's head (164k+58k, 87+55 s).
+- backend (sonnet): approve-with-changes, Delta approve; superseded run and cancelled baseline fixed, aborting binary documented (85k+25k).
+- lang:rust (sonnet): approve-with-changes, Delta approve; job-key reader widened (85k+13k).
+- unix (sonnet): approve-with-changes, Delta approve; cancelled baseline fixed (57k+19k).
+- platform (sonnet): approve-with-changes, Delta approve; one template per repository documented (73k+19k). Earlier rounds: this file at e18fe0a00.
 
 <!-- panel: repos=greengate adds=contract reviewers=backend,lang:rust,platform,tui,unix,architect,po,codex body-sha=c8423c59dcad -->
