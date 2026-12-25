@@ -136,7 +136,8 @@ Observed (2026-12-25): relais run `run-6637a9e3a901e-240a` accepted the
 candidate after the default profile (`make attest-inputs`, 3735 s) passed,
 with the Script, real-git `base_check_in`, parse and end-to-end `behind`
 tests added; `cargo test -p greengate-runtime ship` passed again after the
-review fixes. Not run: a live `ship` on a pull request whose base moved
+review fixes (118 ship unit tests), with `cargo test -p greengate --test it
+ship` (49) and workspace clippy clean on the final tree. Not run: a live `ship` on a pull request whose base moved
 during the poll (filed as a follow-up).
 
 ## Non-goals

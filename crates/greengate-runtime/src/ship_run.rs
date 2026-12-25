@@ -416,7 +416,8 @@ pub struct Flow {
     pub checks: Vec<Settled>,
     pub why: Option<String>,
     pub next: Vec<String>,
-    /// The pull request was already merged when `ship` started.
+    /// The pull request was found merged without this run's merge request:
+    /// when `ship` started, or by the read after a `behind` answer.
     pub already_merged: bool,
     /// Rounds of reading the checks.
     pub polls: u32,
@@ -734,8 +735,8 @@ fn request_merge(
 }
 
 /// Ask, before a merge request, whether `head` contains its base. `Some` ends
-/// the flow with nothing more asked of the forge: the head is behind, git gave
-/// no answer, or a signal arrived while it was asked.
+/// the flow with no merge request: the head is behind (after one more read of
+/// the pull request), git gave no answer, or a signal arrived meanwhile.
 fn refused_by_base(
     gateway: &dyn Gateway,
     head: &str,
@@ -785,10 +786,16 @@ fn behind_unless_merged(
     checks: &[Settled],
     prior: &Prior,
 ) -> Flow {
-    match gateway.view() {
-        Ok(view) if view.state == PrState::Merged && view.head_sha == head => {
+    let view = gateway.view();
+    if let Ok(view) = &view {
+        if view.state == PrState::Merged && view.head_sha == head {
             return merged(head, checks, MergedBy::Earlier);
         }
+    }
+    if let Some(stopped) = stopped_between_rounds(gateway, head, checks, prior) {
+        return stopped;
+    }
+    let merged_note = match view {
         Ok(view) if view.state != PrState::Open || view.head_sha != head => {
             return prior.ended(
                 ShipStatus::HeadMoved,
@@ -802,15 +809,20 @@ fn behind_unless_merged(
                 vec![gateway.rerun_command()],
             );
         }
-        // Still open at the judged head, or unreadable: behind as git said.
-        Ok(_) | Err(_) => {}
-    }
+        Ok(_) => "nothing was merged".to_string(),
+        Err(e) => {
+            gateway.note(&format!(
+                "pull request read after the base check failed: {e}"
+            ));
+            format!("this run merged nothing; the pull request could not be re-read: {e}")
+        }
+    };
     prior.ended(
         ShipStatus::Behind,
         head,
         checks,
         &format!(
-            "head {} does not contain origin/{base}; nothing was merged; run these on the pull request's branch",
+            "head {} does not contain origin/{base}; {merged_note}; run these on the pull request's branch",
             short_sha(head)
         ),
         vec![
@@ -2315,6 +2327,44 @@ mod tests {
         let verdict = run_script(&script, 3600);
         assert_eq!(verdict.status.exit(), EXIT_MERGED);
         assert!(verdict.already_merged);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_behind_answer_for_a_pull_request_moved_meanwhile_ends_head_moved() {
+        let script = Script::new(green(), vec![open(SHA), open(SHA), open(OTHER_SHA)]);
+        base_answers(&script, &[BaseCheck::Behind]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(
+            (verdict.status.exit(), verdict.status.as_str()),
+            (EXIT_REFUSED, "head-moved")
+        );
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_signal_during_the_read_after_a_behind_answer_ends_130() {
+        let mut script = Script::new(green(), vec![open(SHA), open(SHA), open(SHA)]);
+        script.signal_on_view = Some((3, SIGINT));
+        base_answers(&script, &[BaseCheck::Behind]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.status.exit(), 130);
+        assert_eq!(*script.merges.borrow(), 0);
+    }
+
+    #[test]
+    fn a_failed_read_after_a_behind_answer_still_ends_behind_and_says_so() {
+        let script = Script::new(
+            green(),
+            vec![open(SHA), open(SHA), Err("no route".to_string()), open(SHA)],
+        );
+        base_answers(&script, &[BaseCheck::Behind]);
+        let verdict = run_script(&script, 3600);
+        assert_eq!(verdict.status.as_str(), "behind");
+        assert!(verdict
+            .why
+            .unwrap()
+            .contains("this run merged nothing; the pull request could not be re-read"));
         assert_eq!(*script.merges.borrow(), 0);
     }
 

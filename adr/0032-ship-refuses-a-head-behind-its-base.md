@@ -21,7 +21,9 @@ decided-by: agent (ADR-0080), follow-ups ticket f394.
   does the judged head contain the tip of `origin/<base>`? Strict ancestry,
   as the skill: land's no-overlap acceptance (ADR-0031) is not carried over.
 - A head behind its base ends exit 12 `behind`, nothing merged, with the
-  rebase, the forced land and the re-run as `next:` lines.
+  rebase, the forced land and the re-run as `next:` lines. The pull request
+  is read once more first: merged meanwhile at the judged head ends 0 as
+  already merged, and a moved head or a closed pull request ends 12 as such.
 - An answer git did not give is never a merge: exit 11 `unreadable` before
   any request, exit 12 `rejected` after a refused one, as a failed re-read
   there already ends.
