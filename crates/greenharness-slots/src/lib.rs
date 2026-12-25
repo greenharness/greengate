@@ -2083,6 +2083,18 @@ pub(crate) fn append_journal_with(dir: &Path, line: &str, rotation: Rotation) ->
 /// file is still the journal and still over the limit; the file to append to
 /// instead of `file`, or `None` to append to `file` as it is.
 fn rotate(journal: &Path, file: &File, rotation: Rotation) -> Option<File> {
+    rotate_with(journal, file, rotation, |p| fs::remove_file(p))
+}
+
+/// [`rotate`] with the unlink injected, so a test can fail it after the link
+/// succeeded. The same function removes the journal and, on a failure, undoes
+/// the link.
+fn rotate_with(
+    journal: &Path,
+    file: &File,
+    rotation: Rotation,
+    remove: impl Fn(&Path) -> io::Result<()>,
+) -> Option<File> {
     let directory = journal.parent()?;
     let _lock = platform::try_lock(&directory.join(ROTATION_LOCK)).ok()??;
     let reopen = || OpenOptions::new().create(true).append(true).open(journal);
@@ -2102,9 +2114,9 @@ fn rotate(journal: &Path, file: &File, rotation: Rotation) -> Option<File> {
     ]
     .into_iter()
     .find(|candidate| fs::hard_link(journal, candidate).is_ok())?;
-    if fs::remove_file(journal).is_err() {
+    if remove(journal).is_err() {
         // best-effort: undo the link so no duplicate stays
-        let _ = fs::remove_file(&target);
+        let _ = remove(&target);
         return None;
     }
     prune_rotated(directory, rotation.keep, at_ms);
