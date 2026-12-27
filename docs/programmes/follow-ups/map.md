@@ -111,6 +111,8 @@ Work noticed while doing something else in greengate is a ticket here, and each 
 
 2026-12-24: lyric-button closed (greengate#867, merged 2026-12-24 as `f44f5d664`; no code change): `hooks (macos-latest)` passes on `557a6d461` on its rerun (run 51409968479, 1086 integration tests passed, `land_detach` and `TagLine` included); attempt 1 never got a runner. Filed nothing: its one leftover, `greenbelay board --repo greengate --json` outlasting the worktree sweep's 30 s claim check, is greenbelay t104 and greenharness/skills t31, already open (see Out of scope).
 
+2026-12-27: filed ebony-bolt (afk, `ship` reads a macOS job cancelled before a runner took it as red; four hand merges followed such a verdict), from greenharness/skills t08 (skills PR #183).
+
 ## Not yet specified
 
 (none)
