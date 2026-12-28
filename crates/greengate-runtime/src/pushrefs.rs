@@ -116,7 +116,7 @@ const DEFAULT_BASES: &[&str] = &["origin/HEAD", "origin/main", "origin/master"];
 const TICKET_ID_PREFIX: &str = "refs/programmes/ids/";
 /// Where the merge-when-green skill's `merge_turn.py` keeps the line of PRs
 /// waiting to merge.
-const MERGE_TURN_PREFIX: &str = "refs/merge-turn/";
+pub(crate) const MERGE_TURN_PREFIX: &str = "refs/merge-turn/";
 /// git's empty tree.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 

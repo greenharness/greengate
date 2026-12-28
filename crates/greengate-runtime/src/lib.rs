@@ -224,6 +224,8 @@ pub mod ship_command;
 pub mod ship_gateway;
 #[cfg(unix)]
 pub mod ship_run;
+#[cfg(unix)]
+pub mod ship_turn;
 pub mod skew;
 pub mod slot_cmd;
 pub mod snapshot_prep;

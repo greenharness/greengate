@@ -11,16 +11,17 @@
 //!
 //! Exit codes (decisions ADR-0114, greengate ADR-0026): 0 merged, 10 a check
 //! is red, 11 blocked or unreadable before the merge request, 12 not
-//! mergeable, head behind its base, head moved, foreign merge or policy
-//! rejection, 13 outcome
-//! unknown after the merge request, 75 still pending at the cap, 1
+//! mergeable, head behind its base, head or base moved, foreign merge or
+//! policy rejection, 13 outcome unknown after the merge request, 75 checks
+//! still pending or another pull request holding the merge turn at the cap, 1
 //! environment or credential failure, 2 usage, 130 and 143 for a signal.
 
 use crate::json::escape;
 use crate::land::shell_word;
 use crate::names::BIN;
-use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
+use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_DFL, SIG_IGN};
 use crate::ship::{self, Change, Decision, Outcome, RefuseKind, Report, Settled, MAX_WAIT_SECONDS};
+use crate::ship_turn::{Left, Line, Pace, Turn};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -75,7 +76,7 @@ const CALL_DEADLINE_UNITS: u64 = 25;
 const CALL_DEADLINE_FLOOR: Duration = Duration::from_secs(2);
 /// The whole verb ends by this point: 5 s under the Bash tool's 600 s kill.
 /// The re-read and the merge request start only while their calls still fit.
-const VERB_DEADLINE: Duration = Duration::from_secs(595);
+pub(crate) const VERB_DEADLINE: Duration = Duration::from_secs(595);
 pub(crate) const FORGEJO_MERGE_KEY: &str = "greengate.ship.forgejo-merge";
 /// Merge rounds at most (re-read, merge, read back) when the forge answers
 /// as if a sibling merge had moved the base under this one.
@@ -328,6 +329,15 @@ pub trait Gateway {
     /// Whether this forge may be asked to merge at all.
     fn merge_enabled(&self) -> bool;
     fn merge(&self, head_sha: &str) -> MergeReply;
+    /// Ask for the turn to merge into `base`, joining its line or renewing
+    /// the place in it.
+    fn take_turn(&self, base: &str) -> Turn;
+    /// Whether there is a line for `base` to leave.
+    fn line_exists(&self, base: &str) -> bool;
+    /// Give up the place in the line of `base`.
+    fn leave_turn(&self, base: &str) -> Left;
+    /// Whether `head` is what this worktree has checked out.
+    fn head_checked_out(&self, head: &str) -> bool;
     /// Ask git whether `head` contains the tip of `origin/<base>`.
     fn base_check(&self, base: &str, head: &str) -> BaseCheck;
     /// How long one merge request can take at most.
@@ -345,6 +355,8 @@ pub trait Gateway {
     fn note(&self, line: &str);
     /// The number of a SIGINT or SIGTERM received since the flow began.
     fn signal(&self) -> Option<i32>;
+    /// From here on a SIGINT or SIGTERM ends the process at once.
+    fn let_next_signal_kill(&self);
     /// A value in 0..=1 that scales each poll interval by +-20 %.
     fn jitter(&self) -> f64 {
         0.5
@@ -397,7 +409,7 @@ fn no_room_to_merge(head: &str, settled: &[Settled]) -> Flow {
     )
 }
 
-fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
+pub(crate) fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
     let signal_number = gateway.signal()?;
     Some(ended(
         ShipStatus::Interrupted(signal_number),
@@ -425,7 +437,7 @@ pub struct Flow {
     pub elapsed: Duration,
 }
 
-fn ended(
+pub(crate) fn ended(
     status: ShipStatus,
     sha: &str,
     checks: &[Settled],
@@ -843,6 +855,7 @@ fn merge_rounds(
     head: &str,
     checks: &[Settled],
     first_interval: Duration,
+    turn_base: Option<&str>,
 ) -> Flow {
     let mut interval = first_interval;
     let mut prior = Prior::NoRequest;
@@ -867,6 +880,21 @@ fn merge_rounds(
                 ),
                 vec!["greengate ship".to_string()],
             );
+        }
+        // The turn is for one base: a retargeted pull request has none.
+        if let Some(taken_for) = turn_base {
+            if !pr.base_ref.is_empty() && pr.base_ref != taken_for {
+                return prior.ended(
+                    ShipStatus::HeadMoved,
+                    head,
+                    checks,
+                    &format!(
+                        "the pull request changed before the merge (base {}, was {taken_for})",
+                        pr.base_ref
+                    ),
+                    vec![gateway.rerun_command()],
+                );
+            }
         }
         let retry = if pr.conflicting {
             if round == MERGE_ROUNDS {
@@ -1043,100 +1071,211 @@ pub fn flow(
     first_interval: Duration,
     max_interval: Duration,
 ) -> Flow {
-    let mut polls = 0;
-    let mut verdict = run_flow(gateway, wait, first_interval, max_interval, &mut polls);
-    verdict.polls = polls;
+    let mut run = Run::default();
+    let mut verdict = run.judge_and_merge(gateway, wait, first_interval, max_interval);
+    run.line.leave(gateway, &verdict);
+    verdict.polls = run.polls;
     verdict.elapsed = gateway.elapsed();
     verdict
 }
 
-fn run_flow(
-    gateway: &dyn Gateway,
-    wait: Duration,
-    first_interval: Duration,
-    max_interval: Duration,
-    polls: &mut u32,
-) -> Flow {
-    let mut interval = first_interval;
-    let mut read_once = false;
-    let initial_view = match gateway.view() {
-        Ok(pr) => pr,
-        Err(e @ GatewayError::NotFound(_)) => {
-            return ended(
-                ShipStatus::NotFound,
-                "",
-                &[],
-                format!("no such pull request: {e}"),
-                vec![],
-            )
-        }
-        Err(e @ (GatewayError::Call(_) | GatewayError::Response(_))) => {
-            return ended(
-                ShipStatus::Environment,
-                "",
-                &[],
-                format!("cannot read the pull request: {e}"),
-                vec![],
-            )
-        }
-    };
-    let paused = may_be_retesting(&initial_view);
-    let initial_view = match settle_opening_view(gateway, initial_view, first_interval) {
-        Ok(view) => view,
-        Err(stopped) => return *stopped,
-    };
-    let head = initial_view.head_sha.clone();
-    match initial_view.state {
-        PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
-        PrState::ClosedUnmerged => {
-            return ended(
-                ShipStatus::Closed,
-                &head,
-                &[],
-                "the pull request is closed without a merge",
-                vec![],
-            )
-        }
-        PrState::Open if initial_view.conflicting => {
-            return ended(
-                ShipStatus::Conflicting,
-                &head,
-                &[],
-                "the pull request has a merge conflict",
-                vec![],
-            )
-        }
-        PrState::Open => {}
-    }
+/// What one run of the verb has done so far, whatever way it ends.
+#[derive(Debug, Default)]
+struct Run {
+    /// Rounds of reading the checks.
+    polls: u32,
+    line: Line,
+}
 
-    // Said first, so a caller who only wants the verdict learns now that no
-    // merge will follow, instead of after the whole wait. The opening re-reads
-    // already said it before their first pause.
-    if !paused && !gateway.merge_enabled() {
-        note_merging_off(gateway);
-    }
-    let mut announced = false;
-    let mut reread_spent = false;
-    let mut failed_rounds = 0u32;
-    let mut last_line = String::new();
-    let mut last_said = Duration::ZERO;
-    let mut settled: Vec<Settled> = Vec::new();
-    loop {
-        if let Some(stopped) = interrupted(gateway, &head, &settled) {
-            return stopped;
+impl Run {
+    fn judge_and_merge(
+        &mut self,
+        gateway: &dyn Gateway,
+        wait: Duration,
+        first_interval: Duration,
+        max_interval: Duration,
+    ) -> Flow {
+        let mut interval = first_interval;
+        let mut read_once = false;
+        let initial_view = match gateway.view() {
+            Ok(pr) => pr,
+            Err(e @ GatewayError::NotFound(_)) => {
+                return ended(
+                    ShipStatus::NotFound,
+                    "",
+                    &[],
+                    format!("no such pull request: {e}"),
+                    vec![],
+                )
+            }
+            Err(e @ (GatewayError::Call(_) | GatewayError::Response(_))) => {
+                return ended(
+                    ShipStatus::Environment,
+                    "",
+                    &[],
+                    format!("cannot read the pull request: {e}"),
+                    vec![],
+                )
+            }
+        };
+        // Known from the first read on, so an early end can leave the line.
+        self.line.base = line_base(gateway, &initial_view);
+        let paused = may_be_retesting(&initial_view);
+        let initial_view = match settle_opening_view(gateway, initial_view, first_interval) {
+            Ok(view) => view,
+            Err(stopped) => return *stopped,
+        };
+        let head = initial_view.head_sha.clone();
+        self.line.base = line_base(gateway, &initial_view);
+        match initial_view.state {
+            PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
+            PrState::ClosedUnmerged => {
+                return ended(
+                    ShipStatus::Closed,
+                    &head,
+                    &[],
+                    "the pull request is closed without a merge",
+                    vec![],
+                )
+            }
+            PrState::Open if initial_view.conflicting => {
+                return ended(
+                    ShipStatus::Conflicting,
+                    &head,
+                    &[],
+                    "the pull request has a merge conflict",
+                    vec![],
+                )
+            }
+            PrState::Open => {}
         }
-        *polls += 1;
-        match gateway.checks(&head) {
-            Err(read_error) => {
-                if !std::mem::replace(&mut announced, true) {
-                    announce(gateway, &head, None, wait);
+
+        // Said first, so a caller who only wants the verdict learns now that no
+        // merge will follow, instead of after the whole wait. The opening re-reads
+        // already said it before their first pause.
+        if !paused && !gateway.merge_enabled() {
+            note_merging_off(gateway);
+        }
+        let mut announced = false;
+        let mut reread_spent = false;
+        let mut failed_rounds = 0u32;
+        let mut last_line = String::new();
+        let mut last_said = Duration::ZERO;
+        let mut settled: Vec<Settled> = Vec::new();
+        loop {
+            if let Some(stopped) = interrupted(gateway, &head, &settled) {
+                return stopped;
+            }
+            self.polls += 1;
+            match gateway.checks(&head) {
+                Err(read_error) => {
+                    if !std::mem::replace(&mut announced, true) {
+                        announce(gateway, &head, None, wait);
+                    }
+                    failed_rounds += 1;
+                    gateway.note(&format!(
+                        "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {read_error}"
+                    ));
+                    if failed_rounds >= MAX_FAILED_ROUNDS {
+                        // 11 when an earlier read had worked, 1 when none had.
+                        let status = if read_once {
+                            ShipStatus::Unreadable
+                        } else {
+                            ShipStatus::Environment
+                        };
+                        return ended(
+                        status,
+                        &head,
+                        &settled,
+                        format!("checks could not be read {MAX_FAILED_ROUNDS} times in a row: {read_error}"),
+                        vec![],
+                    );
+                    }
                 }
-                failed_rounds += 1;
-                gateway.note(&format!(
-                    "check read failed ({failed_rounds}/{MAX_FAILED_ROUNDS}): {read_error}"
-                ));
-                if failed_rounds >= MAX_FAILED_ROUNDS {
-                    // 11 when an earlier read had worked, 1 when none had.
+                Ok(reports) => {
+                    failed_rounds = 0;
+                    read_once = true;
+                    if !std::mem::replace(&mut announced, true) {
+                        announce(gateway, &head, Some(reports.len()), wait);
+                    }
+                    // At the cap this round makes one forge call, not three: 570 s
+                    // plus one 25 s call stays inside the Bash tool's 600 s.
+                    if reports.is_empty() && gateway.elapsed() < wait && room_for(gateway, 3) {
+                        // A failed read says nothing and the poll goes on. An UNKNOWN
+                        // merge state is read once more after a pause.
+                        let mut view = gateway.view().ok();
+                        if !reread_spent
+                            && room_for(gateway, 3)
+                            && view
+                                .as_ref()
+                                .is_some_and(|view| view.merge_state == MergeState::Unknown)
+                        {
+                            reread_spent = true;
+                            gateway
+                                .pause(UNKNOWN_REREAD.min(wait.saturating_sub(gateway.elapsed())));
+                            view = gateway.view().ok();
+                        }
+                        if let Some(stopped) = view.and_then(|view| conflict_verdict(&view, &head))
+                        {
+                            return stopped;
+                        }
+                    }
+                    settled = ship::dedupe(&reports);
+                    match ship::decide(&settled, Change::Code) {
+                        Decision::Proceed => break,
+                        Decision::Refuse {
+                            kind: RefuseKind::Red,
+                            ..
+                        } => {
+                            let failing = names_where(&settled, Outcome::Red).join(", ");
+                            return ended(
+                            ShipStatus::Red,
+                            &head,
+                            &settled,
+                            format!("a check is red: {failing}"),
+                            vec!["diagnose the failing check, push a fix, then re-run: greengate ship".to_string()],
+                        );
+                        }
+                        // No check has reported yet: one may still start.
+                        Decision::Refuse {
+                            kind: RefuseKind::Blocked,
+                            ..
+                        } if settled.is_empty() => {}
+                        Decision::Refuse {
+                            kind: RefuseKind::Blocked,
+                            reason,
+                        } => {
+                            let unreadable = names_where(&settled, Outcome::Blocked).join(", ");
+                            return ended(
+                                ShipStatus::Blocked,
+                                &head,
+                                &settled,
+                                if unreadable.is_empty() {
+                                    reason.to_string()
+                                } else {
+                                    format!("{reason}: {unreadable}")
+                                },
+                                vec![],
+                            );
+                        }
+                        Decision::Pending => {}
+                    }
+                    let line = summary(&settled);
+                    let now = gateway.elapsed();
+                    // One line per change, at most one every 30 s; nothing new, nothing said.
+                    if last_line.is_empty()
+                        || (line != last_line && now.saturating_sub(last_said) >= PROGRESS_EVERY)
+                    {
+                        gateway.note(&line);
+                        last_line = line;
+                        last_said = now;
+                    }
+                }
+            }
+            let elapsed = gateway.elapsed();
+            if elapsed >= wait {
+                if failed_rounds > 0 {
+                    // The cap ended on a failed read: nothing says the checks are pending.
                     let status = if read_once {
                         ShipStatus::Unreadable
                     } else {
@@ -1146,119 +1285,44 @@ fn run_flow(
                         status,
                         &head,
                         &settled,
-                        format!("checks could not be read {MAX_FAILED_ROUNDS} times in a row: {read_error}"),
+                        format!("the last {failed_rounds} read(s) of the checks failed at the cap"),
                         vec![],
                     );
                 }
-            }
-            Ok(reports) => {
-                failed_rounds = 0;
-                read_once = true;
-                if !std::mem::replace(&mut announced, true) {
-                    announce(gateway, &head, Some(reports.len()), wait);
-                }
-                // At the cap this round makes one forge call, not three: 570 s
-                // plus one 25 s call stays inside the Bash tool's 600 s.
-                if reports.is_empty() && gateway.elapsed() < wait && room_for(gateway, 3) {
-                    // A failed read says nothing and the poll goes on. An UNKNOWN
-                    // merge state is read once more after a pause.
-                    let mut view = gateway.view().ok();
-                    if !reread_spent
-                        && room_for(gateway, 3)
-                        && view
-                            .as_ref()
-                            .is_some_and(|view| view.merge_state == MergeState::Unknown)
-                    {
-                        reread_spent = true;
-                        gateway.pause(UNKNOWN_REREAD.min(wait.saturating_sub(gateway.elapsed())));
-                        view = gateway.view().ok();
-                    }
-                    if let Some(stopped) = view.and_then(|view| conflict_verdict(&view, &head)) {
-                        return stopped;
-                    }
-                }
-                settled = ship::dedupe(&reports);
-                match ship::decide(&settled, Change::Code) {
-                    Decision::Proceed => break,
-                    Decision::Refuse {
-                        kind: RefuseKind::Red,
-                        ..
-                    } => {
-                        let failing = names_where(&settled, Outcome::Red).join(", ");
-                        return ended(
-                            ShipStatus::Red,
-                            &head,
-                            &settled,
-                            format!("a check is red: {failing}"),
-                            vec!["diagnose the failing check, push a fix, then re-run: greengate ship".to_string()],
-                        );
-                    }
-                    // No check has reported yet: one may still start.
-                    Decision::Refuse {
-                        kind: RefuseKind::Blocked,
-                        ..
-                    } if settled.is_empty() => {}
-                    Decision::Refuse {
-                        kind: RefuseKind::Blocked,
-                        reason,
-                    } => {
-                        let unreadable = names_where(&settled, Outcome::Blocked).join(", ");
-                        return ended(
-                            ShipStatus::Blocked,
-                            &head,
-                            &settled,
-                            if unreadable.is_empty() {
-                                reason.to_string()
-                            } else {
-                                format!("{reason}: {unreadable}")
-                            },
-                            vec![],
-                        );
-                    }
-                    Decision::Pending => {}
-                }
-                let line = summary(&settled);
-                let now = gateway.elapsed();
-                // One line per change, at most one every 30 s; nothing new, nothing said.
-                if last_line.is_empty()
-                    || (line != last_line && now.saturating_sub(last_said) >= PROGRESS_EVERY)
-                {
-                    gateway.note(&line);
-                    last_line = line;
-                    last_said = now;
-                }
-            }
-        }
-        let elapsed = gateway.elapsed();
-        if elapsed >= wait {
-            if failed_rounds > 0 {
-                // The cap ended on a failed read: nothing says the checks are pending.
-                let status = if read_once {
-                    ShipStatus::Unreadable
+                let why = if settled.is_empty() {
+                    "no checks reported at the deadline".to_string()
                 } else {
-                    ShipStatus::Environment
+                    let pending = names_where(&settled, Outcome::Pending).join(", ");
+                    format!("checks still pending at the deadline: {pending}")
                 };
-                return ended(
-                    status,
-                    &head,
-                    &settled,
-                    format!("the last {failed_rounds} read(s) of the checks failed at the cap"),
-                    vec![],
-                );
+                return ended(ShipStatus::Pending, &head, &settled, why, vec![]);
             }
-            let why = if settled.is_empty() {
-                "no checks reported at the deadline".to_string()
-            } else {
-                let pending = names_where(&settled, Outcome::Pending).join(", ");
-                format!("checks still pending at the deadline: {pending}")
-            };
-            return ended(ShipStatus::Pending, &head, &settled, why, vec![]);
+            gateway.pause(jittered(interval, gateway.jitter()).min(wait - elapsed));
+            interval = interval.mul_f64(1.5).min(max_interval);
         }
-        gateway.pause(jittered(interval, gateway.jitter()).min(wait - elapsed));
-        interval = interval.mul_f64(1.5).min(max_interval);
-    }
 
-    merge_rounds(gateway, &head, &settled, first_interval)
+        let pace = Pace {
+            wait,
+            retry: first_interval,
+            poll: max_interval,
+        };
+        if let Err(stopped) = self.line.wait_for_turn(gateway, &head, &settled, pace) {
+            return *stopped;
+        }
+        merge_rounds(
+            gateway,
+            &head,
+            &settled,
+            first_interval,
+            self.line.turn_base(),
+        )
+    }
+}
+
+/// The base whose merge line this run has to do with: only where it may merge
+/// and the forge named the base.
+fn line_base(gateway: &dyn Gateway, view: &PrView) -> Option<String> {
+    (gateway.merge_enabled() && !view.base_ref.is_empty()).then(|| view.base_ref.clone())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1319,6 +1383,15 @@ pub(crate) fn parse_options(args: &[OsString]) -> Result<Options, OptionsError> 
 }
 
 pub(crate) const SIGNAL_SLICE: Duration = Duration::from_millis(200);
+
+/// Give SIGINT and SIGTERM their default action back: the next one ends the
+/// process.
+pub(crate) fn restore_default_signals() {
+    for signal_number in [SIGINT, SIGTERM] {
+        // SAFETY: SIG_DFL is a valid disposition.
+        unsafe { libc_signal(signal_number, SIG_DFL) };
+    }
+}
 
 /// Set by [`on_signal`], read between poll rounds; 0 when none arrived.
 pub(crate) static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -1622,6 +1695,15 @@ mod tests {
         deadlines: RefCell<Vec<Duration>>,
         /// The calls of `fast_forward`.
         forwards: RefCell<u32>,
+        /// Answers to the asks for the turn, one each; then `NoLine`.
+        turns: RefCell<VecDeque<Turn>>,
+        /// What one ask for the turn costs on the clock.
+        turn_cost: Duration,
+        /// The bases whose line was left.
+        left: RefCell<Vec<String>>,
+        next_signal_kills: RefCell<bool>,
+        /// `next_signal_kills` when it was asked whether there is a line.
+        killable_at_line_check: RefCell<Option<bool>>,
     }
 
     impl Script {
@@ -1655,6 +1737,11 @@ mod tests {
                 merged_heads: RefCell::new(Vec::new()),
                 deadlines: RefCell::new(Vec::new()),
                 forwards: RefCell::new(0),
+                turns: RefCell::new(VecDeque::new()),
+                turn_cost: Duration::ZERO,
+                left: RefCell::new(Vec::new()),
+                next_signal_kills: RefCell::new(false),
+                killable_at_line_check: RefCell::new(None),
             }
         }
     }
@@ -1714,6 +1801,24 @@ mod tests {
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or(BaseCheck::Contains)
+        }
+        fn take_turn(&self, _: &str) -> Turn {
+            *self.clock.borrow_mut() += self.turn_cost;
+            self.turns.borrow_mut().pop_front().unwrap_or(Turn::NoLine)
+        }
+        fn line_exists(&self, _: &str) -> bool {
+            *self.killable_at_line_check.borrow_mut() = Some(*self.next_signal_kills.borrow());
+            true
+        }
+        fn leave_turn(&self, base: &str) -> Left {
+            self.left.borrow_mut().push(base.into());
+            Left::Done
+        }
+        fn let_next_signal_kill(&self) {
+            *self.next_signal_kills.borrow_mut() = true;
+        }
+        fn head_checked_out(&self, _: &str) -> bool {
+            false
         }
         fn merge_deadline(&self) -> Duration {
             self.merge_limit.unwrap_or_else(call_deadline)
@@ -2106,6 +2211,112 @@ mod tests {
         assert_eq!(
             merging(&Script::new(green(), views())),
             "merging 0123456 pinned to the judged head"
+        );
+    }
+
+    fn unusable() -> Turn {
+        Turn::Unusable("no answer".into())
+    }
+
+    /// A green pull request whose asks for the turn are answered by `turns`.
+    fn in_line(turns: Vec<Turn>) -> Script {
+        let mut script = Script::new(
+            vec![Ok(vec![check("a", Outcome::Pass)])],
+            vec![open(SHA), open(SHA), merged_at(SHA)],
+        );
+        script.turns = RefCell::new(turns.into());
+        script
+    }
+
+    #[test]
+    fn an_empty_waiting_answer_still_counts_as_a_known_line() {
+        let script = in_line(vec![
+            Turn::Waiting(String::new()),
+            unusable(),
+            unusable(),
+            unusable(),
+        ]);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.status, ShipStatus::Pending);
+        assert_eq!(*script.merges.borrow(), 0);
+        assert!(script.left.borrow().is_empty(), "the place is kept");
+    }
+
+    #[test]
+    fn a_line_that_was_never_read_is_passed_over_after_three_tries() {
+        let script = in_line(vec![unusable(), unusable(), unusable()]);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.status, ShipStatus::Merged);
+        assert_eq!(*script.merges.borrow(), 1);
+    }
+
+    #[test]
+    fn an_unusable_answer_between_two_waits_starts_the_count_again() {
+        let waiting = || Turn::Waiting("waiting: #5".into());
+        let script = in_line(vec![
+            waiting(),
+            unusable(),
+            unusable(),
+            waiting(),
+            unusable(),
+            unusable(),
+            Turn::Held("held".into()),
+        ]);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.status, ShipStatus::Merged);
+        assert_eq!(*script.left.borrow(), ["main"]);
+    }
+
+    #[test]
+    fn slow_unusable_answers_near_the_cap_end_75_before_the_tool_limit() {
+        for already_waited in [false, true] {
+            let mut turns = vec![unusable(), unusable(), unusable()];
+            if already_waited {
+                turns.insert(0, Turn::Waiting("waiting: #5".into()));
+            }
+            let mut script = in_line(turns);
+            script.clock = RefCell::new(Duration::from_secs(540));
+            script.turn_cost = Duration::from_secs(25);
+            let verdict = run_script(&script, 570);
+            assert_eq!(verdict.status, ShipStatus::Pending, "{already_waited}");
+            assert_eq!(*script.merges.borrow(), 0);
+            assert!(verdict.elapsed <= VERB_DEADLINE, "{:?}", verdict.elapsed);
+        }
+    }
+
+    #[test]
+    fn after_a_signal_a_second_one_may_end_the_leave() {
+        let mut script = in_line(vec![Turn::Waiting("waiting: #5".into())]);
+        script.signal_on_pause = Some(15);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.status, ShipStatus::Interrupted(15));
+        assert!(*script.next_signal_kills.borrow());
+        assert_eq!(*script.left.borrow(), ["main"]);
+    }
+
+    #[test]
+    fn a_signal_during_the_check_poll_lets_a_second_one_kill_before_any_remote_call() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("a", Outcome::Pending)])],
+            vec![open(SHA)],
+        );
+        script.signal_on_pause = Some(2);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.status, ShipStatus::Interrupted(2));
+        assert_eq!(*script.killable_at_line_check.borrow(), Some(true));
+        assert_eq!(*script.left.borrow(), ["main"]);
+    }
+
+    #[test]
+    fn an_expired_place_gives_a_why_with_one_label() {
+        let script = in_line(vec![Turn::Waiting(
+            "place expired; rejoined at position 2; waiting: #5 holds the turn".into(),
+        )]);
+        let verdict = run_script(&script, 0);
+        assert_eq!(verdict.status, ShipStatus::Pending);
+        assert_eq!(
+            verdict.why.as_deref(),
+            Some("place expired; rejoined at position 2; #5 holds the turn")
         );
     }
 

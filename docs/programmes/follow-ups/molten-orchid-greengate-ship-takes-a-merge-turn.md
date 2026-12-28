@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["greengate"]
 lane = "factory"
@@ -58,3 +58,21 @@ greengate that has it. A test on a real git remote where one PR holds the turn a
 test where the line is absent or unreadable: `ship` merges as before. The help text and
 homelab's `docs/merge-bot.md` say what `ship` does with the line, or a ticket is filed
 for the homelab text.
+
+## Resolution
+
+gist: `greengate ship` takes its place in the merge line before it merges, waits while another pull request holds the turn, and exits 75 at the cap with the place kept.
+
+decided-by: agent (ADR-0080); reopen: set status = "open" in docs/programmes/follow-ups/molten-orchid-greengate-ship-takes-a-merge-turn.md
+
+- **Chosen:** `ship` takes the turn right before its merge and waits. Reading
+  the line and exiting with a new code lost: each caller would have to write
+  take, renew and leave around `ship`, and until it did, its pull request would
+  be refused without ever getting a place.
+- **One owner of the format:** `ship` runs the installed `merge_turn.py` and acts
+  on its exit code. It asks git only whether the ref exists. The setting is
+  `greengate.ship.merge-turn` (a path, or `off`).
+- **As before:** no ref, no script, or a line that cannot be read merges as it
+  did; exit 12 `behind` stays, and keeps the turn where the rebase will happen.
+- Rule: greengate ADR-0033. Text: `docs/ship.md`, "The merge line". Plan and
+  evidence: `docs/plans/2026-12-28-ship-takes-a-merge-turn.md`.
