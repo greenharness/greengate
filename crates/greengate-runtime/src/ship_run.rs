@@ -1702,6 +1702,8 @@ mod tests {
         /// The bases whose line was left.
         left: RefCell<Vec<String>>,
         next_signal_kills: RefCell<bool>,
+        /// `next_signal_kills` when it was asked whether there is a line.
+        killable_at_line_check: RefCell<Option<bool>>,
     }
 
     impl Script {
@@ -1739,6 +1741,7 @@ mod tests {
                 turn_cost: Duration::ZERO,
                 left: RefCell::new(Vec::new()),
                 next_signal_kills: RefCell::new(false),
+                killable_at_line_check: RefCell::new(None),
             }
         }
     }
@@ -1804,11 +1807,12 @@ mod tests {
             self.turns.borrow_mut().pop_front().unwrap_or(Turn::NoLine)
         }
         fn line_exists(&self, _: &str) -> bool {
-            false
+            *self.killable_at_line_check.borrow_mut() = Some(*self.next_signal_kills.borrow());
+            true
         }
         fn leave_turn(&self, base: &str) -> Left {
             self.left.borrow_mut().push(base.into());
-            Left::Done("left".into())
+            Left::Done
         }
         fn let_next_signal_kill(&self) {
             *self.next_signal_kills.borrow_mut() = true;
@@ -2288,6 +2292,32 @@ mod tests {
         assert_eq!(verdict.status, ShipStatus::Interrupted(15));
         assert!(*script.next_signal_kills.borrow());
         assert_eq!(*script.left.borrow(), ["main"]);
+    }
+
+    #[test]
+    fn a_signal_during_the_check_poll_lets_a_second_one_kill_before_any_remote_call() {
+        let mut script = Script::new(
+            vec![Ok(vec![check("a", Outcome::Pending)])],
+            vec![open(SHA)],
+        );
+        script.signal_on_pause = Some(2);
+        let verdict = run_script(&script, 540);
+        assert_eq!(verdict.status, ShipStatus::Interrupted(2));
+        assert_eq!(*script.killable_at_line_check.borrow(), Some(true));
+        assert_eq!(*script.left.borrow(), ["main"]);
+    }
+
+    #[test]
+    fn an_expired_place_gives_a_why_with_one_label() {
+        let script = in_line(vec![Turn::Waiting(
+            "place expired; rejoined at position 2; waiting: #5 holds the turn".into(),
+        )]);
+        let verdict = run_script(&script, 0);
+        assert_eq!(verdict.status, ShipStatus::Pending);
+        assert_eq!(
+            verdict.why.as_deref(),
+            Some("place expired; rejoined at position 2; #5 holds the turn")
+        );
     }
 
     #[test]

@@ -253,5 +253,6 @@ own limits. A signal that arrives during a merge request takes effect once the
 request and its verification are over, up to 330 seconds later on Forgejo.
 SIGINT and SIGTERM stop the poll loop between rounds. One that arrives while
 `ship` asks for the merge turn waits for that call, up to 55 seconds. `ship`
-then leaves the merge line, up to 55 seconds more, and says so: a second signal
-ends it at once, and the place expires within 30 minutes.
+then leaves the merge line, up to 55 seconds more, and says so. A second signal
+ends `ship` at once: the leave already started may still finish by itself, and
+otherwise the place expires within 30 minutes.

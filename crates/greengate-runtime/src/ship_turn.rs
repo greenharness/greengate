@@ -41,8 +41,8 @@ pub enum Turn {
 /// What giving the place up answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Left {
-    /// Not in line any more. Carries the script's line.
-    Done(String),
+    /// Not in line any more.
+    Done,
     /// The place belongs to another worktree: nothing of ours to give up.
     NotOurs(String),
     /// The place may still be there. Carries why.
@@ -129,15 +129,16 @@ impl Line {
                 }
                 Turn::Foreign(why) => {
                     return Err(Box::new(ended(
-                    ShipStatus::Blocked,
-                    head,
-                    checks,
-                    why,
-                    vec![format!(
-                        "wait for the expiry above, then run `{}`; or run it now in the worktree already shipping this pull request (see `git worktree list`)",
-                        gateway.rerun_command()
-                    )],
-                )));
+                        ShipStatus::Blocked,
+                        head,
+                        checks,
+                        why,
+                        vec![format!(
+                            "wait for the expiry above, then run `{}`; or run it now in the \
+                             worktree already shipping this pull request (see `git worktree list`)",
+                            gateway.rerun_command()
+                        )],
+                    )));
                 }
                 Turn::Waiting(answer) => {
                     unusable = 0;
@@ -197,6 +198,11 @@ impl Line {
         if verdict.status == ShipStatus::Pending {
             return;
         }
+        // Before the first remote call, so a second signal is never swallowed.
+        let stopped = gateway.signal().is_some() && verdict.status != ShipStatus::Merged;
+        if stopped {
+            gateway.let_next_signal_kill();
+        }
         match self.standing {
             Standing::NoLine | Standing::Foreign => return,
             Standing::Held | Standing::Waiting => {}
@@ -215,19 +221,18 @@ impl Line {
             ));
             return;
         }
-        let stopped = gateway.signal().is_some() && verdict.status != ShipStatus::Merged;
         if stopped {
-            gateway.let_next_signal_kill();
             gateway.note(&format!(
-            "leaving the line on {base}, up to {}s; interrupt again to stop now, and the place expires within 30 minutes",
-            (CALL_CUT_OFF + KILL_GRACE).as_secs()
-        ));
+                "leaving the line on {base}, up to {}s; interrupt again to stop now: \
+                 the leave may still finish, else the place expires within 30 minutes",
+                (CALL_CUT_OFF + KILL_GRACE).as_secs()
+            ));
         }
         match gateway.leave_turn(base) {
-            Left::Done(answer) => {
+            Left::Done => {
                 // Not asked for a place, it may never have had one: nothing to say.
                 if self.standing != Standing::Unasked {
-                    gateway.note(&answer);
+                    gateway.note(&format!("left the merge line on {base}"));
                 }
                 if stopped {
                     gateway.note("the rerun joins at the back of the line");
@@ -243,6 +248,7 @@ impl Line {
 
 fn still_waiting(gateway: &dyn Gateway, head: &str, checks: &[Settled], answer: &str) -> Flow {
     gateway.note("a rerun within 30 minutes keeps the place");
-    let why = answer.strip_prefix("waiting: ").unwrap_or(answer);
+    // The `why:` label is enough.
+    let why = answer.replacen("waiting: ", "", 1);
     ended(ShipStatus::Pending, head, checks, why, vec![])
 }

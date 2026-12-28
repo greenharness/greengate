@@ -162,6 +162,8 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 
 - 2026-12-28 — the turn is taken before the re-read of the first round, not
   before each round: a lost race is retried while still holding the turn.
+- 2026-12-28 — "a rerun within 30 minutes keeps the place" is its own stderr
+  line, not part of `why:`, which ran past 80 columns with two labels.
 
 ## Verification
 

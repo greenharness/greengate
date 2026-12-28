@@ -569,7 +569,8 @@ impl Gateway for CliGateway {
                 // `ship` asks again by itself.
                 Some(75) => Turn::Waiting(
                     done.stdout
-                        .trim_end_matches("; run the command again")
+                        .strip_suffix("; run the command again")
+                        .unwrap_or(&done.stdout)
                         .to_string(),
                 ),
                 Some(10) => Turn::Foreign(done.stdout),
@@ -590,7 +591,7 @@ impl Gateway for CliGateway {
         };
         match self.run_turn_script(script, "leave", base, &[]) {
             Ok(done) => match done.code {
-                Some(0) => Left::Done(done.stdout),
+                Some(0) => Left::Done,
                 Some(10) => Left::NotOurs(done.stdout),
                 Some(_) | None => Left::Failed(done.why()),
             },
