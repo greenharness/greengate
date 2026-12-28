@@ -331,6 +331,82 @@ fn a_branch_pushed_beside_a_reservation_is_still_gated() {
     assert_eq!(runs(&log), 0);
 }
 
+#[test]
+fn a_push_of_the_merge_line_owes_no_push_gate() {
+    if missing("node") {
+        return;
+    }
+    let (repo, _, log) = gated_any("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&repo);
+    // The line's first push, then one over another such commit.
+    let held = String::from_utf8_lossy(
+        &repo
+            .git(&[
+                "commit-tree",
+                "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "-m",
+                "the line so far",
+            ])
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    assert_ne!(held, root);
+    for remote in [zeros, held.as_str()] {
+        let line = format!("{root} {root} refs/merge-turn/main {remote}\n");
+        let (code, out, err) = hook(&repo, &line, &[]);
+        assert_eq!(code, 0, "over {remote}, not refused: {out}{err}");
+        assert_eq!(runs(&log), 0, "over {remote}, no gate runs");
+    }
+}
+
+#[test]
+fn any_other_commit_under_the_merge_line_is_still_gated() {
+    if missing("node") {
+        return;
+    }
+    let (repo, _, log) = gated_any("block", 0);
+    let zeros = "0000000000000000000000000000000000000000";
+    let root = empty_root(&repo);
+    let child = String::from_utf8_lossy(
+        &repo
+            .git(&[
+                "commit-tree",
+                "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "-p",
+                "HEAD",
+                "-m",
+                "child",
+            ])
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    // A root commit that carries files: HEAD's tree, no parent.
+    let full = String::from_utf8_lossy(
+        &repo
+            .git(&["commit-tree", "HEAD^{tree}", "-m", "full"])
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    for (src, dst) in [
+        (child.as_str(), "refs/merge-turn/main"),
+        (full.as_str(), "refs/merge-turn/main"),
+        (root.as_str(), "refs/heads/feat/merge-turn"),
+    ] {
+        let before = runs(&log);
+        let line = format!("{src} {src} {dst} {zeros}\n");
+        let (code, out, err) = hook(&repo, &line, &[]);
+        let refused = code != 0 && err.contains("push gate has not run on");
+        assert!(
+            refused || runs(&log) > before,
+            "{dst} from {src} is gated: {code} {out}{err}"
+        );
+    }
+}
+
 /// `gated` with the gate scoped to every path, so any tree it is owed on.
 fn gated_any(sev: &str, exit: i32) -> (Repo, String, std::path::PathBuf) {
     let r = Repo::new();

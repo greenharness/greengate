@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.27.0
+
+A push of the merge line (a parentless empty-tree commit to `refs/merge-turn/<base>`, as the merge-when-green skill's `merge_turn.py` makes to keep the line of PRs waiting to merge) owes no push gate, as a ticket-id reservation does: pre-push drops such refs before judging, so a push of the line alone is neither refused nor gated. Any other ref, and any commit with a parent or a non-empty tree under that namespace, is judged as before.
+
 ## v6.26.0
 
 `greengate ship` refuses to merge a head that does not contain its base's tip: before each merge request it fetches the base and asks `git merge-base --is-ancestor`, and a head behind it ends exit 12 `behind` with the rebase, `greengate land --force` and the re-run as `next:` lines (greengate ADR-0032). An unanswered check ends 11 `unreadable` (12 `rejected` after a refused request). After a lost race with a sibling merge, the next round therefore usually ends `behind` instead of merging.
