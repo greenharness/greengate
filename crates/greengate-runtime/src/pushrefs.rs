@@ -113,7 +113,7 @@ pub fn synthetic_from_upstream() -> Result<PushRef, String> {
 const DEFAULT_BASES: &[&str] = &["origin/HEAD", "origin/main", "origin/master"];
 
 /// Where relais reserves ticket ids (decisions ADR-0116).
-const RESERVATION_PREFIX: &str = "refs/programmes/ids/";
+const TICKET_ID_PREFIX: &str = "refs/programmes/ids/";
 /// Where the merge-when-green skill's `merge_turn.py` keeps the line of PRs
 /// waiting to merge.
 const MERGE_TURN_PREFIX: &str = "refs/merge-turn/";
@@ -125,7 +125,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// line). It publishes no work, so no gate has anything to answer for; any
 /// other ref, or any other commit there, is judged as usual.
 pub fn is_reservation(r: &PushRef) -> bool {
-    [RESERVATION_PREFIX, MERGE_TURN_PREFIX]
+    [TICKET_ID_PREFIX, MERGE_TURN_PREFIX]
         .iter()
         .any(|prefix| r.remote_ref.starts_with(prefix))
         && !r.local_oid.chars().all(|c| c == '0')
