@@ -8,6 +8,10 @@ missing here.
 
 ## Unreleased
 
+## v6.28.0
+
+minor: `greengate ship` takes its turn in the merge line of the base branch (`refs/merge-turn/<base>`, kept by the merge-when-green skill's `merge_turn.py`): it waits while another pull request holds the turn, exits 75 at the `--wait` cap with its place kept for 30 minutes, and leaves the line once it has merged. A repository with no line, a host without the script and a line that cannot be read merge as before. `greengate.ship.merge-turn` names another script, or `off`.
+
 ## v6.27.0
 
 A push of the merge line (a parentless empty-tree commit to `refs/merge-turn/<base>`, as the merge-when-green skill's `merge_turn.py` makes to keep the line of PRs waiting to merge) owes no push gate, as a ticket-id reservation does: pre-push drops such refs before judging, so a push of the line alone is neither refused nor gated. Any other ref, and any commit with a parent or a non-empty tree under that namespace, is judged as before.
