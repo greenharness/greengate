@@ -37,9 +37,10 @@ impl PushRefs {
     /// Read on first use. A check that never asks never blocks on stdin —
     /// which matters, because pre-commit's stdin is not a ref list.
     ///
-    /// Ticket-id reservations ([`is_reservation`]) are dropped here, so no
-    /// check judges them; deciding that runs `git` for each ref under
-    /// `refs/programmes/ids/`. `preloaded` refs are never filtered.
+    /// Reservations ([`is_reservation`]: ticket ids and places in the merge
+    /// line) are dropped here, so no check judges them; deciding that runs
+    /// `git` for each ref under `refs/programmes/ids/` or `refs/merge-turn/`.
+    /// `preloaded` refs are never filtered.
     pub fn get(&self) -> &[PushRef] {
         self.0.get_or_init(|| {
             let mut refs = parse(std::io::stdin().lock());
@@ -113,14 +114,20 @@ const DEFAULT_BASES: &[&str] = &["origin/HEAD", "origin/main", "origin/master"];
 
 /// Where relais reserves ticket ids (decisions ADR-0116).
 const RESERVATION_PREFIX: &str = "refs/programmes/ids/";
+/// Where the merge-when-green skill's `merge_turn.py` keeps the line of PRs
+/// waiting to merge.
+const MERGE_TURN_PREFIX: &str = "refs/merge-turn/";
 /// git's empty tree.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// A ticket-id reservation: a parentless empty-tree commit pushed under
-/// `refs/programmes/ids/`. It publishes no work, so no gate has anything to
-/// answer for; any other ref, or any other commit there, is judged as usual.
+/// A reservation: a parentless empty-tree commit pushed under
+/// `refs/programmes/ids/` (a ticket id) or `refs/merge-turn/` (the merge
+/// line). It publishes no work, so no gate has anything to answer for; any
+/// other ref, or any other commit there, is judged as usual.
 pub fn is_reservation(r: &PushRef) -> bool {
-    r.remote_ref.starts_with(RESERVATION_PREFIX)
+    [RESERVATION_PREFIX, MERGE_TURN_PREFIX]
+        .iter()
+        .any(|prefix| r.remote_ref.starts_with(prefix))
         && !r.local_oid.chars().all(|c| c == '0')
         && crate::git::stdout(&[
             "rev-parse",
