@@ -7,7 +7,9 @@
 //! production side (`ship_gateway.rs`) runs the script and maps its exit code.
 
 use crate::ship::Settled;
-use crate::ship_run::{ended, interrupted, jittered, Flow, Gateway, ShipStatus};
+use crate::ship_run::{
+    call_deadline, ended, interrupted, jittered, Flow, Gateway, ShipStatus, VERB_DEADLINE,
+};
 use std::time::Duration;
 
 /// One call of the script is cut off after this long. Wall clock: it bounds a
@@ -68,15 +70,6 @@ pub(crate) struct Line {
     standing: Standing,
 }
 
-impl Line {
-    /// The base the turn is held for.
-    pub(crate) fn turn_base(&self) -> Option<&str> {
-        self.base
-            .as_deref()
-            .filter(|_| self.standing == Standing::Held)
-    }
-}
-
 /// How long the wait lasts and how often it asks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pace {
@@ -88,158 +81,168 @@ pub(crate) struct Pace {
     pub(crate) poll: Duration,
 }
 
-/// Ask for the turn until it is held, or there is no line to wait in. `Err`
-/// ends the flow without a merge request.
-pub(crate) fn wait_for_turn(
-    gateway: &dyn Gateway,
-    line: &mut Line,
-    head: &str,
-    checks: &[Settled],
-    pace: Pace,
-) -> Result<(), Box<Flow>> {
-    let Some(base) = line.base.clone() else {
-        return Ok(());
-    };
-    let mut unusable = 0;
-    // The last `waiting` line said: it is said again only when it changes.
-    let mut said = String::new();
-    let mut announced = false;
-    loop {
-        if let Some(stopped) = interrupted(gateway, head, checks) {
-            return Err(Box::new(stopped));
-        }
-        let turn = gateway.take_turn(&base);
-        line.standing = match &turn {
-            Turn::NoLine => Standing::NoLine,
-            Turn::Held(_) => Standing::Held,
-            Turn::Waiting(_) => Standing::Waiting,
-            Turn::Foreign(_) => Standing::Foreign,
-            Turn::Unusable(_) => line.standing,
+impl Line {
+    /// The base the turn is held for.
+    pub(crate) fn turn_base(&self) -> Option<&str> {
+        self.base
+            .as_deref()
+            .filter(|_| self.standing == Standing::Held)
+    }
+
+    /// Ask for the turn until it is held, or there is no line to wait in. `Err`
+    /// ends the flow without a merge request.
+    pub(crate) fn wait_for_turn(
+        &mut self,
+        gateway: &dyn Gateway,
+        head: &str,
+        checks: &[Settled],
+        pace: Pace,
+    ) -> Result<(), Box<Flow>> {
+        let Some(base) = self.base.clone() else {
+            return Ok(());
         };
-        // A signal during the call.
-        if let Some(stopped) = interrupted(gateway, head, checks) {
-            return Err(Box::new(stopped));
-        }
-        let pause = match turn {
-            Turn::NoLine => return Ok(()),
-            Turn::Held(answer) => {
-                gateway.note(&answer);
-                return Ok(());
+        let mut unusable = 0;
+        // The last answer that others are ahead: said again only when it changes.
+        let mut said: Option<String> = None;
+        let mut announced = false;
+        loop {
+            if let Some(stopped) = interrupted(gateway, head, checks) {
+                return Err(Box::new(stopped));
             }
-            Turn::Foreign(why) => {
-                return Err(Box::new(ended(
+            let turn = gateway.take_turn(&base);
+            self.standing = match &turn {
+                Turn::NoLine => Standing::NoLine,
+                Turn::Held(_) => Standing::Held,
+                Turn::Waiting(_) => Standing::Waiting,
+                Turn::Foreign(_) => Standing::Foreign,
+                Turn::Unusable(_) => self.standing,
+            };
+            // A signal during the call.
+            if let Some(stopped) = interrupted(gateway, head, checks) {
+                return Err(Box::new(stopped));
+            }
+            let pause = match turn {
+                Turn::NoLine => return Ok(()),
+                Turn::Held(answer) => {
+                    gateway.note(&answer);
+                    return Ok(());
+                }
+                Turn::Foreign(why) => {
+                    return Err(Box::new(ended(
                     ShipStatus::Blocked,
                     head,
                     checks,
                     why,
                     vec![format!(
-                        "run `{}` from that worktree, or here after the expiry",
+                        "wait for the expiry above, then run `{}`; or run it now in the worktree already shipping this pull request (see `git worktree list`)",
                         gateway.rerun_command()
                     )],
                 )));
-            }
-            Turn::Waiting(answer) => {
-                unusable = 0;
-                if answer != said {
-                    gateway.note(&answer);
-                    said = answer;
                 }
-                let elapsed = gateway.elapsed();
-                if elapsed >= pace.wait {
-                    return Err(Box::new(still_waiting(head, checks, &said)));
-                }
-                if !std::mem::replace(&mut announced, true) {
-                    let left = pace.wait - elapsed;
-                    gateway.note(&format!(
-                        "waiting for the turn, deadline {} ({}s left)",
-                        gateway.clock_deadline(left),
-                        left.as_secs()
-                    ));
-                    gateway.note(&format!(
-                        "next: if this call is cut off, re-run: {}",
-                        gateway.rerun_command()
-                    ));
-                }
-                jittered(pace.poll, gateway.jitter()).min(pace.wait - elapsed)
-            }
-            Turn::Unusable(why) => {
-                unusable += 1;
-                gateway.note(&format!(
-                    "the merge line cannot be read ({unusable}/{MAX_UNUSABLE}): {why}"
-                ));
-                if unusable >= MAX_UNUSABLE {
-                    // One failure must not pass a line known to be there.
-                    if !said.is_empty() {
-                        return Err(Box::new(still_waiting(head, checks, &said)));
+                Turn::Waiting(answer) => {
+                    unusable = 0;
+                    if said.as_ref() != Some(&answer) {
+                        gateway.note(&answer);
                     }
-                    gateway.note("going on without the merge line");
-                    // What the last answer left unknown is asked again on the way out.
-                    line.standing = Standing::Unasked;
-                    return Ok(());
+                    let elapsed = gateway.elapsed();
+                    if elapsed >= pace.wait {
+                        return Err(Box::new(still_waiting(gateway, head, checks, &answer)));
+                    }
+                    said = Some(answer);
+                    if !std::mem::replace(&mut announced, true) {
+                        let left = pace.wait - elapsed;
+                        gateway.note(&format!(
+                            "waiting for the turn, deadline {} ({}s left)",
+                            gateway.clock_deadline(left),
+                            left.as_secs()
+                        ));
+                        gateway.note(&format!(
+                            "next: if this call is cut off, re-run: {}",
+                            gateway.rerun_command()
+                        ));
+                    }
+                    jittered(pace.poll, gateway.jitter()).min(pace.wait - elapsed)
                 }
-                pace.retry
-            }
-        };
-        gateway.pause(pause);
-    }
-}
-
-fn still_waiting(head: &str, checks: &[Settled], answer: &str) -> Flow {
-    ended(
-        ShipStatus::Pending,
-        head,
-        checks,
-        format!("{answer}; a rerun within 30 minutes keeps the place"),
-        vec![],
-    )
-}
-
-/// Give the place up once the flow has ended as `verdict`, unless the place
-/// is to be kept: a 75, whose rerun resumes it, or a head behind its base that
-/// this worktree has checked out, since the rebase is what the turn is for.
-/// Never changes the verdict.
-pub(crate) fn leave_the_line(gateway: &dyn Gateway, line: &Line, verdict: &Flow) {
-    let Some(base) = line.base.as_deref() else {
-        return;
-    };
-    if verdict.status == ShipStatus::Pending {
-        return;
-    }
-    match line.standing {
-        Standing::NoLine | Standing::Foreign => return,
-        Standing::Held | Standing::Waiting => {}
-        Standing::Unasked => {
-            if !gateway.line_exists(base) {
-                return;
-            }
+                Turn::Unusable(why) => {
+                    unusable += 1;
+                    gateway.note(&format!(
+                        "the merge line cannot be read ({unusable}/{MAX_UNUSABLE}): {why}"
+                    ));
+                    let next_ends = gateway.elapsed() + pace.retry + call_deadline();
+                    if unusable >= MAX_UNUSABLE || next_ends > VERB_DEADLINE {
+                        // One failure must not pass a line known to be there.
+                        if let Some(answer) = &said {
+                            return Err(Box::new(still_waiting(gateway, head, checks, answer)));
+                        }
+                        gateway.note("going on without the merge line");
+                        // What the last answer left unknown is asked again on the way out.
+                        self.standing = Standing::Unasked;
+                        return Ok(());
+                    }
+                    pace.retry
+                }
+            };
+            gateway.pause(pause);
         }
     }
-    if verdict.status == ShipStatus::Behind
-        && line.standing == Standing::Held
-        && gateway.head_checked_out(&verdict.sha)
-    {
-        gateway.note(&format!(
-            "the turn on {base} is kept for 30 minutes, for the rebase"
-        ));
-        return;
-    }
-    let signalled = gateway.signal().is_some();
-    if signalled {
-        gateway.note(&format!(
-            "leaving the line on {base}, up to {}s",
+
+    /// Give the place up once the flow has ended as `verdict`, unless the place
+    /// is to be kept: a 75, whose rerun resumes it, or a head behind its base that
+    /// this worktree has checked out, since the rebase is what the turn is for.
+    /// Never changes the verdict.
+    pub(crate) fn leave(&self, gateway: &dyn Gateway, verdict: &Flow) {
+        let Some(base) = self.base.as_deref() else {
+            return;
+        };
+        if verdict.status == ShipStatus::Pending {
+            return;
+        }
+        match self.standing {
+            Standing::NoLine | Standing::Foreign => return,
+            Standing::Held | Standing::Waiting => {}
+            Standing::Unasked => {
+                if !gateway.line_exists(base) {
+                    return;
+                }
+            }
+        }
+        if verdict.status == ShipStatus::Behind
+            && self.standing == Standing::Held
+            && gateway.head_checked_out(&verdict.sha)
+        {
+            gateway.note(&format!(
+                "the turn on {base} is kept for 30 minutes, for the rebase"
+            ));
+            return;
+        }
+        let stopped = gateway.signal().is_some() && verdict.status != ShipStatus::Merged;
+        if stopped {
+            gateway.let_next_signal_kill();
+            gateway.note(&format!(
+            "leaving the line on {base}, up to {}s; interrupt again to stop now, and the place expires within 30 minutes",
             (CALL_CUT_OFF + KILL_GRACE).as_secs()
         ));
-    }
-    match gateway.leave_turn(base) {
-        Left::Done(answer) => {
-            gateway.note(&answer);
-            if signalled && verdict.status != ShipStatus::Merged {
-                gateway.note("the rerun joins at the back of the line");
-            }
         }
-        Left::NotOurs(answer) => gateway.note(&answer),
-        Left::Failed(why) => gateway.note(&format!(
-            "the line was not left ({why}); the place expires within 30 minutes"
-        )),
+        match gateway.leave_turn(base) {
+            Left::Done(answer) => {
+                // Not asked for a place, it may never have had one: nothing to say.
+                if self.standing != Standing::Unasked {
+                    gateway.note(&answer);
+                }
+                if stopped {
+                    gateway.note("the rerun joins at the back of the line");
+                }
+            }
+            Left::NotOurs(answer) => gateway.note(&answer),
+            Left::Failed(why) => gateway.note(&format!(
+                "the line was not left ({why}); the place expires within 30 minutes"
+            )),
+        }
     }
+}
+
+fn still_waiting(gateway: &dyn Gateway, head: &str, checks: &[Settled], answer: &str) -> Flow {
+    gateway.note("a rerun within 30 minutes keeps the place");
+    let why = answer.strip_prefix("waiting: ").unwrap_or(answer);
+    ended(ShipStatus::Pending, head, checks, why, vec![])
 }

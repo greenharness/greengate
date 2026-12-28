@@ -56,6 +56,7 @@ place once the checks are green, right before its merge, and waits while another
 pull request holds the turn:
 
 ```
+greengate: ship: asking for the merge turn on main; a signal waits for it, up to 55s
 greengate: ship: waiting: #2525 holds the turn on main, 3 ahead of #2650
 ```
 
@@ -250,4 +251,7 @@ Forgejo merge request gets 305 seconds, and one call of the merge line's
 script 50. The fast-forward's git calls have their
 own limits. A signal that arrives during a merge request takes effect once the
 request and its verification are over, up to 330 seconds later on Forgejo.
-SIGINT and SIGTERM stop the poll loop between rounds.
+SIGINT and SIGTERM stop the poll loop between rounds. One that arrives while
+`ship` asks for the merge turn waits for that call, up to 55 seconds. `ship`
+then leaves the merge line, up to 55 seconds more, and says so: a second signal
+ends it at once, and the place expires within 30 minutes.

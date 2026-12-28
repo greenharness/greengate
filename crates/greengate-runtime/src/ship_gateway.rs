@@ -15,11 +15,12 @@ use crate::live_ff;
 use crate::pushrefs::MERGE_TURN_PREFIX;
 use crate::ship::{self, Report};
 use crate::ship_run::{
-    call_deadline, deadline_of, http_status, one_line, rerun_line, say, BaseCheck, Gateway,
-    GatewayError, MergeReply, MergeState, PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
+    call_deadline, deadline_of, http_status, one_line, rerun_line, restore_default_signals, say,
+    BaseCheck, Gateway, GatewayError, MergeReply, MergeState, PrState, PrView, RECEIVED_SIGNAL,
+    SIGNAL_SLICE,
 };
 use crate::ship_turn::{Left, Turn, CALL_CUT_OFF, KILL_GRACE};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -33,10 +34,11 @@ const MAX_STREAM_BYTES: usize = 4 << 20;
 const MERGE_TURN_SCRIPT: &str = ".claude/skills/merge-when-green/merge_turn.py";
 /// The git config naming another script, or `off`.
 const MERGE_TURN_KEY: &str = "greengate.ship.merge-turn";
-/// No script call runs past this point of the verb.
+/// No call about the line runs past this point of the verb.
 const SCRIPT_END: Duration = Duration::from_secs(590);
-/// With less than this left a script call is not made.
+/// With less than this left a call about the line is not made.
 const SCRIPT_FLOOR: Duration = Duration::from_secs(5);
+const NO_TIME_LEFT: &str = "too little of the 600 s tool limit is left";
 /// Shortens [`CALL_CUT_OFF`], in milliseconds of wall clock, so a test can cut
 /// a call off. Only a build with debug assertions reads it.
 #[cfg(debug_assertions)]
@@ -154,6 +156,8 @@ pub struct CliGateway {
     rerun_wait: Option<u64>,
     /// The merge line's script, looked for once; `None` when there is none.
     turn_script: OnceCell<Option<PathBuf>>,
+    /// Whether the first ask for the turn was announced.
+    turn_announced: Cell<bool>,
 }
 
 impl CliGateway {
@@ -177,6 +181,7 @@ impl CliGateway {
             started,
             rerun_wait,
             turn_script: OnceCell::new(),
+            turn_announced: Cell::new(false),
         }
     }
 
@@ -384,7 +389,9 @@ impl ScriptRun {
             .lines()
             .filter(|line| !line.trim_start().starts_with("next:"))
             .collect();
-        let detail = one_line(&said.join("\n"));
+        let said = said.join("\n");
+        // It says on stdout that the ref kept moving.
+        let detail = one_line(if said.is_empty() { &self.stdout } else { &said });
         match self.code {
             Some(code) if detail.is_empty() => format!("merge_turn.py exited {code}"),
             None if detail.is_empty() => "merge_turn.py was killed".to_string(),
@@ -409,7 +416,24 @@ fn cut_off() -> Duration {
 /// The script `ship` takes its turn with: the configured path, else the
 /// installed skill's; `None` when it is `off` or there is no file.
 fn find_turn_script() -> Option<PathBuf> {
-    match git_output(&["config", "--type=path", "--get", MERGE_TURN_KEY]) {
+    let args = ["config", "--type=path", "--get", MERGE_TURN_KEY].map(String::from);
+    let setting = match exec("git", &args, Stdin::Null, None) {
+        Exec::Done {
+            success: true,
+            stdout,
+            ..
+        } => Some(stdout),
+        // git's answer for a key that is not set.
+        Exec::Done { code: Some(1), .. } => None,
+        Exec::Done { stderr: why, .. } | Exec::Lost(why) => {
+            say(&format!(
+                "cannot read {MERGE_TURN_KEY}: {}; going on without the merge line",
+                one_line(&why)
+            ));
+            return None;
+        }
+    };
+    match setting {
         Some(setting) if setting == "off" => None,
         Some(setting) => {
             let path = PathBuf::from(setting);
@@ -417,7 +441,7 @@ fn find_turn_script() -> Option<PathBuf> {
                 Some(path)
             } else {
                 say(&format!(
-                    "{MERGE_TURN_KEY} names no file: {}; going on without the merge line",
+                    "{MERGE_TURN_KEY} names no file: {} (set the script's path, or `off`); going on without the merge line",
                     path.display()
                 ));
                 None
@@ -430,8 +454,8 @@ fn find_turn_script() -> Option<PathBuf> {
 }
 
 /// Whether `origin` has the line of `base`, asked with the base check's git
-/// settings. Its content is not read.
-fn line_ref(base: &str) -> RefSeen {
+/// settings, within `deadline`. Its content is not read.
+fn line_ref(base: &str, deadline: Duration) -> RefSeen {
     let name = format!("{MERGE_TURN_PREFIX}{base}");
     let (options, env) = git::remote_env(git::configured_ssh());
     let mut command = Command::new("git");
@@ -440,7 +464,7 @@ fn line_ref(base: &str) -> RefSeen {
         .args(["ls-remote", "origin", &name])
         .envs(env);
     let limits = Limits {
-        deadline: call_deadline(),
+        deadline,
         max_stream_bytes: MAX_STREAM_BYTES,
     };
     match run(&mut command, Stdin::Null, limits) {
@@ -474,6 +498,19 @@ impl CliGateway {
         self.turn_script.get_or_init(find_turn_script).as_deref()
     }
 
+    /// What is left for a call about the line; `None` when it is too little.
+    fn turn_time_left(&self) -> Option<Duration> {
+        let left = SCRIPT_END.saturating_sub(self.elapsed());
+        (left >= SCRIPT_FLOOR).then_some(left)
+    }
+
+    fn line_seen(&self, base: &str) -> RefSeen {
+        match self.turn_time_left() {
+            Some(left) => line_ref(base, call_deadline().min(left)),
+            None => RefSeen::Unread(NO_TIME_LEFT.to_string()),
+        }
+    }
+
     /// `python3 <script> <verb>` for this pull request, under the cut-off.
     fn run_turn_script(
         &self,
@@ -482,10 +519,7 @@ impl CliGateway {
         base: &str,
         extra: &[&str],
     ) -> Result<ScriptRun, String> {
-        let left = SCRIPT_END.saturating_sub(self.elapsed());
-        if left < SCRIPT_FLOOR {
-            return Err("too little of the 600 s tool limit is left".to_string());
-        }
+        let left = self.turn_time_left().ok_or(NO_TIME_LEFT)?;
         let deadline = cut_off().min(left);
         let mut command = Command::new("python3");
         command
@@ -518,15 +552,26 @@ impl Gateway for CliGateway {
         let Some(script) = self.turn_script() else {
             return Turn::NoLine;
         };
-        match line_ref(base) {
+        match self.line_seen(base) {
             RefSeen::Present => {}
             RefSeen::Absent => return Turn::NoLine,
             RefSeen::Unread(why) => return Turn::Unusable(why),
         }
+        if !self.turn_announced.replace(true) {
+            say(&format!(
+                "asking for the merge turn on {base}; a signal waits for it, up to {}s",
+                (CALL_CUT_OFF + KILL_GRACE).as_secs()
+            ));
+        }
         match self.run_turn_script(script, "take", base, &["--wait", "0"]) {
             Ok(done) => match done.code {
                 Some(0) => Turn::Held(done.stdout),
-                Some(75) => Turn::Waiting(done.stdout),
+                // `ship` asks again by itself.
+                Some(75) => Turn::Waiting(
+                    done.stdout
+                        .trim_end_matches("; run the command again")
+                        .to_string(),
+                ),
                 Some(10) => Turn::Foreign(done.stdout),
                 Some(_) | None => Turn::Unusable(done.why()),
             },
@@ -536,7 +581,7 @@ impl Gateway for CliGateway {
 
     fn line_exists(&self, base: &str) -> bool {
         // A remote that gives no answer may still hold a place: try to leave.
-        self.turn_script().is_some() && !matches!(line_ref(base), RefSeen::Absent)
+        self.turn_script().is_some() && !matches!(self.line_seen(base), RefSeen::Absent)
     }
 
     fn leave_turn(&self, base: &str) -> Left {
@@ -551,6 +596,10 @@ impl Gateway for CliGateway {
             },
             Err(why) => Left::Failed(why),
         }
+    }
+
+    fn let_next_signal_kill(&self) {
+        restore_default_signals();
     }
 
     fn head_checked_out(&self, head: &str) -> bool {

@@ -1408,6 +1408,20 @@ fn the_script_is_the_default_path_the_configured_one_or_none() {
     assert!(set.status.success());
     let ran = fixture.ship(&["7", "--wait", "0"]);
     assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
+
+    // `~/` is the HOME of the run.
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let home = fixture.dir.join("home");
+    std::fs::rename(
+        home.join(".claude/skills/merge-when-green/merge_turn.py"),
+        home.join("turn.py"),
+    )
+    .expect("move the script");
+    let set = fixture.git(&["config", "greengate.ship.merge-turn", "~/turn.py"]);
+    assert!(set.status.success());
+    let ran = fixture.ship(&["7", "--wait", "0"]);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
 }
 
 #[test]
@@ -1424,7 +1438,7 @@ fn a_place_held_by_another_worktree_exits_11_and_is_left_alone() {
     );
     assert!(
         ran.stderr
-            .contains("next: run `greengate ship 7` from that worktree"),
+            .contains("next: wait for the expiry above, then run `greengate ship 7`"),
         "{}",
         ran.stderr
     );
@@ -1557,7 +1571,7 @@ fn a_kept_place_is_left_when_a_check_is_red() {
 /// thing under test is what a process group does when it is cut off.
 #[test]
 fn a_take_cut_off_during_its_push_leaves_no_git_and_the_ref_unchanged() {
-    const SLEEP_S: u64 = 12;
+    const SLEEP_S: u64 = 18;
     let fixture = green_with_merge_turn();
     fixture.five_holds_the_turn();
     let before = fixture.line_sha();
@@ -1565,7 +1579,7 @@ fn a_take_cut_off_during_its_push_leaves_no_git_and_the_ref_unchanged() {
     fixture.state("turn.sleep", &SLEEP_S.to_string());
     let child = fixture
         .command(&["7"])
-        .env("GREENGATE_SHIP_TURN_CUT_OFF_MS", "4000")
+        .env("GREENGATE_SHIP_TURN_CUT_OFF_MS", "8000")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

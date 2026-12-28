@@ -190,4 +190,18 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 - Piloted: the release build against a scratch bare remote with the installed
   script, exit codes and stderr recorded here.
 
+## Verification results
+
+2026-12-28, each on a real bare git remote with `merge_turn.py` itself.
+
+- `ship::` and `ci_wait` in the `it` suite: 55 of 55 pass; the `ship` unit tests: 123 of 123.
+- #5 holds the turn → `another_pull_requests_turn_holds_the_merge_until_it_passes`: 75 with no merge request, then 0 with one.
+- Waits, then merges in the same run → `a_waiting_ship_merges_in_the_same_run_once_the_turn_passes`: 0.
+- No ref → merged, none created. Text that is not a line → merged after `(3/3)`, no `--delete` on stderr. `off` → merged, the remote not asked.
+- Another worktree's place → 11, ref unchanged. Behind → 12, place kept only where the head is checked out. SIGTERM → 143, #7 gone.
+- `--json` while waiting → one object. Unreadable after a 75 → 75. Refused `leave` → 0 and one line. Kept place, red check → 10, #7 gone. Retargeted → 12, #7 gone.
+- Script at the default path, at a configured path, under `~/` → used; no file → merged.
+- Cut-off during a push that ignores SIGTERM → no git left, ref unchanged; with the grace set to 200 ms the test fails, as it must.
+- Piloted: the release build with the installed script and a scratch remote. `ship 7 --wait 0` while #5 holds: exit 75 in 0.8 s, 0 merge requests, line `#5 holding, #7 waiting`, last line `rerun: greengate ship 7 --wait 0`. `ship 7` with #5 leaving after 12 s: exit 0 in 28 s, 1 merge request, `no one in line`. No ref: exit 0, none created.
+
 <!-- panel: repos=greengate adds= reviewers=backend,lang:python,lang:rust,tui,unix body-sha=a04c50558087 -->

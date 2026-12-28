@@ -146,7 +146,7 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
 
 /// [`run`], with `grace` between SIGTERM and SIGKILL when the group is killed:
 /// for a child that has cleanup of its own to do on SIGTERM.
-pub fn run_with_grace(
+pub(crate) fn run_with_grace(
     command: &mut Command,
     stdin: Stdin<'_>,
     limits: Limits,
