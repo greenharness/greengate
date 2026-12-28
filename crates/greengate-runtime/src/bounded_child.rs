@@ -141,6 +141,17 @@ fn drain<R: Read + Send + 'static>(
 /// its pipe and is not killed; the call still returns at the deadline, and
 /// its reader thread ends when that descendant closes the pipe.
 pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Result<ChildRead> {
+    run_with_grace(command, stdin, limits, GRACE)
+}
+
+/// [`run`], with `grace` between SIGTERM and SIGKILL when the group is killed:
+/// for a child that has cleanup of its own to do on SIGTERM.
+pub fn run_with_grace(
+    command: &mut Command,
+    stdin: Stdin<'_>,
+    limits: Limits,
+    grace: Duration,
+) -> io::Result<ChildRead> {
     let started = Instant::now();
     command
         .stdin(match stdin {
@@ -160,7 +171,7 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
             drain(stderr_pipe, limits.max_stream_bytes, Arc::clone(&overflow)),
         ],
         _ => {
-            terminate(&mut child, pid);
+            terminate(&mut child, pid, grace);
             return Err(io::Error::other("child pipes were not created"));
         }
     };
@@ -175,7 +186,7 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
     let polled = match poll(&mut child, &readers, &overflow, started + limits.deadline) {
         Ok(polled) => polled,
         Err(e) => {
-            terminate(&mut child, pid);
+            terminate(&mut child, pid, grace);
             return Err(e);
         }
     };
@@ -185,7 +196,7 @@ pub fn run(command: &mut Command, stdin: Stdin<'_>, limits: Limits) -> io::Resul
         Polled::Deadline => (None, false),
     };
     if status.is_none() {
-        terminate(&mut child, pid);
+        terminate(&mut child, pid, grace);
     }
     let grace_end = Instant::now() + GRACE;
     while Instant::now() < grace_end && !readers.iter().all(finished) {
@@ -266,12 +277,12 @@ fn poll(
 
 /// Kill the child's whole group (SIGTERM, then SIGKILL after a grace) and
 /// reap the child.
-fn terminate(child: &mut Child, pgid: u32) {
+fn terminate(child: &mut Child, pgid: u32, grace: Duration) {
     kill_process_group(pgid, SIGTERM);
     // The leader is not reaped during the grace: a reaped leader frees its pid,
     // and with it the pgid, for reuse before SIGKILL is sent. An exited,
     // unreaped leader keeps the group's id reserved.
-    std::thread::sleep(GRACE);
+    std::thread::sleep(grace);
     // Descendants may have ignored SIGTERM even when the leader exited.
     kill_process_group(pgid, SIGKILL);
     // Reaps, or returns the status a `try_wait` already collected.

@@ -48,6 +48,23 @@ esac
 const FAKE_GIT: &str = r#"#!/bin/sh
 state_dir="$(dirname "$0")/state"
 case " $* " in
+*refs/merge-turn/*)
+  echo "git $*" >> "$state_dir/calls.log"
+  case " $* " in
+  *" push "*)
+    if [ -e "$state_dir/turn.refuse" ] && [ -e "$state_dir/merged" ]; then
+      echo "remote: refused by the test" >&2; exit 1
+    fi
+    if [ -e "$state_dir/turn.hang" ]; then
+      trap '' TERM
+      rm "$state_dir/turn.hang"
+      sleep "$(cat "$state_dir/turn.sleep")" &
+      echo $! > "$state_dir/sleep.pid"
+      echo $$ > "$state_dir/push.pid"
+      wait
+    fi ;;
+  esac
+  exec "__REAL_GIT__" -c "url.$state_dir/forge.git.insteadOf=__URL__" "$@" ;;
 *" fetch -q origin "*)
   echo "git $*" >> "$state_dir/calls.log"
   exec "__REAL_GIT__" -c "url.$state_dir/forge.git.insteadOf=__URL__" "$@" ;;
@@ -147,6 +164,7 @@ impl Fixture {
         let repo = dir.join("repo");
         std::fs::create_dir_all(dir.join("bin/state")).expect("mkdir");
         std::fs::create_dir_all(&repo).expect("mkdir repo");
+        std::fs::create_dir_all(dir.join("home")).expect("mkdir home");
         let fixture = Fixture { dir, repo };
         for args in [
             vec!["init", "--quiet"],
@@ -223,6 +241,8 @@ impl Fixture {
     fn merge_calls(&self) -> Vec<String> {
         self.calls()
             .into_iter()
+            // The merge line is `refs/merge-turn/`, which git alone names.
+            .filter(|c| !c.starts_with("git "))
             .filter(|c| c.contains("/merge") || c.starts_with("gh pr merge"))
             .collect()
     }
@@ -239,6 +259,8 @@ impl Fixture {
             .current_dir(&self.repo)
             .stdin(Stdio::null())
             .env("GREENGATE_SHIP_TIME_UNIT_MS", UNIT_MS)
+            // No test reads the host's installed merge_turn.py.
+            .env("HOME", self.dir.join("home"))
             // The host's certificate would add `--cert` to every curl call.
             .env_remove("SSL_CLIENT_CERT");
         common::sandbox_env(&mut command);
@@ -519,7 +541,6 @@ fn forgejo() -> (Fixture, PathBuf) {
         "{\"state\":\"success\",\"statuses\":[{\"context\":\"ci\",\"status\":\"success\",\"updated_at\":\"2026-12-12T10:00:00Z\"}]}",
     );
     let home = fixture.dir.join("home");
-    std::fs::create_dir_all(&home).expect("home");
     let netrc = home.join(".netrc");
     std::fs::write(
         &netrc,
@@ -1144,4 +1165,423 @@ fn a_null_forgejo_status_page_ends_the_list_and_ci_wait_judges_page_one() {
         let calls = fixture.calls();
         assert!(calls.iter().any(|c| c.contains("page=2")), "{calls:?}");
     }
+}
+
+// The merge line: the real merge_turn.py against the fixture's bare forge.
+
+const MERGE_TURN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/merge_turn.py");
+const LINE_REF: &str = "refs/merge-turn/main";
+
+impl Fixture {
+    /// Put the script where the merge-when-green skill installs it.
+    fn install_merge_turn(&self) {
+        let dir = self.dir.join("home/.claude/skills/merge-when-green");
+        std::fs::create_dir_all(&dir).expect("mkdir skill");
+        std::fs::copy(MERGE_TURN, dir.join("merge_turn.py")).expect("copy merge_turn.py");
+    }
+
+    /// Another clone of the forge, so another owner of a place.
+    fn other_worktree(&self) -> PathBuf {
+        let other = self.dir.join("other");
+        if !other.exists() {
+            std::fs::create_dir_all(&other).expect("mkdir other");
+            git_at(&other, &["init", "-q"]);
+            let forge = self.forge();
+            git_at(
+                &other,
+                &["remote", "add", "origin", forge.to_str().expect("utf8")],
+            );
+        }
+        other
+    }
+
+    /// `merge_turn.py <verb>` from `repo`, as a session would run it.
+    fn merge_turn(&self, repo: &Path, verb: &str, pr: &str) {
+        let mut command = Command::new("python3");
+        command
+            .arg(MERGE_TURN)
+            .args([verb, "--repo", ".", "--base", "main", "--pr", pr])
+            .current_dir(repo);
+        common::Repo::strip_git_env_impl(&mut command);
+        common::sandbox_env(&mut command);
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(self.bin()).chain(std::env::split_paths(&rest)))
+                .expect("PATH");
+        let output = command.env("PATH", path).output().expect("merge_turn.py");
+        assert!(output.status.success(), "{verb} {pr}: {output:?}");
+    }
+
+    /// #5 takes the turn from another worktree; what that asked is forgotten.
+    fn five_holds_the_turn(&self) {
+        self.merge_turn(&self.other_worktree(), "take", "5");
+        let _ = std::fs::remove_file(self.bin().join("state/calls.log")); // absent when nothing was logged
+    }
+
+    fn five_leaves(&self) {
+        self.merge_turn(&self.other_worktree(), "leave", "5");
+    }
+
+    /// Point the line's ref at a commit with this message.
+    fn set_line(&self, message: &str) {
+        let forge = self.forge();
+        let commit = commit_at(&forge, None, message);
+        git_at(&forge, &["update-ref", LINE_REF, &commit]);
+    }
+
+    fn line_sha(&self) -> String {
+        git_at(
+            &self.forge(),
+            &["for-each-ref", "--format=%(objectname)", LINE_REF],
+        )
+    }
+
+    /// The line as the ref holds it; empty when there is no ref.
+    fn line(&self) -> String {
+        if self.line_sha().is_empty() {
+            return String::new();
+        }
+        git_at(&self.forge(), &["cat-file", "commit", LINE_REF])
+    }
+
+    fn in_line(&self, pr: u32) -> bool {
+        self.line().contains(&format!("\"pr\":{pr},"))
+    }
+
+    fn asked_the_line(&self) -> bool {
+        self.calls().iter().any(|c| c.contains("refs/merge-turn/"))
+    }
+
+    /// Start `ship` with a "second" of `unit_ms`, its output piped.
+    fn spawn_ship(&self, args: &[&str], unit_ms: &str) -> Child {
+        self.command(args)
+            .env("GREENGATE_SHIP_TIME_UNIT_MS", unit_ms)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn")
+    }
+
+    fn wait_until_in_line(&self, pr: u32) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.in_line(pr) {
+            assert!(Instant::now() < deadline, "#{pr} never joined the line");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A GitHub PR 7 with a green check and the script installed.
+fn green_with_merge_turn() -> Fixture {
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.install_merge_turn();
+    fixture
+}
+
+fn finished(child: Child) -> Ran {
+    let output = child.wait_with_output().expect("wait for greengate ship");
+    Ran {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn signal_term(child: &Child) {
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+}
+
+#[test]
+fn another_pull_requests_turn_holds_the_merge_until_it_passes() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let waiting = fixture.ship(&["7", "--wait", "0"]);
+    assert_eq!(waiting.code, 75, "stderr: {}", waiting.stderr);
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+    let line = fixture.line();
+    assert!(
+        line.find("\"pr\":5,").is_some() && line.find("\"pr\":5,") < line.find("\"pr\":7,"),
+        "{line}"
+    );
+    assert!(
+        waiting
+            .stderr
+            .contains("waiting: #5 holds the turn on main")
+            && waiting.stderr.contains("within 30 minutes keeps the place"),
+        "{}",
+        waiting.stderr
+    );
+    assert_eq!(
+        waiting.stderr.lines().last(),
+        Some("rerun: greengate ship 7 --wait 0")
+    );
+
+    fixture.five_leaves();
+    let merged = fixture.ship(&["7"]);
+    assert_eq!(merged.code, 0, "stderr: {}", merged.stderr);
+    assert_eq!(fixture.merge_calls().len(), 1, "{:?}", fixture.calls());
+    assert!(!fixture.in_line(7), "{}", fixture.line());
+}
+
+#[test]
+fn a_waiting_ship_merges_in_the_same_run_once_the_turn_passes() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let child = fixture.spawn_ship(&["7"], "50");
+    fixture.wait_until_in_line(7);
+    assert!(fixture.merge_calls().is_empty());
+    fixture.five_leaves();
+    let ran = finished(child);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert_eq!(fixture.merge_calls().len(), 1, "{:?}", fixture.calls());
+    assert!(!fixture.in_line(7), "{}", fixture.line());
+}
+
+#[test]
+fn with_no_ref_on_the_remote_ship_merges_and_creates_none() {
+    let fixture = green_with_merge_turn();
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert_eq!(fixture.merge_calls().len(), 1);
+    assert_eq!(fixture.line_sha(), "");
+}
+
+#[test]
+fn a_ref_that_is_not_a_line_is_tried_three_times_then_passed_over() {
+    let fixture = green_with_merge_turn();
+    fixture.set_line("not a line");
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert!(ran.stderr.contains("(3/3)"), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("going on without the merge line"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("--delete"), "{}", ran.stderr);
+    assert_eq!(fixture.merge_calls().len(), 1);
+}
+
+#[test]
+fn merge_turn_off_merges_without_asking_the_remote() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let set = fixture.git(&["config", "greengate.ship.merge-turn", "off"]);
+    assert!(set.status.success());
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert!(!fixture.asked_the_line(), "{:?}", fixture.calls());
+}
+
+#[test]
+fn the_script_is_the_default_path_the_configured_one_or_none() {
+    // Nothing installed under the test HOME: no line, whatever the ref says.
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.five_holds_the_turn();
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert!(!fixture.asked_the_line(), "{:?}", fixture.calls());
+
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.five_holds_the_turn();
+    let set = fixture.git(&[
+        "config",
+        "greengate.ship.merge-turn",
+        "/no/such/merge_turn.py",
+    ]);
+    assert!(set.status.success());
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("names no file: /no/such/merge_turn.py"),
+        "{}",
+        ran.stderr
+    );
+
+    let fixture = Fixture::github(&[("build", "pass")]);
+    fixture.five_holds_the_turn();
+    let set = fixture.git(&["config", "greengate.ship.merge-turn", MERGE_TURN]);
+    assert!(set.status.success());
+    let ran = fixture.ship(&["7", "--wait", "0"]);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
+}
+
+#[test]
+fn a_place_held_by_another_worktree_exits_11_and_is_left_alone() {
+    let fixture = green_with_merge_turn();
+    fixture.merge_turn(&fixture.other_worktree(), "take", "7");
+    let before = fixture.line_sha();
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 11, "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("held by another worktree"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr
+            .contains("next: run `greengate ship 7` from that worktree"),
+        "{}",
+        ran.stderr
+    );
+    assert!(fixture.merge_calls().is_empty());
+    assert_eq!(fixture.line_sha(), before);
+}
+
+#[test]
+fn a_head_behind_with_the_turn_keeps_the_place_only_where_it_is_checked_out() {
+    for checked_out in [true, false] {
+        let fixture = green_with_merge_turn();
+        fixture.set_line("[]");
+        fixture.advance_base();
+        if checked_out {
+            let forge = fixture.forge();
+            git_at(
+                &fixture.repo,
+                &[
+                    "fetch",
+                    "-q",
+                    forge.to_str().expect("utf8"),
+                    "refs/pull/7/head",
+                ],
+            );
+            git_at(&fixture.repo, &["checkout", "-q", "--detach", HEAD]);
+        }
+        let ran = fixture.ship(&["7"]);
+        assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+        assert!(fixture.merge_calls().is_empty());
+        assert_eq!(fixture.in_line(7), checked_out, "{}", fixture.line());
+        assert_eq!(
+            ran.stderr.contains("is kept for 30 minutes"),
+            checked_out,
+            "{}",
+            ran.stderr
+        );
+    }
+}
+
+#[test]
+fn sigterm_while_waiting_leaves_the_line_and_exits_143() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let child = fixture.spawn_ship(&["7"], "100");
+    fixture.wait_until_in_line(7);
+    signal_term(&child);
+    let ran = finished(child);
+    assert_eq!(ran.code, 143, "stderr: {}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty());
+    assert!(!fixture.in_line(7), "{}", fixture.line());
+    assert!(ran.stderr.contains("leaving the line"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("joins at the back"), "{}", ran.stderr);
+    assert_eq!(ran.stderr.lines().last(), Some("rerun: greengate ship 7"));
+}
+
+#[test]
+fn json_while_waiting_is_one_object_on_stdout() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let ran = fixture.ship(&["7", "--wait", "0", "--json"]);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout.lines().count(), 1, "{}", ran.stdout);
+    assert!(
+        ran.stdout.starts_with('{') && ran.stdout.trim_end().ends_with('}'),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn a_pull_request_retargeted_while_it_waits_is_not_merged() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let child = fixture.spawn_ship(&["7"], "50");
+    fixture.wait_until_in_line(7);
+    let retargeted = gh_view("OPEN", HEAD).replace("\"main\"", "\"release\"");
+    fixture.state("view.last", &retargeted);
+    fixture.five_leaves();
+    let ran = finished(child);
+    assert_eq!(ran.code, 12, "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("base release, was main"),
+        "{}",
+        ran.stderr
+    );
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+    assert!(!fixture.in_line(7), "{}", fixture.line());
+}
+
+#[test]
+fn a_line_that_turns_unreadable_after_a_wait_ends_75() {
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let child = fixture.spawn_ship(&["7"], "50");
+    fixture.wait_until_in_line(7);
+    fixture.set_line("not a line");
+    let ran = finished(child);
+    assert_eq!(ran.code, 75, "stderr: {}", ran.stderr);
+    assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
+}
+
+#[test]
+fn a_refused_leave_after_the_merge_is_one_line_and_exit_0() {
+    let fixture = green_with_merge_turn();
+    fixture.set_line("[]");
+    fixture.state("turn.refuse", "");
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    let said = ran
+        .stderr
+        .lines()
+        .filter(|line| line.contains("expires within 30 minutes"))
+        .count();
+    assert_eq!(said, 1, "{}", ran.stderr);
+}
+
+#[test]
+fn a_kept_place_is_left_when_a_check_is_red() {
+    let fixture = Fixture::github(&[("build", "fail")]);
+    fixture.install_merge_turn();
+    fixture.merge_turn(&fixture.repo, "take", "7");
+    assert!(fixture.in_line(7));
+    let ran = fixture.ship(&["7"]);
+    assert_eq!(ran.code, 10, "stderr: {}", ran.stderr);
+    assert!(!fixture.in_line(7), "{}", fixture.line());
+}
+
+/// The take's push ignores SIGTERM and outlasts the cut-off. The script needs
+/// about 2 s to kill it, which a 200 ms grace would not give. Real waits: the
+/// thing under test is what a process group does when it is cut off.
+#[test]
+fn a_take_cut_off_during_its_push_leaves_no_git_and_the_ref_unchanged() {
+    const SLEEP_S: u64 = 12;
+    let fixture = green_with_merge_turn();
+    fixture.five_holds_the_turn();
+    let before = fixture.line_sha();
+    fixture.state("turn.hang", "");
+    fixture.state("turn.sleep", &SLEEP_S.to_string());
+    let child = fixture
+        .command(&["7"])
+        .env("GREENGATE_SHIP_TURN_CUT_OFF_MS", "4000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let pid_file = fixture.bin().join("state/push.pid");
+    wait_for(&pid_file, "\n");
+    let pushing = Instant::now();
+    // A signal waits for the call in flight, so there is no second take.
+    signal_term(&child);
+    let ran = finished(child);
+    assert_eq!(ran.code, 143, "stderr: {}", ran.stderr);
+    for name in ["push.pid", "sleep.pid"] {
+        let pid = std::fs::read_to_string(fixture.bin().join("state").join(name)).expect(name);
+        assert!(!alive(pid.trim()), "{name} survived: {}", ran.stderr);
+    }
+    let sleep_end = Duration::from_secs(SLEEP_S + 1);
+    std::thread::sleep(sleep_end.saturating_sub(pushing.elapsed()));
+    assert_eq!(fixture.line_sha(), before, "{}", fixture.line());
 }

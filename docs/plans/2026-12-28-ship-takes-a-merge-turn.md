@@ -138,7 +138,7 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 
 ## Phases
 
-- [ ] Phase 1 — the turn in the flow, behind two `Gateway` calls, and the
+- [x] Phase 1 — the turn in the flow, behind two `Gateway` calls, and the
   calls themselves: `crates/greengate-runtime/src/ship_turn.rs` (new: the
   `Turn` answers and the wait), `crates/greengate-runtime/src/ship_run.rs`,
   `crates/greengate-runtime/src/ship_gateway.rs`,
@@ -152,7 +152,7 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
   The fixture sets `HOME` to a scratch directory, so no test reads the host's
   installed script, and its fake `git` sends every call that names
   `refs/merge-turn/` to the fixture's forge.
-- [ ] Phase 2 — what it says: `docs/ship.md`,
+- [x] Phase 2 — what it says: `docs/ship.md`,
   `adr/0033-ship-merges-in-turn.md` (replaces ADR-0032), `adr/HEADS.md`,
   `changes/ship-merges-in-turn.md`, the ticket's Resolution.
 - [ ] Phase 3 — release greengate, then `brew upgrade` on this host:

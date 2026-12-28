@@ -46,6 +46,41 @@ checks must be green within about 240 s of the start, or about 215 s when
 the base check below takes its whole 25 s. Later than that, `ship` exits 75
 with nothing merged, and the `rerun:` command merges at once.
 
+## The merge line
+
+Green pull requests of one base can merge one at a time, in the order kept in
+`refs/merge-turn/<base>` on the remote, so that a rebase is spent only on a head
+that can merge. The `merge_turn.py` script of the merge-when-green skill owns
+that line. When the ref exists and the script is installed, `ship` takes a
+place once the checks are green, right before its merge, and waits while another
+pull request holds the turn:
+
+```
+greengate: ship: waiting: #2525 holds the turn on main, 3 ahead of #2650
+```
+
+It asks again every 30 s, which also renews the place. At the `--wait` cap it
+exits 75 with nothing merged, and running the `rerun:` command within 30 minutes
+keeps the place. With the turn, `ship` goes on to the base check below and the
+merge, then leaves the line.
+
+- **No line.** With no such ref, no script, or `greengate.ship.merge-turn` set
+  to `off`, `ship` merges as if there were no line. It never creates one.
+- **An unreadable line.** After 3 failed tries, 5 s apart, `ship` says so and
+  merges without the line. If this run has already waited in it, the run ends
+  at 75 instead.
+- **A place held by another worktree.** Another worktree is merging this pull
+  request: `ship` exits 11 and names when that place expires.
+- **Leaving.** `ship` gives the place up on every end but two: exit 75, and
+  `behind` when the judged head is what this worktree has checked out, where the
+  turn is kept for the rebase, for 30 minutes. A signal gives it up too.
+- **A changed base.** A pull request retargeted after `ship` took its turn ends
+  exit 12, and the place in the first base's line is given up.
+
+`ship` does not renew the place while it waits for checks: when a rebase and its
+checks take more than 30 minutes, it joins again at the back. The rule is
+greengate ADR-0033.
+
 ## A head behind its base
 
 Green checks on a head built on an older base say nothing about the merged
@@ -88,7 +123,7 @@ merge request, 12 after a refused one. With Forgejo merging off,
 nothing is merged and git is not asked. The merge request is pinned to the
 head, not to the base: a sibling merge that lands between this check and the
 merge is not caught. Only the forge's own rule that a branch be up to date
-closes that window. The rule is greengate ADR-0032.
+closes that window. The rule is greengate ADR-0033.
 
 ## Losing a race with a sibling merge
 
@@ -120,7 +155,7 @@ rebase first when it is a real conflict. A pause that would end past the
 verb's deadline ends exit 75 instead, with nothing merged. Since a sibling
 merge moved the base, the next round usually finds the head behind it and
 ends exit 12 `behind`: only a refusal whose base did not move merges with no
-new push. The rule is greengate ADR-0032, which replaces ADR-0030.
+new push. The rule is greengate ADR-0033.
 
 The first read of the pull request waits the same way. A pull request that
 reads open and not mergeable before any check is judged may only be under
@@ -151,10 +186,10 @@ still ends at the first such read.
 | 2 | Usage error: unknown argument, bad or too large `--wait`, more than one pull request. |
 | 3 | The pull request does not exist: named by number, or the current branch has none. |
 | 10 | A check is red. Nothing was merged. |
-| 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), the pull request could not be re-read before the merge, or git could not say whether the head contains its base. Nothing was merged. |
-| 12 | Not mergeable: behind its base, closed, conflicting, head moved, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
+| 11 | Blocked or unreadable before the merge request: a check that cannot be judged, five failed reads in a row after a good one (with none ever good it is 1), the pull request could not be re-read before the merge, git could not say whether the head contains its base, or another worktree holds the pull request's place in the merge line. Nothing was merged. |
+| 12 | Not mergeable: behind its base, closed, conflicting, head moved, base changed, merged at another head, or the forge rejected the merge request (after a lost race, three times in a row). Also a signal after a refused merge request. |
 | 13 | Outcome unknown: the merge was requested and the result could not be read, or the pull request does not read as merged. |
-| 75 | Checks still pending at the cap, or green with too little time left in this call to merge (on Forgejo, from about 240 s, or 215 s after a slow base check). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
+| 75 | Checks still pending at the cap, another pull request holds the merge turn, or green with too little time left in this call to merge (on Forgejo, from about 240 s, or 215 s after a slow base check). The last stderr line is `rerun: greengate ship <pr>`, with `--wait N` when it is not 540. Run it again. Nothing was merged. |
 | 130 | SIGINT before any merge request. Nothing was merged. |
 | 143 | SIGTERM before any merge request. Nothing was merged. |
 
@@ -200,6 +235,7 @@ standard error and sets the exit status.
 | `greengate.ship.forgejo-merge` | `on` (also `true`, `1`, `yes`) lets `ship` merge on Forgejo. Unset, `ship` exits 1 on a Forgejo remote. |
 | `greengate.ship.client-cert` | Client certificate path passed to `curl --cert` on Forgejo, for a forge behind mutual TLS. |
 | `greengate.ship.client-key` | Private key path passed to `curl --key`, used with `client-cert`. |
+| `greengate.ship.merge-turn` | Path of `merge_turn.py` (`~/` expands), or `off` to merge without the line. Unset: `~/.claude/skills/merge-when-green/merge_turn.py`, when it is there. |
 
 When `greengate.ship.client-cert` is unset, `ship` uses the file named by `SSL_CLIENT_CERT` (one file holding the certificate and key, as curl and npm read it); no other variable is read. A request to a curl-backed forge (anything but GitHub) that fails in TLS with neither set says so and names both ways to set one; whether a server needs a client certificate is its operator's choice, so the message says "if this forge needs one".
 | `greengate.ship.mode` | Reserved for a later release. This release does not read it. |
@@ -210,7 +246,8 @@ which must not be readable by group or others.
 ## Time and signals
 
 Every forge call runs under a 25 second deadline and a 4 MiB output cap; the
-Forgejo merge request gets 305 seconds. The fast-forward's git calls have their
+Forgejo merge request gets 305 seconds, and one call of the merge line's
+script 50. The fast-forward's git calls have their
 own limits. A signal that arrives during a merge request takes effect once the
 request and its verification are over, up to 330 seconds later on Forgejo.
 SIGINT and SIGTERM stop the poll loop between rounds.

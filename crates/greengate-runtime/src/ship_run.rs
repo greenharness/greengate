@@ -11,9 +11,9 @@
 //!
 //! Exit codes (decisions ADR-0114, greengate ADR-0026): 0 merged, 10 a check
 //! is red, 11 blocked or unreadable before the merge request, 12 not
-//! mergeable, head behind its base, head moved, foreign merge or policy
-//! rejection, 13 outcome
-//! unknown after the merge request, 75 still pending at the cap, 1
+//! mergeable, head behind its base, head or base moved, foreign merge or
+//! policy rejection, 13 outcome unknown after the merge request, 75 checks
+//! still pending or another pull request holding the merge turn at the cap, 1
 //! environment or credential failure, 2 usage, 130 and 143 for a signal.
 
 use crate::json::escape;
@@ -21,6 +21,7 @@ use crate::land::shell_word;
 use crate::names::BIN;
 use crate::posix_signal::{libc_signal, SIGINT, SIGPIPE, SIGTERM, SIG_IGN};
 use crate::ship::{self, Change, Decision, Outcome, RefuseKind, Report, Settled, MAX_WAIT_SECONDS};
+use crate::ship_turn::{leave_the_line, wait_for_turn, Left, Line, Pace, Turn};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -328,6 +329,15 @@ pub trait Gateway {
     /// Whether this forge may be asked to merge at all.
     fn merge_enabled(&self) -> bool;
     fn merge(&self, head_sha: &str) -> MergeReply;
+    /// Ask for the turn to merge into `base`, joining its line or renewing
+    /// the place in it.
+    fn take_turn(&self, base: &str) -> Turn;
+    /// Whether there is a line for `base` to leave.
+    fn line_exists(&self, base: &str) -> bool;
+    /// Give up the place in the line of `base`.
+    fn leave_turn(&self, base: &str) -> Left;
+    /// Whether `head` is what this worktree has checked out.
+    fn head_checked_out(&self, head: &str) -> bool;
     /// Ask git whether `head` contains the tip of `origin/<base>`.
     fn base_check(&self, base: &str, head: &str) -> BaseCheck;
     /// How long one merge request can take at most.
@@ -397,7 +407,7 @@ fn no_room_to_merge(head: &str, settled: &[Settled]) -> Flow {
     )
 }
 
-fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
+pub(crate) fn interrupted(gateway: &dyn Gateway, head: &str, checks: &[Settled]) -> Option<Flow> {
     let signal_number = gateway.signal()?;
     Some(ended(
         ShipStatus::Interrupted(signal_number),
@@ -425,7 +435,7 @@ pub struct Flow {
     pub elapsed: Duration,
 }
 
-fn ended(
+pub(crate) fn ended(
     status: ShipStatus,
     sha: &str,
     checks: &[Settled],
@@ -843,6 +853,7 @@ fn merge_rounds(
     head: &str,
     checks: &[Settled],
     first_interval: Duration,
+    turn_base: Option<&str>,
 ) -> Flow {
     let mut interval = first_interval;
     let mut prior = Prior::NoRequest;
@@ -867,6 +878,21 @@ fn merge_rounds(
                 ),
                 vec!["greengate ship".to_string()],
             );
+        }
+        // The turn is for one base: a retargeted pull request has none.
+        if let Some(taken_for) = turn_base {
+            if !pr.base_ref.is_empty() && pr.base_ref != taken_for {
+                return prior.ended(
+                    ShipStatus::HeadMoved,
+                    head,
+                    checks,
+                    &format!(
+                        "the pull request changed before the merge (base {}, was {taken_for})",
+                        pr.base_ref
+                    ),
+                    vec![gateway.rerun_command()],
+                );
+            }
         }
         let retry = if pr.conflicting {
             if round == MERGE_ROUNDS {
@@ -1044,7 +1070,16 @@ pub fn flow(
     max_interval: Duration,
 ) -> Flow {
     let mut polls = 0;
-    let mut verdict = run_flow(gateway, wait, first_interval, max_interval, &mut polls);
+    let mut line = Line::default();
+    let mut verdict = run_flow(
+        gateway,
+        wait,
+        first_interval,
+        max_interval,
+        &mut polls,
+        &mut line,
+    );
+    leave_the_line(gateway, &line, &verdict);
     verdict.polls = polls;
     verdict.elapsed = gateway.elapsed();
     verdict
@@ -1056,6 +1091,7 @@ fn run_flow(
     first_interval: Duration,
     max_interval: Duration,
     polls: &mut u32,
+    line: &mut Line,
 ) -> Flow {
     let mut interval = first_interval;
     let mut read_once = false;
@@ -1080,12 +1116,15 @@ fn run_flow(
             )
         }
     };
+    // Known from the first read on, so an early end can leave the line.
+    line.base = line_base(gateway, &initial_view);
     let paused = may_be_retesting(&initial_view);
     let initial_view = match settle_opening_view(gateway, initial_view, first_interval) {
         Ok(view) => view,
         Err(stopped) => return *stopped,
     };
     let head = initial_view.head_sha.clone();
+    line.base = line_base(gateway, &initial_view);
     match initial_view.state {
         PrState::Merged => return merged(&head, &[], MergedBy::Earlier),
         PrState::ClosedUnmerged => {
@@ -1258,7 +1297,21 @@ fn run_flow(
         interval = interval.mul_f64(1.5).min(max_interval);
     }
 
-    merge_rounds(gateway, &head, &settled, first_interval)
+    let pace = Pace {
+        wait,
+        retry: first_interval,
+        poll: max_interval,
+    };
+    if let Err(stopped) = wait_for_turn(gateway, line, &head, &settled, pace) {
+        return *stopped;
+    }
+    merge_rounds(gateway, &head, &settled, first_interval, line.turn_base())
+}
+
+/// The base whose merge line this run has to do with: only where it may merge
+/// and the forge named the base.
+fn line_base(gateway: &dyn Gateway, view: &PrView) -> Option<String> {
+    (gateway.merge_enabled() && !view.base_ref.is_empty()).then(|| view.base_ref.clone())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1714,6 +1767,18 @@ mod tests {
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or(BaseCheck::Contains)
+        }
+        fn take_turn(&self, _: &str) -> Turn {
+            Turn::NoLine
+        }
+        fn line_exists(&self, _: &str) -> bool {
+            false
+        }
+        fn leave_turn(&self, _: &str) -> Left {
+            Left::Done(String::new())
+        }
+        fn head_checked_out(&self, _: &str) -> bool {
+            false
         }
         fn merge_deadline(&self) -> Duration {
             self.merge_limit.unwrap_or_else(call_deadline)

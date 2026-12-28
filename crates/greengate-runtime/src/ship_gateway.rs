@@ -7,17 +7,20 @@
 //! The flow that drives it, and the [`Gateway`] trait it implements, are in
 //! `ship_run.rs`.
 
-use crate::bounded_child::{run, ChildRead, Limits, Stdin};
+use crate::bounded_child::{run, run_with_grace, ChildRead, Limits, Stdin};
 use crate::forge::{self, CheckRecord, ForgeKind, Remote};
 use crate::git;
 use crate::json_read::{self, Value};
 use crate::live_ff;
+use crate::pushrefs::MERGE_TURN_PREFIX;
 use crate::ship::{self, Report};
 use crate::ship_run::{
     call_deadline, deadline_of, http_status, one_line, rerun_line, say, BaseCheck, Gateway,
     GatewayError, MergeReply, MergeState, PrState, PrView, RECEIVED_SIGNAL, SIGNAL_SLICE,
 };
-use std::path::Path;
+use crate::ship_turn::{Left, Turn, CALL_CUT_OFF, KILL_GRACE};
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -26,6 +29,18 @@ use std::time::{Duration, Instant};
 /// own `--max-time`, so curl reports its timeout before it is killed.
 const FORGEJO_MERGE_DEADLINE_UNITS: u64 = forge::FORGEJO_MERGE_MAX_TIME_SECONDS + 5;
 const MAX_STREAM_BYTES: usize = 4 << 20;
+/// Where the merge-when-green skill installs its script, under `HOME`.
+const MERGE_TURN_SCRIPT: &str = ".claude/skills/merge-when-green/merge_turn.py";
+/// The git config naming another script, or `off`.
+const MERGE_TURN_KEY: &str = "greengate.ship.merge-turn";
+/// No script call runs past this point of the verb.
+const SCRIPT_END: Duration = Duration::from_secs(590);
+/// With less than this left a script call is not made.
+const SCRIPT_FLOOR: Duration = Duration::from_secs(5);
+/// Shortens [`CALL_CUT_OFF`], in milliseconds of wall clock, so a test can cut
+/// a call off. Only a build with debug assertions reads it.
+#[cfg(debug_assertions)]
+const CUT_OFF_ENV: &str = "GREENGATE_SHIP_TURN_CUT_OFF_MS";
 
 /// GitHub check runs through `ship::github_outcome`.
 pub(crate) fn github_reports(records: &[CheckRecord]) -> Vec<Report> {
@@ -137,6 +152,8 @@ pub struct CliGateway {
     started: Instant,
     /// `--wait` as typed, for the re-run line.
     rerun_wait: Option<u64>,
+    /// The merge line's script, looked for once; `None` when there is none.
+    turn_script: OnceCell<Option<PathBuf>>,
 }
 
 impl CliGateway {
@@ -159,6 +176,7 @@ impl CliGateway {
             client_cert,
             started,
             rerun_wait,
+            turn_script: OnceCell::new(),
         }
     }
 
@@ -343,7 +361,202 @@ impl CliGateway {
     }
 }
 
+/// What the remote says about the line of a base.
+enum RefSeen {
+    Present,
+    Absent,
+    Unread(String),
+}
+
+/// How one call of the script ended.
+struct ScriptRun {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl ScriptRun {
+    /// Why the call gave no answer. The script's own `next:` line is left out:
+    /// it tells the reader to delete the ref.
+    fn why(&self) -> String {
+        let said: Vec<&str> = self
+            .stderr
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("next:"))
+            .collect();
+        let detail = one_line(&said.join("\n"));
+        match self.code {
+            Some(code) if detail.is_empty() => format!("merge_turn.py exited {code}"),
+            None if detail.is_empty() => "merge_turn.py was killed".to_string(),
+            Some(_) | None => detail,
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn cut_off() -> Duration {
+    std::env::var(CUT_OFF_ENV)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .map_or(CALL_CUT_OFF, Duration::from_millis)
+}
+
+#[cfg(not(debug_assertions))]
+fn cut_off() -> Duration {
+    CALL_CUT_OFF
+}
+
+/// The script `ship` takes its turn with: the configured path, else the
+/// installed skill's; `None` when it is `off` or there is no file.
+fn find_turn_script() -> Option<PathBuf> {
+    match git_output(&["config", "--type=path", "--get", MERGE_TURN_KEY]) {
+        Some(setting) if setting == "off" => None,
+        Some(setting) => {
+            let path = PathBuf::from(setting);
+            if path.is_file() {
+                Some(path)
+            } else {
+                say(&format!(
+                    "{MERGE_TURN_KEY} names no file: {}; going on without the merge line",
+                    path.display()
+                ));
+                None
+            }
+        }
+        None => std::env::var_os("HOME")
+            .map(|home| Path::new(&home).join(MERGE_TURN_SCRIPT))
+            .filter(|path| path.is_file()),
+    }
+}
+
+/// Whether `origin` has the line of `base`, asked with the base check's git
+/// settings. Its content is not read.
+fn line_ref(base: &str) -> RefSeen {
+    let name = format!("{MERGE_TURN_PREFIX}{base}");
+    let (options, env) = git::remote_env(git::configured_ssh());
+    let mut command = Command::new("git");
+    command
+        .args(options)
+        .args(["ls-remote", "origin", &name])
+        .envs(env);
+    let limits = Limits {
+        deadline: call_deadline(),
+        max_stream_bytes: MAX_STREAM_BYTES,
+    };
+    match run(&mut command, Stdin::Null, limits) {
+        Ok(ChildRead::Exited { status, captured }) if status.success() => {
+            let listed = String::from_utf8_lossy(&captured.stdout);
+            let found = listed
+                .lines()
+                .any(|line| line.split('\t').nth(1) == Some(name.as_str()));
+            if found {
+                RefSeen::Present
+            } else {
+                RefSeen::Absent
+            }
+        }
+        Ok(ChildRead::Exited { status, captured }) => {
+            let stderr = one_line(&String::from_utf8_lossy(&captured.stderr));
+            RefSeen::Unread(format!("git ls-remote failed ({status}): {stderr}"))
+        }
+        Ok(ChildRead::TimedOut(_)) => {
+            RefSeen::Unread("git ls-remote did not finish in time".to_string())
+        }
+        Ok(ChildRead::Overflowed(_)) => {
+            RefSeen::Unread("git ls-remote printed too much".to_string())
+        }
+        Err(e) => RefSeen::Unread(format!("git did not run: {e}")),
+    }
+}
+
+impl CliGateway {
+    fn turn_script(&self) -> Option<&Path> {
+        self.turn_script.get_or_init(find_turn_script).as_deref()
+    }
+
+    /// `python3 <script> <verb>` for this pull request, under the cut-off.
+    fn run_turn_script(
+        &self,
+        script: &Path,
+        verb: &str,
+        base: &str,
+        extra: &[&str],
+    ) -> Result<ScriptRun, String> {
+        let left = SCRIPT_END.saturating_sub(self.elapsed());
+        if left < SCRIPT_FLOOR {
+            return Err("too little of the 600 s tool limit is left".to_string());
+        }
+        let deadline = cut_off().min(left);
+        let mut command = Command::new("python3");
+        command
+            .arg(script)
+            .args([verb, "--repo", ".", "--base", base, "--pr"])
+            .arg(self.pr.to_string())
+            .args(extra);
+        let limits = Limits {
+            deadline,
+            max_stream_bytes: MAX_STREAM_BYTES,
+        };
+        match run_with_grace(&mut command, Stdin::Null, limits, KILL_GRACE) {
+            Ok(ChildRead::Exited { status, captured }) => Ok(ScriptRun {
+                code: status.code(),
+                stdout: String::from_utf8_lossy(&captured.stdout).trim().to_string(),
+                stderr: String::from_utf8_lossy(&captured.stderr).trim().to_string(),
+            }),
+            Ok(ChildRead::TimedOut(_)) => Err(format!(
+                "merge_turn.py did not finish in {}s",
+                deadline.as_secs()
+            )),
+            Ok(ChildRead::Overflowed(_)) => Err("merge_turn.py printed too much".to_string()),
+            Err(e) => Err(format!("python3 did not run: {e}")),
+        }
+    }
+}
+
 impl Gateway for CliGateway {
+    fn take_turn(&self, base: &str) -> Turn {
+        let Some(script) = self.turn_script() else {
+            return Turn::NoLine;
+        };
+        match line_ref(base) {
+            RefSeen::Present => {}
+            RefSeen::Absent => return Turn::NoLine,
+            RefSeen::Unread(why) => return Turn::Unusable(why),
+        }
+        match self.run_turn_script(script, "take", base, &["--wait", "0"]) {
+            Ok(done) => match done.code {
+                Some(0) => Turn::Held(done.stdout),
+                Some(75) => Turn::Waiting(done.stdout),
+                Some(10) => Turn::Foreign(done.stdout),
+                Some(_) | None => Turn::Unusable(done.why()),
+            },
+            Err(why) => Turn::Unusable(why),
+        }
+    }
+
+    fn line_exists(&self, base: &str) -> bool {
+        // A remote that gives no answer may still hold a place: try to leave.
+        self.turn_script().is_some() && !matches!(line_ref(base), RefSeen::Absent)
+    }
+
+    fn leave_turn(&self, base: &str) -> Left {
+        let Some(script) = self.turn_script() else {
+            return Left::Failed("there is no merge_turn.py".to_string());
+        };
+        match self.run_turn_script(script, "leave", base, &[]) {
+            Ok(done) => match done.code {
+                Some(0) => Left::Done(done.stdout),
+                Some(10) => Left::NotOurs(done.stdout),
+                Some(_) | None => Left::Failed(done.why()),
+            },
+            Err(why) => Left::Failed(why),
+        }
+    }
+
+    fn head_checked_out(&self, head: &str) -> bool {
+        git_output(&["rev-parse", "HEAD"]).as_deref() == Some(head)
+    }
+
     fn view(&self) -> Result<PrView, GatewayError> {
         let text = match self.remote.kind {
             ForgeKind::Github => {
