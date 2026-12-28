@@ -196,7 +196,7 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 
 2026-12-28, each on a real bare git remote with `merge_turn.py` itself.
 
-- `ship::` and `ci_wait` in the `it` suite: 55 of 55 pass; the `ship` unit tests: 123 of 123.
+- `ship::` and `ci_wait` in the `it` suite: 55 of 55 pass; the `ship` unit tests all pass, 7 of them new for the turn.
 - #5 holds the turn → `another_pull_requests_turn_holds_the_merge_until_it_passes`: 75 with no merge request, then 0 with one.
 - Waits, then merges in the same run → `a_waiting_ship_merges_in_the_same_run_once_the_turn_passes`: 0.
 - No ref → merged, none created. Text that is not a line → merged after `(3/3)`, no `--delete` on stderr. `off` → merged, the remote not asked.
@@ -205,5 +205,12 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 - Script at the default path, at a configured path, under `~/` → used; no file → merged.
 - Cut-off during a push that ignores SIGTERM → no git left, ref unchanged; with the grace set to 200 ms the test fails, as it must.
 - Piloted: the release build with the installed script and a scratch remote. `ship 7 --wait 0` while #5 holds: exit 75 in 0.8 s, 0 merge requests, line `#5 holding, #7 waiting`, last line `rerun: greengate ship 7 --wait 0`. `ship 7` with #5 leaving after 12 s: exit 0 in 28 s, 1 merge request, `no one in line`. No ref: exit 0, none created.
+
+## Implementation review
+
+- implementation-review: approve-with-changes on the confirming delta. Fixed: the 595 s cap, the output parameter, recorded results, a second signal during the leave.
+- `deliberate:` (decided-by: agent) a first signal during the `ls-remote` of an early end leaves the second one unheard for one `leave`, at most 55 s. Reported to file.
+- backend, unix, tui: approve on the confirming delta. lang:rust: approve on the delta.
+- Three rounds, about 900k tokens, 80 s for the slowest seat each.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:python,lang:rust,tui,unix body-sha=a04c50558087 -->
