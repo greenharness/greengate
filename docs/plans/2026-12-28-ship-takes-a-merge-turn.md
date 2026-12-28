@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/molten-orchid-greengate-ship-takes-a-merge-turn
 repos: [greengate]
 adrs: [greengate:ADR-0033]
@@ -155,7 +155,7 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 - [x] Phase 2 — what it says: `docs/ship.md`,
   `adr/0033-ship-merges-in-turn.md` (replaces ADR-0032), `adr/HEADS.md`,
   `changes/ship-merges-in-turn.md`, the ticket's Resolution.
-- [ ] Phase 3 — release greengate, then `brew upgrade` on this host:
+- [x] Phase 3 — release greengate, then `brew upgrade` on this host:
   `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, `greenharness.toml`.
 
 ## Decision log
@@ -211,6 +211,7 @@ verb's line in `greengate --help` says it merges in turn. `docs/ship.md` holds t
 - implementation-review: approve-with-changes on the confirming delta. Fixed: the 595 s cap, the output parameter, recorded results, a second signal during the leave.
 - `deliberate:` (decided-by: agent) a first signal during the `ls-remote` of an early end leaves the second one unheard for one `leave`, at most 55 s. Reported to file.
 - backend, unix, tui: approve on the confirming delta. lang:rust: approve on the delta.
+- implementation-review: approve on the 6.28.0 release commit.
 - Three rounds, about 900k tokens, 80 s for the slowest seat each.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:python,lang:rust,tui,unix body-sha=a04c50558087 -->
