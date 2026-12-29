@@ -65,6 +65,10 @@ extern "C" fn on_stop_signal(sig: i32) {
     STOPPED_BY.store(sig, Ordering::SeqCst);
 }
 
+/// Makes [`Watch::restore_interrupt`] raise SIGINT in this run first.
+#[cfg(all(unix, feature = "test-hooks"))]
+const SIGINT_AT_ADMISSION_ENV: &str = "GREENGATE_TEST_SIGINT_AT_ADMISSION";
+
 /// How long a stopped command has to exit before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -165,6 +169,15 @@ impl Watch {
     /// caught it.
     #[cfg(unix)]
     fn restore_interrupt(self) {
+        // The test seam for a SIGINT at admission: raised here, so it moves
+        // with the restore.
+        #[cfg(feature = "test-hooks")]
+        if self.caught_interrupt && std::env::var_os(SIGINT_AT_ADMISSION_ENV).is_some() {
+            // SAFETY: `raise` takes no pointer and is sound under any
+            // disposition. `spawn`'s second restore on the queued path is
+            // never reached with the seam set: the stop check returns first.
+            unsafe { crate::posix_signal::libc_raise(SIGINT) };
+        }
         if self.caught_interrupt {
             // SAFETY: restores the default disposition.
             unsafe { libc_signal(SIGINT, SIG_DFL) };
@@ -235,9 +248,10 @@ fn say_err(line: &str) {
 /// caller adds is the Bash tool's 600 s kill (ADR-0114 section 1).
 pub const MAX_FOREGROUND_WAIT: u64 = 570;
 
-/// `arg` as one POSIX shell word: bare when every byte is plain, else in
-/// single quotes with `'` written as `'\''`. Bytes, not text, so a name that
-/// is not UTF-8 survives.
+/// `arg` as one shell word on one line: bare when every byte is plain, `$'…'`
+/// when it holds a newline or a carriage return (read by bash, zsh and
+/// POSIX.1-2024 shells), else in single quotes with `'` written as `'\''`.
+/// Bytes, not text, so a name that is not UTF-8 survives.
 fn shell_word(arg: &std::ffi::OsStr, out: &mut Vec<u8>) {
     #[cfg(unix)]
     let bytes = {
@@ -252,6 +266,20 @@ fn shell_word(arg: &std::ffi::OsStr, out: &mut Vec<u8>) {
             .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(b));
     if plain {
         out.extend_from_slice(&bytes);
+        return;
+    }
+    if bytes.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+        out.extend_from_slice(b"$'");
+        for b in bytes {
+            match b {
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                b'\'' => out.extend_from_slice(b"\\'"),
+                b'\n' => out.extend_from_slice(b"\\n"),
+                b'\r' => out.extend_from_slice(b"\\r"),
+                other => out.push(other),
+            }
+        }
+        out.push(b'\'');
         return;
     }
     out.push(b'\'');
@@ -1007,7 +1035,10 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         .chain(rest.iter().take(2))
         .map(|a| a.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        // One line in every message that names it.
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
 
     let watch = Watch::start(parent_at_start);
 
@@ -1203,6 +1234,9 @@ fn run(own: &[OsString], cmd: &[OsString], parent_at_start: i32) -> i32 {
         }
     };
     record(waited, "admitted", None, Some(lease.waited_by()), None);
+    // Before the last stop check: a SIGINT from here on ends the run by the
+    // default action, one from before is seen below and nothing is spawned.
+    watch.restore_interrupt();
     if let Some(stop) = watch.check() {
         drop(lease);
         say_err(&format!(
@@ -2257,7 +2291,16 @@ mod tests {
         );
         assert_eq!(
             rerun(1, 90, &["sh", "-c", "a b; $x", "it's", "", "new\nline"]),
-            "greengate slot run -- sh -c 'a b; $x' 'it'\\''s' '' 'new\nline'"
+            "greengate slot run -- sh -c 'a b; $x' 'it'\\''s' '' $'new\\nline'"
+        );
+    }
+
+    /// A carriage return alone takes the one-line quoting too.
+    #[test]
+    fn a_carriage_return_is_escaped_in_the_rerun_line() {
+        assert_eq!(
+            rerun(1, 90, &["echo", "a\rb"]),
+            "greengate slot run -- echo $'a\\rb'"
         );
     }
 

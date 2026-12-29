@@ -1850,6 +1850,84 @@ fn sigint_after_admission_is_not_a_stopped_wait() {
     let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
 }
 
+/// A SIGINT that lands at admission, before the command starts, runs nothing:
+/// 130, the dropped slot and the rerun line.
+#[test]
+fn sigint_at_admission_runs_nothing_and_prints_the_rerun_line() {
+    let slots = slot_dir("admission-int");
+    let marker = slots.join("marker");
+    let marker_arg = marker.display().to_string();
+    let out = amont(&slots, &["slot", "run", "--", "touch", &marker_arg])
+        .env("GREENGATE_TEST_SIGINT_AT_ADMISSION", "1")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(130), "{}", text(&out));
+    assert!(!marker.exists(), "the command ran: {}", text(&out));
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("dropped the slot"), "{err}");
+    let last = err.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("rerun: greengate slot run -- touch ") && last.contains("marker"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
+/// An argument holding a newline stays on the one `rerun:` line, bash reads it
+/// back byte for byte, and the label shows the newline escaped.
+#[test]
+fn an_argument_with_a_newline_keeps_the_rerun_line_whole() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let slots = slot_dir("rerun-newline");
+    let release_holder = slots.join("release-holder");
+    let (holder, _release) = hold_the_slot(&slots, &release_holder);
+    let arg = b"a\nb'c\\d\r\n\xff".to_vec();
+    let out = amont(
+        &slots,
+        &["slot", "run", "--wait", "0", "--", "printf", "%s"],
+    )
+    .arg(std::ffi::OsString::from_vec(arg.clone()))
+    .output()
+    .expect("timed out");
+    assert_eq!(out.status.code(), Some(75), "{}", text(&out));
+    let err = out.stderr.strip_suffix(b"\n").expect("a final newline");
+    let last = err.split(|b| *b == b'\n').next_back().unwrap_or_default();
+    let words = last
+        .strip_prefix(b"rerun: greengate slot run --wait 0 -- ")
+        .unwrap_or_else(|| panic!("{}", text(&out)));
+    let again = Command::new("bash")
+        .arg("-c")
+        .arg(std::ffi::OsStr::from_bytes(words))
+        .output()
+        .expect("bash");
+    assert_eq!(again.stdout, arg, "{}", text(&again));
+    assert!(
+        text(&out).contains("`printf %s a\\nb'c\\d\\r\\n\u{fffd}` did not run"),
+        "{}",
+        text(&out)
+    );
+
+    let json = amont(
+        &slots,
+        &[
+            "slot", "run", "--json", "--wait", "0", "--", "echo", "é\nit's",
+        ],
+    )
+    .output()
+    .expect("timed out, json");
+    assert_eq!(json.status.code(), Some(75), "{}", text(&json));
+    let wait_end: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    let err = String::from_utf8_lossy(&json.stderr).into_owned();
+    assert_eq!(
+        err.lines().last(),
+        Some(format!("rerun: {}", wait_end["rerun"].as_str().unwrap()).as_str()),
+        "{err}"
+    );
+    std::fs::write(&release_holder, "").expect("release the holder");
+    let _ = holder.wait_with_output(); // best-effort: reap the holder
+    let _ = std::fs::remove_dir_all(&slots); // best-effort: scratch
+}
+
 /// A run started with SIGINT ignored (a background job of a non-interactive
 /// shell) leaves it ignored for its command: the wait does not catch it, and
 /// admission does not put the default back.
