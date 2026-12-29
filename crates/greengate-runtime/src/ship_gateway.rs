@@ -726,10 +726,7 @@ impl Gateway for CliGateway {
     }
 
     fn signal(&self) -> Option<i32> {
-        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
-            0 => None,
-            signal_number => Some(signal_number),
-        }
+        received_signal()
     }
 
     fn jitter(&self) -> f64 {
@@ -937,8 +934,8 @@ pub(crate) fn with_cert_hint(error: String, over_curl: bool, has_cert: bool) -> 
     }
 }
 
-/// The smallest page the pull request list may be cut to by the forge.
-const FORGEJO_PAGE_FLOOR: usize = 50;
+/// Pages of open pull requests read before the list is taken as unreadable.
+const FORGEJO_PULL_MAX_PAGES: usize = 40;
 
 /// Why the pull request of the current branch could not be named.
 pub(crate) enum Resolve {
@@ -946,6 +943,8 @@ pub(crate) enum Resolve {
     NoPullRequest(String),
     /// The question could not be asked or its answer not read.
     Failed(String),
+    /// This signal arrived while the list was being read.
+    Interrupted(i32),
 }
 
 pub(crate) fn resolve_pr(
@@ -993,62 +992,98 @@ pub(crate) fn resolve_pr(
                     Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
                 })
         }
-        ForgeKind::Forgejo => {
-            let mut argv = forge::forgejo_pr_view_argv(&remote.host, &remote.repo, 0, netrc);
-            argv.pop();
-            argv.push(format!(
-                "https://{}/api/v1/repos/{}/pulls?state=open&limit=100",
-                remote.host, remote.repo
-            ));
-            argv.extend(cert_argv.iter().cloned());
-            let stdout = match exec("curl", &argv, Stdin::Null, None) {
-                Exec::Done {
-                    success: true,
-                    stdout,
-                    ..
-                } => stdout,
-                Exec::Done { .. } | Exec::Lost(_) => {
-                    return Err(Resolve::Failed(
-                        "cannot list pull requests on the forge".to_string(),
-                    ));
-                }
-            };
-            let pulls = match json_read::parse(&stdout) {
-                Some(Value::Arr(pulls)) => pulls,
-                Some(
-                    Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_),
-                )
-                | None => {
-                    return Err(Resolve::Failed(
-                        "pull request list is not a JSON array".to_string(),
-                    ));
-                }
-            };
-            let found = pulls.iter().find(|candidate| {
-                candidate
-                    .get("head")
-                    .and_then(|head| head.get("ref"))
-                    .and_then(Value::as_str)
-                    == Some(branch.as_str())
+        ForgeKind::Forgejo => forgejo_pr_of_branch(remote, &branch, netrc, cert_argv),
+    }
+}
+
+/// The signal the verb was sent, when one arrived.
+fn received_signal() -> Option<i32> {
+    match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
+        0 => None,
+        signal_number => Some(signal_number),
+    }
+}
+
+/// `head.ref` of a listed pull request, when it is a string.
+fn head_ref(candidate: &Value) -> Option<&str> {
+    candidate.get("head")?.get("ref")?.as_str()
+}
+
+/// The open pull request of `branch`, asked page by page while `Link` names a
+/// next one. Absence is answered only once the list was read to its end.
+fn forgejo_pr_of_branch(
+    remote: &Remote,
+    branch: &str,
+    netrc: &str,
+    cert_argv: &[String],
+) -> Result<u64, Resolve> {
+    // holds-until: a pull request closing between two pages can hide the branch
+    // (exit 3; run ship again); ends if that must not happen, by reading the
+    // list again before answering absence.
+    // One call's time for the whole list.
+    let started = Instant::now();
+    for page in 1..=FORGEJO_PULL_MAX_PAGES {
+        let unread = |cause: String| {
+            Resolve::Failed(format!(
+                "cannot list pull requests on the forge (page {page}): {cause}"
+            ))
+        };
+        if let Some(signal_number) = received_signal() {
+            return Err(Resolve::Interrupted(signal_number));
+        }
+        let remaining = call_deadline().saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(unread("the list did not finish in time".to_string()));
+        }
+        let mut argv = forge::forgejo_pr_list_argv(&remote.host, &remote.repo, page, netrc);
+        argv.extend(cert_argv.iter().cloned());
+        let answer = exec_within("curl", &argv, Stdin::Null, None, remaining);
+        if let Some(signal_number) = received_signal() {
+            return Err(Resolve::Interrupted(signal_number));
+        }
+        let response = match answer {
+            Exec::Done {
+                success: true,
+                stdout,
+                ..
+            } => stdout,
+            Exec::Done { stderr, .. } if !stderr.is_empty() => {
+                return Err(unread(one_line(&stderr)));
+            }
+            Exec::Done {
+                code: Some(code), ..
+            } => return Err(unread(format!("curl exited {code}"))),
+            Exec::Done { code: None, .. } => {
+                return Err(unread("curl was ended by a signal".to_string()));
+            }
+            Exec::Lost(why) => return Err(unread(why)),
+        };
+        let listed = forge::parse_list_response(&response).map_err(|e| unread(e.to_string()))?;
+        let pulls = match json_read::parse(listed.body) {
+            Some(Value::Arr(pulls)) => pulls,
+            Some(Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_))
+            | None => return Err(unread("the response is not a JSON array".to_string())),
+        };
+        if let Some(candidate) = pulls
+            .iter()
+            .find(|candidate| head_ref(candidate) == Some(branch))
+        {
+            return json_number(candidate.get("number")).ok_or_else(|| {
+                unread(format!("the pull request of branch {branch} has no number"))
             });
-            let Some(candidate) = found else {
-                // holds-until: the list is paged and Forgejo may cap a page at 50
-                // (MAX_RESPONSE_ITEMS): a page that long may hide the branch.
-                return Err(if pulls.len() >= FORGEJO_PAGE_FLOOR {
-                    Resolve::Failed(format!(
-                        "no pull request of branch {branch} among the first {FORGEJO_PAGE_FLOOR} open ones"
-                    ))
-                } else {
-                    Resolve::NoPullRequest(format!(
-                        "no open pull request found for branch {branch}"
-                    ))
-                });
-            };
-            json_number(candidate.get("number")).ok_or_else(|| {
-                Resolve::Failed(format!("cannot read the pull request of branch {branch}"))
-            })
+        }
+        if pulls.iter().any(|candidate| head_ref(candidate).is_none()) {
+            return Err(unread("an entry has no readable `head.ref`".to_string()));
+        }
+        if !listed.has_next {
+            return Err(Resolve::NoPullRequest(format!(
+                "no open pull request found for branch {branch}"
+            )));
         }
     }
+    Err(Resolve::Failed(format!(
+        "no pull request of branch {branch} in {FORGEJO_PULL_MAX_PAGES} pages of open ones, and the list goes on"
+    )))
 }
 
 pub(crate) fn netrc_path() -> Result<String, String> {
