@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f430-greengate-forgejo-pr-lookup-one-page
 repos: [greengate]
 ticket: decisions:follow-ups/f430-greengate-forgejo-pr-lookup-one-page
@@ -72,7 +72,7 @@ and a forge configured to cap a page under 50 would give a false exit 3.
 
 ## Phases
 
-- [ ] Phase 1: the list argv and the split of a `curl --include` response in
+- [x] Phase 1: the list argv and the split of a `curl --include` response in
   `crates/greengate-runtime/src/forge.rs`; the paging loop in
   `crates/greengate-runtime/src/ship_gateway.rs`; the fake curl and the tests
   in `crates/greengate/tests/it/ship.rs`; the note
@@ -83,6 +83,8 @@ and a forge configured to cap a page under 50 would give a false exit 3.
 - 2026-12-29: `--include` rather than `--write-out '%header{link}'`, which
   needs curl 7.83 and prints literally on older ones (Ubuntu 22.04 ships 7.81).
 - 2026-12-29: the header only says whether to go on; greengate builds the URL.
+- 2026-12-29: a signal during the read exits 130 or 143 (code review); it is
+  asked before and after each page, since `curl` has its own process group.
 
 ## Verification
 
@@ -102,6 +104,28 @@ and a forge configured to cap a page under 50 would give a false exit 3.
   relations, on a fixture copied from the real response.
 - Phase 1: one real `curl --include` of the list on git.daddyshome.fr with
   `limit=1` → a `link` header with `rel="next"` in the shape the parser reads.
+
+Observed on 2026-12-29, final tree:
+
+- `cargo test -p greengate --test it ship::` (fake curl: match on page 2 and on
+  page 1, neither page, full page without `Link`, failing page 2, 40-page cap,
+  other-host `Link` URL, slow pages, TLS hint, header shapes, unreadable
+  entries, SIGTERM) → all passed. `cargo test -p greengate-runtime forge::` →
+  passed. `cargo clippy --all-targets -D warnings` on both crates → clean.
+- git.daddyshome.fr, `homelab` pulls, `limit=1&state=open`, `curl --include` →
+  `HTTP/1.1 200 OK`, `link: <…page=2…>; rel="next",<…page=29…>; rel="last"`.
+- Same list, `limit=100&state=all` (the forge caps a page at 50) →
+  `rel="next"` present, `page=56`, `x-total-count: 2757`.
+- Built binary, `ship --wait 0` on a branch with no pull request against
+  `homelab` → "no open pull request found for branch …", exit 3, 1.7 s.
+
+## Implementation review
+
+- implementation-review: approve-with-changes twice; plan closed here, test assertion fixed (opus; 150k, 105 s).
+- backend: approve-with-changes → approve; assertions and holds-until marker fixed (sonnet; 101k, 89 s).
+- lang:rust: approve-with-changes → approve; borrowed `head_ref`, curl exit code fixed (sonnet; 76k, 35 s).
+- unix: approve-with-changes twice; signal check fixed (sonnet; 98k, 62 s).
+- unix delta low, deliberate: interrupt `next:` omits `--wait`, JSON `rerun` empty; a follow-up, not this ticket.
 
 ## Full reviews (reference)
 
