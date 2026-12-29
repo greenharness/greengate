@@ -99,6 +99,14 @@ pub fn command(args: &[OsString]) -> i32 {
                     ShipStatus::NotFound,
                 );
             }
+            Err(Resolve::Interrupted(signal_number)) => {
+                return fail(
+                    &options,
+                    "stopped while looking for the pull request of the branch",
+                    &format!("{BIN} ship"),
+                    ShipStatus::Interrupted(signal_number),
+                );
+            }
             Err(Resolve::Failed(why)) => {
                 let why = with_cert_hint(why, over_curl(remote.kind), !cert_argv.is_empty());
                 return fail(

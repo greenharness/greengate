@@ -726,10 +726,7 @@ impl Gateway for CliGateway {
     }
 
     fn signal(&self) -> Option<i32> {
-        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
-            0 => None,
-            signal_number => Some(signal_number),
-        }
+        received_signal()
     }
 
     fn jitter(&self) -> f64 {
@@ -946,6 +943,8 @@ pub(crate) enum Resolve {
     NoPullRequest(String),
     /// The question could not be asked or its answer not read.
     Failed(String),
+    /// This signal arrived while the list was being read.
+    Interrupted(i32),
 }
 
 pub(crate) fn resolve_pr(
@@ -997,6 +996,19 @@ pub(crate) fn resolve_pr(
     }
 }
 
+/// The signal the verb was sent, when one arrived.
+fn received_signal() -> Option<i32> {
+    match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
+        0 => None,
+        signal_number => Some(signal_number),
+    }
+}
+
+/// `head.ref` of a listed pull request, when it is a string.
+fn head_ref(candidate: &Value) -> Option<&str> {
+    candidate.get("head")?.get("ref")?.as_str()
+}
+
 /// The open pull request of `branch`, asked page by page while `Link` names a
 /// next one. Absence is answered only once the list was read to its end.
 fn forgejo_pr_of_branch(
@@ -1005,6 +1017,9 @@ fn forgejo_pr_of_branch(
     netrc: &str,
     cert_argv: &[String],
 ) -> Result<u64, Resolve> {
+    // holds-until: a pull request closing between two pages can hide the branch
+    // (exit 3; run ship again); ends if that must not happen, by reading the
+    // list again before answering absence.
     // One call's time for the whole list.
     let started = Instant::now();
     for page in 1..=FORGEJO_PULL_MAX_PAGES {
@@ -1013,13 +1028,20 @@ fn forgejo_pr_of_branch(
                 "cannot list pull requests on the forge (page {page}): {cause}"
             ))
         };
+        if let Some(signal_number) = received_signal() {
+            return Err(Resolve::Interrupted(signal_number));
+        }
         let remaining = call_deadline().saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Err(unread("the list did not finish in time".to_string()));
         }
         let mut argv = forge::forgejo_pr_list_argv(&remote.host, &remote.repo, page, netrc);
         argv.extend(cert_argv.iter().cloned());
-        let response = match exec_within("curl", &argv, Stdin::Null, None, remaining) {
+        let answer = exec_within("curl", &argv, Stdin::Null, None, remaining);
+        if let Some(signal_number) = received_signal() {
+            return Err(Resolve::Interrupted(signal_number));
+        }
+        let response = match answer {
             Exec::Done {
                 success: true,
                 stdout,
@@ -1028,7 +1050,12 @@ fn forgejo_pr_of_branch(
             Exec::Done { stderr, .. } if !stderr.is_empty() => {
                 return Err(unread(one_line(&stderr)));
             }
-            Exec::Done { .. } => return Err(unread("curl failed".to_string())),
+            Exec::Done {
+                code: Some(code), ..
+            } => return Err(unread(format!("curl exited {code}"))),
+            Exec::Done { code: None, .. } => {
+                return Err(unread("curl was ended by a signal".to_string()));
+            }
             Exec::Lost(why) => return Err(unread(why)),
         };
         let listed = forge::parse_list_response(&response).map_err(|e| unread(e.to_string()))?;
@@ -1037,16 +1064,9 @@ fn forgejo_pr_of_branch(
             Some(Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::Obj(_))
             | None => return Err(unread("the response is not a JSON array".to_string())),
         };
-        let head_ref = |candidate: &Value| {
-            candidate
-                .get("head")
-                .and_then(|head| head.get("ref"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        };
         if let Some(candidate) = pulls
             .iter()
-            .find(|candidate| head_ref(candidate).as_deref() == Some(branch))
+            .find(|candidate| head_ref(candidate) == Some(branch))
         {
             return json_number(candidate.get("number")).ok_or_else(|| {
                 unread(format!("the pull request of branch {branch} has no number"))

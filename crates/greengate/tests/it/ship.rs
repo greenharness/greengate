@@ -836,6 +836,35 @@ fn sigint_during_a_poll_exits_130_and_records_no_merge() {
     assert!(fixture.merge_calls().is_empty(), "{:?}", fixture.calls());
 }
 
+#[test]
+fn sigterm_while_reading_the_forgejo_list_exits_143_and_asks_no_next_page() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", "[]");
+    fixture.state("pulls.endless", "");
+    fixture.state("pulls.slow", "1");
+    let mut child = fixture
+        .command(&[])
+        .env("HOME", &home)
+        .env("GREENGATE_SHIP_TIME_UNIT_MS", "1000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    wait_for(&fixture.bin().join("state/calls.log"), "pulls?state=open");
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+    assert_eq!(wait_exit(&mut child), Some(143));
+    let listed = fixture
+        .calls()
+        .iter()
+        .filter(|call| call.contains("pulls?state=open"))
+        .count();
+    assert_eq!(listed, 1, "{:?}", fixture.calls());
+}
+
 fn alive(pid: &str) -> bool {
     Command::new("kill")
         .args(["-0", pid])
@@ -1033,6 +1062,7 @@ fn an_unreadable_branch_list_on_forgejo_stays_exit_1() {
     let output = command.output().expect("run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("not a JSON array"), "{stderr}");
 }
 
 #[test]
@@ -1069,6 +1099,7 @@ fn a_matching_forgejo_pull_request_without_a_number_stays_exit_1() {
     let output = command.output().expect("run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("has no number"), "{stderr}");
 }
 
 const NEXT_LINK: &str =
