@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f429-greengate-slot-run-rerun-line-edges
 repos: [greengate]
 adrs: []
@@ -72,7 +72,7 @@ the `rerun:` line, so it stays the last stderr line and one command.
 
 ## Phases
 
-- [ ] Phase 1 — both edges with their tests:
+- [x] Phase 1 — both edges with their tests:
   `crates/greengate-runtime/src/slot_cmd.rs`,
   `crates/greengate/tests/it/slot_run.rs`, and the release note
   `changes/slot-run-rerun-line-edges.md`. The SIGINT window is reached by a
@@ -89,19 +89,34 @@ the `rerun:` line, so it stays the last stderr line and one command.
 
 ## Verification
 
-- `slot run -- touch <marker>` with the seam set → exit 130, no marker,
-  "dropped the slot", last stderr line `rerun: greengate slot run -- touch …`.
-  The same test fails on the old order (check, then restore in `spawn`): the
-  stderr there says "stopped", with no "dropped the slot" and no `rerun:` line.
-- A unit test: a word holding only a carriage return is written `$'a\rb'`.
-- A timed-out wait whose argument is `a\nb'c\d\r\n` followed by a 0xFF byte → the last stderr line is one
-  `rerun:` line; running its words through `bash` gives the argument
-  back byte for byte (`zsh` is checked once by hand: CI does not install it).
-  With a UTF-8 argument, the `--json` `rerun` value equals the stderr line
-  without its `rerun: ` prefix.
-- The release note says to paste such a line into bash or zsh.
+- `slot run -- touch <marker>` with the seam set → observed exit 130, no
+  marker, "dropped the slot", last stderr line `rerun:`
+  (`sigint_at_admission_runs_nothing_and_prints_the_rerun_line`, passed).
+  With the explicit restore removed (old order) the same test failed:
+  "got SIGINT; stopped 'touch …' (killed by SIGINT, exit 130)".
+- A unit test for a word holding only a carriage return → `$'a\rb'`, passed.
+- A timed-out wait with the argument `a\nb'c\d\r\n` plus a 0xFF byte → one
+  `rerun:` line, `bash` gave the bytes back, the `did not run` label showed
+  `\n` and `\r`, and `--json` `rerun` matched the stderr line
+  (`an_argument_with_a_newline_keeps_the_rerun_line_whole`, passed).
+- By hand, without the 0xFF byte: `slot run --wait 0` printed
+  `rerun: greengate slot run --wait 0 -- printf %s $'a\nb\'c\\d\r\nz'` and
+  `zsh -c` on its words gave the bytes back (`cmp` identical).
+- `slot_cmd` unit tests 28 passed, `slot_run` 40 passed, clippy and rustfmt
+  clean at cf68b3347; the later commit changes a comment and the release note.
+
+## Implementation review
+
+- implementation-review: approve-with-changes; plan record filled here; delta agrees (92k+36k, 64 s).
+- backend: delta approve; release note narrowed (58k+20k, 62 s).
+- lang:rust: delta approve; seam SAFETY comment fixed (53k+20k, 35 s).
+- unix: delta approve; release note narrowed (47k+20k, 49 s).
 
 ## Outcome
+
+Both edges closed in one change. The other two parts of the ticket were already
+on main (greengate#792, #793). `spawn`'s "cannot run" and "cannot wait for"
+lines still print the program name raw; they are outside Behaviour 3.
 
 ## Full reviews (reference)
 
