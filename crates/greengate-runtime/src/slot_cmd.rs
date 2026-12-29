@@ -173,7 +173,9 @@ impl Watch {
         // with the restore.
         #[cfg(feature = "test-hooks")]
         if self.caught_interrupt && std::env::var_os(SIGINT_AT_ADMISSION_ENV).is_some() {
-            // SAFETY: this run's handler for SIGINT is still installed.
+            // SAFETY: `raise` takes no pointer and is sound under any
+            // disposition. `spawn`'s second restore on the queued path is
+            // never reached with the seam set: the stop check returns first.
             unsafe { crate::posix_signal::libc_raise(SIGINT) };
         }
         if self.caught_interrupt {
