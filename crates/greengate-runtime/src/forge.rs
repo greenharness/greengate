@@ -57,6 +57,10 @@ pub enum ForgeError {
         what: &'static str,
         context: String,
     },
+    /// A `curl --include` response that does not start with a status line.
+    NoHeaderBlock,
+    /// The final answer was not HTTP 200.
+    UnexpectedStatus(u16),
 }
 
 impl std::fmt::Display for ForgeError {
@@ -72,6 +76,12 @@ impl std::fmt::Display for ForgeError {
                     formatter,
                     "{what}: check `{context}` has no readable timestamp"
                 )
+            }
+            Self::NoHeaderBlock => {
+                write!(formatter, "response has no HTTP header block")
+            }
+            Self::UnexpectedStatus(status) => {
+                write!(formatter, "the forge answered HTTP {status}, not 200")
             }
             Self::NetrcTooOpen { mode } => write!(
                 formatter,
@@ -218,6 +228,96 @@ pub fn forgejo_pr_view_argv(host: &str, repo: &str, pr: u64, netrc_file: &str) -
     let mut argv = curl_base(netrc_file);
     argv.push(api_url(host, repo, &format!("pulls/{pr}")));
     argv
+}
+
+/// Pull requests per page asked of Forgejo, which may cap a page lower.
+const FORGEJO_PULL_PAGE_SIZE: usize = 100;
+
+/// One page (from 1) of the open pull requests on Forgejo, the response headers
+/// included: see [`parse_list_response`]. `--suppress-connect-headers` keeps a
+/// proxy's CONNECT answer from being read as the forge's.
+pub fn forgejo_pr_list_argv(host: &str, repo: &str, page: usize, netrc_file: &str) -> Vec<String> {
+    let mut argv = curl_base(netrc_file);
+    argv.extend(strings(&["--include", "--suppress-connect-headers"]));
+    argv.push(api_url(
+        host,
+        repo,
+        &format!("pulls?state=open&limit={FORGEJO_PULL_PAGE_SIZE}&page={page}"),
+    ));
+    argv
+}
+
+/// One page of a paged list, from a `curl --include` response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPage<'a> {
+    pub body: &'a str,
+    /// Whether `Link` names a next page. Its URL is never read: the netrc and
+    /// the client certificate go only to the configured host.
+    pub has_next: bool,
+}
+
+/// Split a `curl --include` response: interim (1xx) header blocks are skipped,
+/// and the final one must answer 200.
+pub fn parse_list_response(response: &str) -> Result<ListPage<'_>, ForgeError> {
+    let mut rest = response;
+    loop {
+        let (status_line, mut after) = split_line(rest);
+        let status = status_line
+            .strip_prefix("HTTP/")
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .ok_or(ForgeError::NoHeaderBlock)?;
+        let mut has_next = false;
+        while !after.is_empty() {
+            let (header, remainder) = split_line(after);
+            after = remainder;
+            if header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                has_next |= name.eq_ignore_ascii_case("link") && links_to_next(value);
+            }
+        }
+        match status {
+            100..=199 => rest = after,
+            200 => {
+                return Ok(ListPage {
+                    body: after,
+                    has_next,
+                })
+            }
+            _ => return Err(ForgeError::UnexpectedStatus(status)),
+        }
+    }
+}
+
+/// The first line without its ending, and what follows it.
+fn split_line(text: &str) -> (&str, &str) {
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    (line.strip_suffix('\r').unwrap_or(line), rest)
+}
+
+/// Whether a `Link` value (`<url>; rel="next", <url>; rel="last"`) has a
+/// relation `next`.
+fn links_to_next(value: &str) -> bool {
+    value
+        .split('<')
+        .filter_map(|link| link.split_once('>'))
+        .any(|(_, parameters)| {
+            parameters
+                .trim()
+                .trim_end_matches(',')
+                .split(';')
+                .filter_map(|parameter| parameter.split_once('='))
+                .any(|(name, relations)| {
+                    name.trim().eq_ignore_ascii_case("rel")
+                        && relations
+                            .trim()
+                            .trim_matches('"')
+                            .split_whitespace()
+                            .any(|relation| relation.eq_ignore_ascii_case("next"))
+                })
+        })
 }
 
 /// Merge on Forgejo; the body comes from stdin, see [`forgejo_merge_body`].
@@ -527,6 +627,7 @@ mod tests {
             gh_merge_argv("a/b", 7, "abc123"),
             forgejo_status_argv("git.example.org", "a/b", "abc123", 1, netrc),
             forgejo_pr_view_argv("git.example.org", "a/b", 7, netrc),
+            forgejo_pr_list_argv("git.example.org", "a/b", 1, netrc),
             forgejo_merge_argv("git.example.org", "a/b", 7, netrc),
         ];
         for argv in &all {
@@ -562,9 +663,57 @@ mod tests {
         for argv in [
             forgejo_status_argv(host, repo, "abc123", 1, netrc),
             forgejo_pr_view_argv(host, repo, 7, netrc),
+            forgejo_pr_list_argv(host, repo, 1, netrc),
             forgejo_run_argv(host, repo, "12", netrc),
         ] {
             assert_eq!(max_times(&argv), ["30"], "{argv:?}");
+        }
+    }
+
+    /// The `link` line is the shape Forgejo sends.
+    #[test]
+    fn a_link_header_names_the_next_page_in_any_case_among_other_relations() {
+        let has_next = |header: &str| {
+            let response = format!("HTTP/2 200 \r\n{header}\r\n\r\n[]");
+            parse_list_response(&response).unwrap().has_next
+        };
+        let url = "https://git.example.org/api/v1/repos/a/b/pulls?limit=1&page=2&state=open";
+        for header in [
+            format!("link: <{url}>; rel=\"next\",<{url}>; rel=\"last\""),
+            format!("Link: <{url}>; rel=\"first\", <{url}>; rel=\"next\""),
+            format!("LINK: <{url}>; title=\"x\"; REL=next"),
+        ] {
+            assert!(has_next(&header), "{header}");
+        }
+        for header in [
+            format!("link: <{url}>; rel=\"prev\",<{url}>; rel=\"last\""),
+            "link: <https://h/next?rel=next>; rel=\"last\"".to_string(),
+            format!("x-link: <{url}>; rel=\"next\""),
+        ] {
+            assert!(!has_next(&header), "{header}");
+        }
+    }
+
+    #[test]
+    fn interim_blocks_are_skipped_and_only_a_final_200_is_a_page() {
+        let interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n[1]";
+        assert_eq!(
+            parse_list_response(interim),
+            Ok(ListPage {
+                body: "[1]",
+                has_next: false
+            })
+        );
+        assert_eq!(
+            parse_list_response("HTTP/2 302 \r\nlocation: /x\r\n\r\n[]"),
+            Err(ForgeError::UnexpectedStatus(302))
+        );
+        for response in ["", "[]", "HTTP/1.1 100 Continue\r\n\r\n"] {
+            assert_eq!(
+                parse_list_response(response),
+                Err(ForgeError::NoHeaderBlock),
+                "{response:?}"
+            );
         }
     }
 

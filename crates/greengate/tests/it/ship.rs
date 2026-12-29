@@ -95,7 +95,19 @@ case "$*" in
   elif [ "$page" = 1 ] || [ -z "$page" ]; then cat "$state_dir/checks"
   elif [ -f "$state_dir/checks.$page" ]; then cat "$state_dir/checks.$page"
   else echo '{"state":"pending","statuses":[]}'; fi ;;
-*/pulls\?*) cat "$state_dir/pulls" ;;
+*/pulls\?*)
+  page=$(echo "$*" | sed -n 's/.*[?&]page=\([0-9]*\).*/\1/p')
+  if [ -f "$state_dir/pulls.slow" ]; then sleep "$(cat "$state_dir/pulls.slow")"; fi
+  if [ -f "$state_dir/pulls.fail" ]; then cat "$state_dir/pulls.fail" >&2; exit 60; fi
+  if [ -f "$state_dir/pulls.raw" ]; then cat "$state_dir/pulls.raw"; exit 0; fi
+  body="$state_dir/pulls"
+  if [ "$page" != 1 ] && [ ! -f "$state_dir/pulls.endless" ]; then body="$state_dir/pulls.$page"; fi
+  if [ ! -f "$body" ]; then echo "curl: (22) The requested URL returned error: 500" >&2; exit 22; fi
+  printf 'HTTP/2 200 \r\ncontent-type: application/json\r\n'
+  if [ -f "$state_dir/pulls.link.$page" ]; then printf 'link: %s\r\n' "$(cat "$state_dir/pulls.link.$page")"
+  elif [ -f "$state_dir/pulls.endless" ]; then printf 'link: <https://forge.example.test/next>; rel="next"\r\n'; fi
+  printf '\r\n'
+  cat "$body" ;;
 */pulls/*)
   if [ -f "$state_dir/view.1" ]; then
     cat "$state_dir/view.1"; rm "$state_dir/view.1"
@@ -1059,16 +1071,181 @@ fn a_matching_forgejo_pull_request_without_a_number_stays_exit_1() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
 }
 
-#[test]
-fn a_full_page_without_the_branch_on_forgejo_stays_exit_1() {
-    let (fixture, home) = forgejo();
+const NEXT_LINK: &str =
+    "<https://forge.example.test/api/v1/repos/o/r/pulls?page=2>; rel=\"next\",<https://forge.example.test/last>; rel=\"last\"";
+
+/// A list page of `count` pull requests of other branches.
+fn other_pulls(count: usize) -> String {
     let entry = "{\"number\":1,\"head\":{\"ref\":\"other\"}}";
-    fixture.state("pulls", &format!("[{}]", vec![entry; 50].join(",")));
+    format!("[{}]", vec![entry; count].join(","))
+}
+
+/// A list page holding pull request 7 of the fixture's current branch.
+fn branch_pulls(fixture: &Fixture) -> String {
+    let branch = fixture.git(&["symbolic-ref", "--short", "HEAD"]);
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    format!("[{{\"number\":7,\"head\":{{\"ref\":\"{branch}\"}}}}]")
+}
+
+/// `ship` with no pull request named, with `time_unit_ms` as the binary's unit.
+fn ship_the_branch(fixture: &Fixture, home: &Path, time_unit_ms: &str) -> Ran {
     let mut command = fixture.command(&[]);
-    command.env("HOME", &home);
+    command
+        .env("HOME", home)
+        .env("GREENGATE_SHIP_TIME_UNIT_MS", time_unit_ms);
     let output = command.output().expect("run");
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    Ran {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn list_calls(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .calls()
+        .into_iter()
+        .filter(|call| call.contains("/pulls?state=open"))
+        .collect()
+}
+
+fn enable_forgejo_merge(fixture: &Fixture) {
+    assert!(fixture
+        .git(&["config", "greengate.ship.forgejo-merge", "on"])
+        .status
+        .success());
+}
+
+#[test]
+fn a_forgejo_branch_found_on_page_two_is_merged_after_two_list_calls() {
+    let (fixture, home) = forgejo();
+    enable_forgejo_merge(&fixture);
+    fixture.state("pulls", &other_pulls(50));
+    fixture.state("pulls.link.1", NEXT_LINK);
+    fixture.state("pulls.2", &branch_pulls(&fixture));
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.starts_with("merged #7"), "{}", ran.stdout);
+    let lists = list_calls(&fixture);
+    assert_eq!(lists.len(), 2, "{lists:?}");
+    assert!(lists[0].contains("&page=1"), "{lists:?}");
+    assert!(lists[1].contains("&page=2"), "{lists:?}");
+    assert!(
+        lists[0].contains("--include --suppress-connect-headers"),
+        "{lists:?}"
+    );
+}
+
+#[test]
+fn a_forgejo_match_on_page_one_stops_the_paging() {
+    let (fixture, home) = forgejo();
+    enable_forgejo_merge(&fixture);
+    fixture.state("pulls", &branch_pulls(&fixture));
+    fixture.state("pulls.link.1", NEXT_LINK);
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(list_calls(&fixture).len(), 1, "{:?}", fixture.calls());
+}
+
+#[test]
+fn a_forgejo_branch_on_neither_of_two_pages_exits_3_asking_only_the_configured_host() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", &other_pulls(1));
+    fixture.state(
+        "pulls.link.1",
+        "<https://elsewhere.example.test/pulls?page=9>; rel=\"next\"",
+    );
+    fixture.state("pulls.2", &other_pulls(1));
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 3, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("no open pull request found for branch"),
+        "{}",
+        ran.stderr
+    );
+    let calls = fixture.calls();
+    assert_eq!(list_calls(&fixture).len(), 2, "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("elsewhere")), "{calls:?}");
+}
+
+#[test]
+fn a_full_forgejo_page_without_a_link_exits_3() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", &other_pulls(50));
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 3, "{}", ran.stderr);
+}
+
+#[test]
+fn a_failing_second_forgejo_page_exits_1_naming_it() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", &other_pulls(1));
+    fixture.state("pulls.link.1", NEXT_LINK);
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("(page 2): curl: (22)"),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn an_endless_forgejo_list_exits_1_at_the_page_cap() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", &other_pulls(1));
+    fixture.state("pulls.endless", "");
+    // A long unit, so the deadline cannot fire before the cap.
+    let ran = ship_the_branch(&fixture, &home, "4000");
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(ran.stderr.contains("in 40 pages"), "{}", ran.stderr);
+    assert_eq!(list_calls(&fixture).len(), 40);
+}
+
+/// A real wait: the deadline under test (2 s, the floor) kills a process.
+#[test]
+fn slow_forgejo_pages_past_the_deadline_exit_1_naming_the_time() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls", &other_pulls(1));
+    fixture.state("pulls.endless", "");
+    fixture.state("pulls.slow", "1.2");
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(ran.stderr.contains("in time"), "{}", ran.stderr);
+}
+
+#[test]
+fn an_unreadable_head_ref_on_forgejo_exits_1_naming_the_page() {
+    for entry in ["{\"number\":1}", "{\"number\":1,\"head\":{\"ref\":null}}"] {
+        let (fixture, home) = forgejo();
+        fixture.state("pulls", &format!("[{entry}]"));
+        let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+        assert_eq!(ran.code, 1, "{entry}: {}", ran.stderr);
+        assert!(ran.stderr.contains("(page 1)"), "{}", ran.stderr);
+        assert!(ran.stderr.contains("head.ref"), "{}", ran.stderr);
+    }
+}
+
+#[test]
+fn a_forgejo_list_response_with_no_header_block_exits_1() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls.raw", "[]");
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(ran.stderr.contains("header block"), "{}", ran.stderr);
+}
+
+#[test]
+fn a_tls_failure_of_the_forgejo_list_carries_the_certificate_hint() {
+    let (fixture, home) = forgejo();
+    fixture.state("pulls.fail", "curl: (60) SSL certificate problem\n");
+    let ran = ship_the_branch(&fixture, &home, UNIT_MS);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("greengate.ship.client-cert"),
+        "{}",
+        ran.stderr
+    );
 }
 
 #[test]
