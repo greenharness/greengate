@@ -206,9 +206,15 @@ fn waiver_source(tagged: &[String], unresolved: &[String], read: WaiverRead) -> 
         // Re-tagging cannot help while a tag that names no commit is in the
         // push: it waives nothing, whatever the other tags commit.
         let hint = if !unresolved.is_empty() {
+            let (verb, waive) = if unresolved.len() == 1 {
+                ("names", "waives")
+            } else {
+                ("name", "waive")
+            };
             format!(
-                " — {} names no commit here and waives nothing; delete or re-point it",
-                unresolved.join(", ")
+                " — {} {verb} no commit here and {waive} nothing; delete or re-point {}",
+                unresolved.join(", "),
+                if unresolved.len() == 1 { "it" } else { "them" }
             )
         } else {
             match read {
@@ -5188,6 +5194,15 @@ mod tests {
         );
         assert!(!text.contains("re-tag"), "{text}");
         assert!(!text.contains("0000000000"), "{text}");
+        let two = [
+            "refs/tags/v1.0.1".to_string(),
+            "refs/tags/v1.0.2".to_string(),
+        ];
+        let text = waiver_source(&tagged, &two, WaiverRead::Absent);
+        assert!(
+            text.contains("refs/tags/v1.0.1, refs/tags/v1.0.2 name no commit here and waive nothing; delete or re-point them"),
+            "{text}"
+        );
     }
 
     /// f461: the placeholder is not read from git, so it adds no problem line

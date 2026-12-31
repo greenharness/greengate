@@ -77,6 +77,8 @@ Shipped: a tagged commit's waiver read distinguishes absent from unreadable. An 
 
 Not shipped or not checked: the `LC_ALL=C` exit-code run and the non-repo case; a real tag refusal on a terminal; the full crate test after the last fixes; CI's clippy (deferred). Known gap, deliberate: with two tags, one unreadable, the hint is dropped for both (fails closed).
 
+Later: the two-tag gap is pinned by a test, the `LC_ALL=C` and non-repo exit codes are recorded, and a real tag refusal at 80 columns is captured, in `docs/plans/2026-12-31-tag-and-waiver-audit-tests-comments-refusal.md` (Verification, f463 and f464).
+
 ## Full reviews (reference)
 
 - backend (sonnet): round 1 approve-with-changes (six findings, all accepted); round 2 approve-with-changes (five, carried); bind on the final body approve-with-changes (one, carried).
