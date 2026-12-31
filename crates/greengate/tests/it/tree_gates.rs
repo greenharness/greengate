@@ -55,7 +55,7 @@ pub(crate) fn warm(r: &Repo) -> String {
 }
 
 /// [`warm`], calling `on_skip` after each attempt that met the lock.
-pub(crate) fn warm_with(r: &Repo, mut on_skip: impl FnMut()) -> String {
+fn warm_with(r: &Repo, mut on_skip: impl FnMut()) -> String {
     let until = Instant::now() + Duration::from_secs(120);
     loop {
         let out = crate::common::amont_cmd()
@@ -295,6 +295,14 @@ fn a_warm_waits_for_the_worker_that_holds_the_lock() {
         skips += 1;
         std::fs::write(r.dir.join("release"), "").expect("release");
     });
+    let warmed = namespaces(&r, "slow").iter().any(|ns| {
+        r.dir
+            .join(".git/greengate-cache/slow")
+            .join(ns)
+            .join(".complete")
+            .exists()
+    });
+    assert!(warmed, "no namespace was completed");
     let reaped = worker.wait().expect("wait for the worker");
     assert!(reaped.success(), "the worker failed: {reaped:?}");
     assert!(skips >= 1, "the foreground warm never met the lock: {out}");
@@ -305,14 +313,6 @@ fn a_warm_waits_for_the_worker_that_holds_the_lock() {
         out.contains(": already warm") || out.contains(": warm ("),
         "{out}"
     );
-    let warmed = namespaces(&r, "slow").iter().any(|ns| {
-        r.dir
-            .join(".git/greengate-cache/slow")
-            .join(ns)
-            .join(".complete")
-            .exists()
-    });
-    assert!(warmed, "no namespace was completed");
 }
 
 /// amont killed mid-gate takes the gate down with it (amont#302).

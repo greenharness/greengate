@@ -39,11 +39,13 @@ host can stall the worker there.
   apart, up to 120 s, then fails with the output. No product code changes: the
   skip is the designed behaviour of a commit-time warm.
 - [x] Phase 2 — a test in `crates/greengate/tests/it/tree_gates.rs` makes the
-  race certain: a gate whose script writes a marker file then sleeps 3 s, a
-  child `amont warm` spawned on it, a wait for the marker (the lock is then
-  held), then `warm(&r)`, asserting its output holds `: already warm` (or
-  `: warm`), and the child is reaped. It fails without the loop, and fails if
-  the product rewords the skip line the loop matches.
+  race certain: a gate whose script writes a marker file, then waits (60 s
+  bound) for a `release` file; a child `amont warm` spawned on it; a wait for
+  the marker (the lock is then held); then `warm_with`, whose `on_skip` writes
+  `release` after each skip. It asserts at least one skip, a completed
+  namespace right after the foreground warm returns, output holding
+  `: already warm` or `: warm (`, and that the child exits 0. It fails without
+  the loop, and fails if the product rewords the skip line.
 
 ## Verification
 
@@ -67,4 +69,4 @@ No change to the product's warm or lock.
 
 implementation-review: approve-with-changes, 2 low (ticks; accept the `: warm (` line), applied. code-review lang:rust: approve, 1 low (worker `try_wait` in the wait loop), applied.
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=db7467f86388 -->
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=a40a70478d56 -->
