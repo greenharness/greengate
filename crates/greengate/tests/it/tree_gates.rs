@@ -139,6 +139,62 @@ fn repo_with(name: &str, tool: &str, command: &str) -> Repo {
     r
 }
 
+/// A check script that waits, bounded at 60 s, until the shell condition
+/// `ready` holds. On expiry it says what it waited for and fails, so the
+/// commit's output names the cause.
+fn await_in_check(ready: &str, what: &str) -> String {
+    format!(
+        "i=0\nuntil {ready}; do\n  if [ $i -ge 600 ]; then echo 'suite.sh: waited 60 s for {what}'; exit 1; fi\n  sleep 0.1; i=$((i+1))\ndone\n"
+    )
+}
+
+/// A repository whose `suite` check covers the tree gate `slowish` on *.txt
+/// commits: a 1 s slack, a gate of 2 s, a cover of 6 s after the gate (all on
+/// the scaled clock), warm.
+///
+/// The check awaits the gate instead of racing it: `gate.sh` records its pid,
+/// and `suite.sh` waits for that process to be gone (amont has reaped it)
+/// before its own 6 s, so the slack never starts while the gate still runs.
+fn covered_repo() -> Repo {
+    let r = Repo::new();
+    r.stage(
+        "gate.sh",
+        &format!("echo $$ > .git/gate.pid\nsleep {}\n", common::secs(2.0)),
+    );
+    let mut suite = await_in_check(
+        "[ -s .git/gate.pid ] && ! kill -0 \"$(cat .git/gate.pid)\" 2>/dev/null",
+        "the gate to start and exit (was slowish skipped?)",
+    );
+    suite.push_str(&format!("rm .git/gate.pid\nsleep {}\n", common::secs(6.0)));
+    r.stage("suite.sh", &suite);
+    r.stage(
+        "amont.conf",
+        &crate::common::maintenance(
+            "pre-commit  suite  *.txt  block  sh suite.sh\ntree slowish ruff * attest sh gate.sh\n",
+        ),
+    );
+    r.stage(
+        ".forgejo/workflows/ci.yaml",
+        &workflow(&[("slowish", "sh gate.sh")]),
+    );
+    r.commit("chore: gates");
+    trust_and_install(&r);
+    r.git(&["config", "greengate.treeLint", "true"]);
+    r.git(&["config", "greengate.treeLintSlack", "1"]);
+    warm(&r);
+    forget_gate_pid(&r);
+    r
+}
+
+/// Drop the pid left by a gate run no check awaited (`warm`, a docs commit), so
+/// that an earlier run's dead process never ends the next check's wait.
+fn forget_gate_pid(r: &Repo) {
+    match std::fs::remove_file(r.dir.join(".git/gate.pid")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("gate.pid: {e}"),
+        _ => {}
+    }
+}
+
 #[test]
 fn a_failing_tree_gate_never_blocks_and_never_stamps() {
     let r = repo_with("bad", "ruff", "./bad.sh");
@@ -214,15 +270,36 @@ fn a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps() {
     // sleep 300 s; a commit well under that was not made to wait for it. The
     // bound is loose on purpose: a loaded machine slows every hook, and only
     // a commit that waited for the gate can reach 300 s.
-    let r = repo_with("slow", "pyright", "sh slow.sh");
+    //
+    // The slack starts when the commit's checks end, so the `suite` check ends
+    // only once slow.sh has written its child's pid: the gate is never
+    // cancelled before it has a child, however late a loaded host starts it.
+    let r = Repo::new();
+    r.stage(
+        "greengate.conf",
+        &crate::common::maintenance(
+            "pre-commit  suite  *.txt  block  sh suite.sh\ntree slow pyright * attest sh slow.sh\n",
+        ),
+    );
+    r.stage(
+        ".forgejo/workflows/ci.yaml",
+        &workflow(&[("slow", "sh slow.sh")]),
+    );
+    r.stage(
+        "suite.sh",
+        &await_in_check(
+            "[ -s node_modules/slow.pid ]",
+            "the gate to write node_modules/slow.pid",
+        ),
+    );
     r.stage(
         "slow.sh",
         "#!/bin/sh\nif [ -e node_modules/slow ]; then sleep 300 & echo $! > node_modules/slow.pid; wait; fi\nexit 0\n",
     );
-    // The slack must cover the gate's own startup (its snapshot, then `sh`),
-    // or the commit cancels it before slow.sh writes slow.pid: a slow CI
-    // runner did, at 1 s (the pid file was missing). The slack caps the wait;
-    // it does not add one, so a fast machine still finishes in seconds.
+    r.commit("chore: tree gates");
+    trust_and_install(&r);
+    r.git(&["config", "greengate.treeLint", "true"]);
+    r.stage("a.txt", "hello\n");
     r.git(&["config", "greengate.treeLintSlack", "10"]);
     r.stage(".gitignore", "node_modules/\n");
     warm(&r);
@@ -245,13 +322,25 @@ fn a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps() {
         .expect("the gate recorded its child")
         .trim()
         .to_string();
-    let alive = Command::new("kill")
-        .args(["-0", &pid])
-        .stderr(Stdio::null())
-        .status()
-        .expect("kill -0")
-        .success();
-    assert!(!alive, "the gate's child {pid} outlived the commit");
+    // Running, not merely listed: the killed child is an orphan, and until
+    // init reaps it (late on a loaded host) `kill -0` still answers for the
+    // zombie, while the product's group check already reads the group as gone.
+    let stat = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid])
+        .output()
+        .expect("ps");
+    // A vanished pid exits non-zero and says nothing: only stderr tells a
+    // `ps` that could not answer from one that found nothing.
+    assert!(
+        stat.stderr.is_empty(),
+        "ps: {}",
+        String::from_utf8_lossy(&stat.stderr)
+    );
+    let stat = String::from_utf8_lossy(&stat.stdout).trim().to_string();
+    assert!(
+        stat.is_empty() || stat.starts_with('Z'),
+        "the gate's child {pid} outlived the commit: {stat}"
+    );
 }
 
 /// A foreground `warm` that meets a background worker holding the gate's lock
@@ -604,35 +693,21 @@ pub(crate) fn evidence(r: &Repo, rev: &str, gate: &str) -> Vec<String> {
 /// Fresh start: the gate's time is known (it outlasts the slack), the
 /// covering check's is not. Unknown cover means run — and learn — never skip.
 ///
-/// The cover runs 6 s against the gate's 2 s: with 3 s, a loaded machine
-/// starting the gate a second late left it "still running when the commit
-/// was ready", and the test read that as cover not counting.
+/// The gate learns its time on a commit that waits for it, so the recorded
+/// time is its full run, above the 1 s slack: cover counted as nothing would
+/// skip it. The covering check outlasts the gate by waiting for it, not by a
+/// margin a loaded host can eat.
 #[test]
 fn an_unmeasured_covering_check_counts_as_cover() {
-    let r = Repo::new();
-    r.stage(
-        "amont.conf",
-        &crate::common::maintenance(format!(
-            "pre-commit  suite  *.txt  block  sleep {}\ntree slowish ruff * attest sleep {}\n",
-            common::secs(6.0),
-            common::secs(2.0)
-        )),
-    );
-    let gate = format!("sleep {}", common::secs(2.0));
-    r.stage(
-        ".forgejo/workflows/ci.yaml",
-        &workflow(&[("slowish", &gate)]),
-    );
-    r.commit("chore: gates");
-    trust_and_install(&r);
-    r.git(&["config", "greengate.treeLint", "true"]);
-    r.git(&["config", "greengate.treeLintSlack", "1"]);
-    warm(&r);
-    // Teach the gate its time on a docs commit (no cover): it runs, and is
-    // cancelled at the slack.
+    let r = covered_repo();
+    // Teach the gate its time on a docs commit (no cover), letting it finish.
+    verdict_in_before_commit(&r);
     r.stage("notes.md", "n\n");
     let (ok, out) = commit(&r, "docs: n");
     assert!(ok, "{out}");
+    assert!(stamped(&r, "HEAD").contains("tree:slowish"), "{out}");
+    r.git(&["config", "greengate.treeLintSlack", "1"]);
+    forget_gate_pid(&r);
     // Now a covered commit, the suite never measured before.
     r.stage("a.txt", "a\n");
     let (ok, out) = commit(&r, "feat: a");
@@ -642,31 +717,11 @@ fn an_unmeasured_covering_check_counts_as_cover() {
 
 #[test]
 fn a_gate_runs_behind_a_long_check_and_is_skipped_when_nothing_covers_it() {
-    // A declared commit check that takes 6 s on *.txt — the cover — and a
-    // tree gate that takes ~2 s, with a 1 s slack (all on the scaled clock).
-    // The cover was 3 s: at scale 0.25 that left the gate 0.25 s of real
-    // headroom, and a loaded host starting it that late read "still running
-    // when the commit was ready", unstamped. 6 s matches
-    // `an_unmeasured_covering_check_counts_as_cover`, which #546 widened for
-    // the same reason (f198).
-    let r = Repo::new();
-    let gate = format!("sleep {}", common::secs(2.0));
-    r.stage(
-        "amont.conf",
-        &crate::common::maintenance(format!(
-            "pre-commit  suite  *.txt  block  sleep {}\ntree slowish ruff * attest {gate}\n",
-            common::secs(6.0)
-        )),
-    );
-    r.stage(
-        ".forgejo/workflows/ci.yaml",
-        &workflow(&[("slowish", &gate)]),
-    );
-    r.commit("chore: gates");
-    trust_and_install(&r);
-    r.git(&["config", "greengate.treeLint", "true"]);
-    r.git(&["config", "greengate.treeLintSlack", "1"]);
-    warm(&r);
+    // A declared commit check on *.txt — the cover — that lasts until the tree
+    // gate is gone and 6 s more, and a gate that takes ~2 s, with a 1 s slack.
+    // A fixed cover raced the gate's start: a loaded host starting it late read
+    // "still running when the commit was ready", unstamped (f198, f499).
+    let r = covered_repo();
 
     // Covered: the suite runs, the gate hides behind it and is proven.
     r.stage("a.txt", "a\n");
