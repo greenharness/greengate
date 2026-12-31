@@ -24,6 +24,14 @@ fn template_of(forge: &str, lang: &str) -> String {
 
 const LANGS: [&str; 4] = ["rust", "go", "python", "js"];
 
+/// The snippets every template carries, whatever its language.
+const LANGUAGE_NEUTRAL: [&str; 4] = [
+    "project mode",
+    "pull-request mode",
+    "main-tests labels",
+    "sign evidence",
+];
+
 /// The lines strictly between `# >>> <name>` and `# <<< <name>`, dedented.
 fn between(text: &str, name: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -158,12 +166,7 @@ fn every_copy_of_the_snippets_is_identical() {
 /// The names each language's template marks, spelled out: the expected
 /// result is the plan's list, not read back from the templates.
 fn expected_names(lang: &str) -> std::collections::BTreeSet<String> {
-    let mut names = vec![
-        "project mode",
-        "pull-request mode",
-        "main-tests labels",
-        "sign evidence",
-    ];
+    let mut names = LANGUAGE_NEUTRAL.to_vec();
     match lang {
         "js" => names.extend(["failing tests js", "main note", "main verified"]),
         "rust" => names.extend(["failing tests rust", "main note", "main verified"]),
@@ -1056,7 +1059,9 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
     assert_eq!(run.code, 1, "{}", run.stderr);
     for want in [
         "evidence: waiting for the ci-main-rust note on tree",
+        "min)",
         "no ci-main-rust note for tree",
+        "after 0 min.",
         "why: main's CI never passed this tree",
         "secret ATTEST_SIGNING_KEY, re-run main's sign job, then this",
     ] {
@@ -1086,7 +1091,35 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
         "{}",
         run.stderr
     );
-    // The JS template's copy is the same bytes and finds its own gate.
+    assert!(
+        run.stderr.contains("a note exists for tree"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("It verifies: ci-main-js ci-main-rust2"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("no ci-main-rust note"),
+        "{}",
+        run.stderr
+    );
+    let _ = std::fs::remove_dir_all(&origin);
+}
+
+/// The JS template's copy of the shell is the same bytes and finds its own gate.
+#[cfg(unix)]
+#[test]
+fn the_js_copy_of_the_note_and_decision_blocks_finds_its_gate() {
+    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
+        return;
+    }
+    let snippet = between(&template_of("github", "rust"), "greengate main note");
+    let stub = scratch("js-note-stub");
+    let (origin, _) = evidence_origin();
+    let once = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
     let js = between(&template_of("forgejo", "js"), "greengate main note");
     assert_eq!(js, snippet, "one copy of the shell");
     let js_once = "gg_main_note ci-main-js \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
@@ -1105,7 +1138,21 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
-    // The word itself is found at once.
+    let _ = std::fs::remove_dir_all(&origin);
+}
+
+/// A note naming the gate as a whole word is found at once; a bad call is a
+/// usage error (2), an unreadable origin is 3.
+#[cfg(unix)]
+#[test]
+fn a_note_naming_the_gate_is_found_and_a_bad_call_is_a_usage_error() {
+    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
+        return;
+    }
+    let snippet = between(&template_of("github", "rust"), "greengate main note");
+    let stub = scratch("usage-note-stub");
+    let (origin, _) = evidence_origin();
+    let once = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
     note(&origin, "t-m", "pre-push-cargo-test ci-main-rust");
     let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
     assert_eq!(run.code, 0, "{}", run.stderr);
@@ -1150,7 +1197,15 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
     let run = evidence_call(&snippet, &origin, 'm', &stub, zeros, Some(TOKEN));
     assert_eq!(run.code, 2, "{}", run.stderr);
     let _ = std::fs::remove_dir_all(&origin);
+}
 
+/// Only a verified element of the gate passes `gg_main_verified`.
+#[cfg(unix)]
+#[test]
+fn only_a_verified_element_of_the_gate_passes() {
+    if tool_absent("bash") {
+        return;
+    }
     let verified = between(&template_of("forgejo", "go"), "greengate main verified");
     let out = Command::new("bash")
         .arg("-c")
@@ -1281,7 +1336,7 @@ fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
         assert_eq!(sleeps, "1\n", "{op}");
         assert!(
             run.stderr
-                .contains("evidence: could not read origin's notes (0/5 s), retrying:\n"),
+                .contains("evidence: could not read origin's notes (0/0 min), retrying:\n"),
             "{op}: {}",
             run.stderr
         );
