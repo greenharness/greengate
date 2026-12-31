@@ -329,6 +329,13 @@ fn a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps() {
         .args(["-o", "stat=", "-p", &pid])
         .output()
         .expect("ps");
+    // A vanished pid exits non-zero and says nothing: only stderr tells a
+    // `ps` that could not answer from one that found nothing.
+    assert!(
+        stat.stderr.is_empty(),
+        "ps: {}",
+        String::from_utf8_lossy(&stat.stderr)
+    );
     let stat = String::from_utf8_lossy(&stat.stdout).trim().to_string();
     assert!(
         stat.is_empty() || stat.starts_with('Z'),
