@@ -2530,6 +2530,70 @@ fn a_tag_audit_run_from_a_subdirectory_judges_the_same_as_from_the_root() {
     assert!(out.contains("commit the file and re-tag"), "{out}");
 }
 
+/// A push of a tag on `HEAD`, a tag whose object is not here and a `v*` delete
+/// is refused without ever printing the null placeholder, and a waiver at
+/// `HEAD` does not cover the absent tag.
+#[test]
+fn a_mixed_push_refusal_names_no_null_oid() {
+    let repo = bare_repo();
+    repo.stage("Cargo.lock", "# fixture\n");
+    repo.commit("chore: a rust project");
+    shim(&repo, "cargo-audit", "exit 0"); // exists, so the check proceeds
+    shim(&repo, "cargo", &cargo_reaching("app v0.1.0 (/repo/app)"));
+    let head_oid = |repo: &Repo| {
+        String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout)
+            .expect("utf8")
+            .trim()
+            .to_string()
+    };
+    let absent = "a".repeat(40);
+    let null = "0".repeat(40);
+    let push =
+        |refs: &[(&str, &str)]| push_check_refs(&repo, "pre-push-audit-rust", None, &[], refs);
+
+    let head = head_oid(&repo);
+    let (code, out) = push(&[
+        ("refs/tags/v1.0.0", &head),
+        ("refs/tags/v1.0.1", &absent),
+        ("refs/tags/v0.9.0", &null),
+    ]);
+    assert_eq!(code, 1, "{out}");
+    assert!(!out.contains("0000000000"), "{out}");
+    let source = out
+        .lines()
+        .find(|line| line.contains("waivers read from"))
+        .unwrap_or_else(|| panic!("no waiver source line: {out}"));
+    assert!(
+        source.contains(&format!("tag commit {}", &head[..10])),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "a tag in this push names no commit in this repository, so no waiver covers \
+             the push; push the other tags without it"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("commit the file and re-tag"), "{out}");
+
+    // The waived control: the absent tag alone turns the pass into a refusal.
+    repo.stage(
+        ".greengate-audit-waivers",
+        &format!("RUSTSEC-2025-0001 {} bad; no patch\n", date_in(30)),
+    );
+    repo.commit("chore: waive bad");
+    let head = head_oid(&repo);
+    let (code, out) = push(&[("refs/tags/v1.0.0", &head), ("refs/tags/v0.9.0", &null)]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("under a reviewed waiver"), "{out}");
+    let (code, out) = push(&[
+        ("refs/tags/v1.0.0", &head),
+        ("refs/tags/v1.0.1", &absent),
+        ("refs/tags/v0.9.0", &null),
+    ]);
+    assert_eq!(code, 1, "{out}");
+}
+
 /// A release is judged on the tagged commit alone: the tools read the
 /// checkout's lockfile, so a checkout at another commit is refused, and one
 /// at the tagged commit gets the tag's own result.
