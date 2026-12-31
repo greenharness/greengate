@@ -2442,7 +2442,8 @@ fn a_tag_is_judged_on_the_tagged_commits_waiver_file() {
     );
     assert_eq!(code, 0, "the peeled commit's waiver holds: {out}");
 
-    // Two tags: an id passes only when every tagged commit waives it.
+    // Two tags at different commits are refused from any one checkout; two tags
+    // at one commit share that commit's waiver file, so both are waived.
     let refs = [
         ("refs/tags/v1.0.0", waived_sha),
         ("refs/tags/v1.0.1", bare_sha),
@@ -2633,4 +2634,115 @@ fn a_tag_is_refused_from_a_checkout_at_another_commit() {
         tagged,
     );
     assert_eq!(code, 0, "a checkout at the tag is judged normally: {out}");
+}
+
+/// The whole `pre-push` dispatcher (one process, one ledger) on a tag push
+/// from a checkout at another commit, with two audit tools. Returns the
+/// exit code and output.
+fn dispatcher_tag_push(r: &Repo, tagged: &str) -> (i32, String) {
+    r.git(&["config", "greengate.pushGates", "inline"]);
+    let line = format!(
+        "refs/tags/v1.0.0 {tagged} refs/tags/v1.0.0 {}\n",
+        "0".repeat(40)
+    );
+    let path = format!(
+        "{}:{}",
+        r.path(".git/toolshims").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut child = crate::common::amont_cmd()
+        .arg("--hooks-dir")
+        .arg(r.path(".git/hooks"))
+        .arg("pre-push")
+        .arg("origin")
+        .arg("/nonexistent")
+        .current_dir(&r.dir)
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(line.as_bytes())
+        .expect("write");
+    let out = child.wait_with_output().expect("wait");
+    (
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// f454: with two audit tools, the first downgraded to `warn` so that it does
+/// not stop the push before the second runs (the second blocks), a tag push from a checkout at another
+/// commit prints the full refusal once, and the other audit says in one line
+/// that it is refused for the same reason. Both still fail.
+#[test]
+fn a_foreign_checkout_refusal_is_printed_once_per_push() {
+    let r = bare_repo();
+    r.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    r.stage("Cargo.lock", "# fixture\n");
+    r.commit("chore: two audit tools");
+    shim(&r, "pnpm", "echo 'No known vulnerabilities found'; exit 0");
+    shim(&r, "cargo-audit", "exit 0");
+    shim(&r, "cargo", "exit 0");
+    let tagged = String::from_utf8(r.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let tagged = tagged.trim().to_string();
+    r.stage("README.md", "later\n");
+    r.commit("docs: later");
+    r.git(&["config", "greengate.severity.pre-push-audit-js", "warn"]);
+    let (code, out) = dispatcher_tag_push(&r, &tagged);
+    assert_ne!(code, 0, "the foreign checkout is refused: {out}");
+    assert_eq!(
+        out.matches("the audit reads the checkout's lockfile")
+            .count(),
+        1,
+        "the full refusal prints once: {out}"
+    );
+    assert_eq!(
+        out.matches("refused, the checkout is not at the tagged commit (see audit-js)")
+            .count(),
+        1,
+        "the other audit says why it failed in one line: {out}"
+    );
+}
+
+/// f461: a tag that names no commit (here a tag on a blob) beside a real one
+/// waives nothing, so the refusal names that tag and says to delete or
+/// re-point it, not to commit the file and re-tag; and the placeholder it
+/// stands in as is neither read from git nor printed.
+#[test]
+fn a_mixed_push_names_the_tag_that_names_no_commit() {
+    let repo = bare_repo();
+    repo.stage("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.commit("chore: a pnpm project");
+    shim(
+        &repo,
+        "pnpm",
+        "echo '│ More info │ https://github.com/advisories/GHSA-3gc7-fjrx-p6mg │'\n\
+         echo '1 vulnerabilities found'; echo 'Severity: 1 high'; exit 1",
+    );
+    let head = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).expect("utf8");
+    let head = head.trim();
+    let blob = String::from_utf8(repo.git(&["rev-parse", "HEAD:a.txt"]).stdout).expect("utf8");
+    let blob = blob.trim();
+    let refs = [("refs/tags/v1.0.0", head), ("refs/tags/v1.0.1", blob)];
+    let (code, out) = push_check_refs(&repo, "pre-push-audit-js", None, &[], &refs);
+    assert_ne!(code, 0, "the vulnerable release is refused: {out}");
+    assert!(
+        out.contains(
+            "refs/tags/v1.0.1 names no commit here and waives nothing; push the other tags without it, or delete or re-point it"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("re-tag"), "{out}");
+    assert!(!out.contains("could not be read"), "{out}");
+    assert!(!out.contains("0000000000"), "{out}");
 }
