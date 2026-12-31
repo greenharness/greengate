@@ -61,12 +61,17 @@ meaning of `--all-files`.
 - A root-marker-gated check runs from `pkg/` under `--all-files`.
 - A blocking pre-commit gate whose only matching file is a broken one at the root: `amont run --stamp` from `pkg/` exits non-zero and writes no stamp.
 
+## Implementation review
+
+- implementation-review: round 1 rework (outcome count, stamp test, no piloted run, status) fixed; the Delta approve-with-changes asked to rename `r` to `repo` in four new functions: done.
+- backend: approve-with-changes, run-tests-js and stamp tests added; Delta approve. lang:rust: approve-with-changes (`pub(crate)`, marker test) fixed; Delta approve. unix: approve.
+
 ## Outcome
 
 Observed before the push, on the final tree:
 
 - Piloted: a repository with a broken root `tsconfig.json` and a good `pkg/jsconfig.json`; `greengate run --all-files` from `pkg/` printed `Invalid JSONC: tsconfig.json` and exited 1.
-- `cargo test -p greengate --test it -- run_mode run_tests_js` passes. With `hooks/common.rs` and `hooks/run_tests.rs` reverted to a bare `ls-files`, `a_root_marker_gate_runs_from_a_subdirectory` and `the_gate_finds_the_root_package_from_a_subdirectory` fail. With all of `greengate-runtime/src` reverted, the two `all_files_from_a_subdirectory_*` tests also fail.
+- `cargo test -p greengate --test it -- run_mode run_tests_js a_tag_audit_run_from_a_subdirectory` passes. With `hooks/common.rs` and `hooks/run_tests.rs` reverted to a bare `ls-files`, `a_root_marker_gate_runs_from_a_subdirectory` and `the_gate_finds_the_root_package_from_a_subdirectory` fail. With all of `greengate-runtime/src` reverted, the two `all_files_from_a_subdirectory_*` tests also fail.
 - `cargo test -p greengate-runtime` passes.
 - `--stamp` from `pkg/` with a failing root-marker gate exits 1 and names the gate (a failing gate writes no stamp: `a_failing_gate_is_not_stamped`).
 
