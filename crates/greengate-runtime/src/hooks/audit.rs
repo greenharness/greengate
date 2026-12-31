@@ -66,32 +66,49 @@ fn releasing(refs: &[PushRef]) -> bool {
 /// The commit a `v*` tag in this push points at, when this repository holds
 /// it: the tag object is peeled to its commit. `None` for a push with no
 /// release tag, or one whose object is not here (a rehearsal snapshot).
-fn release_commits(refs: &[PushRef]) -> Vec<String> {
-    let resolved: Vec<Option<String>> = refs
+/// The second list names each release tag that resolves to no commit, which
+/// stands in the first as the null placeholder.
+fn release_commits(refs: &[PushRef]) -> (Vec<String>, Vec<String>) {
+    let resolved: Vec<(&PushRef, Option<String>)> = refs
         .iter()
         .filter(|r| releasing(std::slice::from_ref(r)))
         .map(|r| {
-            git::stdout(&[
+            let commit = git::stdout(&[
                 "rev-parse",
                 "--verify",
                 "--quiet",
                 &format!("{}^{{commit}}", r.local_oid),
             ])
-            .filter(|c| !c.is_empty())
+            .filter(|c| !c.is_empty());
+            (r, commit)
         })
         .collect();
-    if resolved.iter().all(Option::is_none) {
-        return Vec::new();
+    if resolved.iter().all(|(_, c)| c.is_none()) {
+        return (Vec::new(), Vec::new());
     }
+    let mut unresolved: Vec<String> = resolved
+        .iter()
+        .filter(|(_, c)| c.is_none())
+        .map(|(r, _)| r.remote_ref.clone())
+        .collect();
+    unresolved.sort();
     // A ref that does not resolve beside one that does waives nothing: the
     // null object holds no file, so the intersection is empty.
     let mut commits: Vec<String> = resolved
         .into_iter()
-        .map(|c| c.unwrap_or_else(|| "0".repeat(40)))
+        .map(|(_, c)| c.unwrap_or_else(|| "0".repeat(40)))
         .collect();
     commits.sort();
     commits.dedup();
-    commits
+    (commits, unresolved)
+}
+
+/// What a push's release tags resolved to: the commits to judge, and the names
+/// of the tags that name no commit here.
+#[derive(Clone, Copy)]
+struct ReleaseTags<'a> {
+    commits: &'a [String],
+    unresolved: &'a [String],
 }
 
 /// The audit tools read this checkout's lockfile, so a release is judged on
@@ -178,7 +195,7 @@ fn regular_blob(listing: &[u8], file: &str) -> std::io::Result<()> {
 }
 
 /// Where the waivers a release was judged on came from, for the refusal.
-fn waiver_source(tagged: &[String], read: WaiverRead) -> String {
+fn waiver_source(tagged: &[String], unresolved: &[String], read: WaiverRead) -> String {
     // The null placeholder of an unresolved tag names no commit.
     let null = "0".repeat(40);
     let real: Vec<&String> = tagged.iter().filter(|c| **c != null).collect();
@@ -186,9 +203,18 @@ fn waiver_source(tagged: &[String], read: WaiverRead) -> String {
         format!("the working tree (the tagged commit is not in this repository): {WAIVERS_FILE}")
     } else {
         let short: Vec<&str> = real.iter().map(|c| c.get(..10).unwrap_or(c)).collect();
-        let hint = match read {
-            WaiverRead::Absent => " — commit the file and re-tag",
-            WaiverRead::Unreadable => "",
+        // Re-tagging cannot help while a tag that names no commit is in the
+        // push: it waives nothing, whatever the other tags commit.
+        let hint = if !unresolved.is_empty() {
+            format!(
+                " — {} names no commit here and waives nothing; delete or re-point it",
+                unresolved.join(", ")
+            )
+        } else {
+            match read {
+                WaiverRead::Absent => " — commit the file and re-tag".to_string(),
+                WaiverRead::Unreadable => String::new(),
+            }
         };
         format!(
             "tag commit {} ({WAIVERS_FILE}); the working tree's copy is not read for a tag{hint}",
@@ -211,8 +237,12 @@ fn conclude_waivable(
     releasing: bool,
     full: &str,
     waivable: bool,
-    tagged: &[String],
+    release: ReleaseTags<'_>,
 ) -> Outcome {
+    let ReleaseTags {
+        commits: tagged,
+        unresolved,
+    } = release;
     match report {
         Report::Clean => {
             common::ok(settings, &format!("{tool}: no known vulnerabilities"));
@@ -265,6 +295,7 @@ fn conclude_waivable(
                     "{tool}: waivers read from {}",
                     waiver_source(
                         tagged,
+                        unresolved,
                         if waivers.unreadable {
                             WaiverRead::Unreadable
                         } else {
@@ -383,7 +414,16 @@ impl Waivers {
     /// The waivers every commit holds: an id is covered only when each
     /// tagged commit's own file waives it, so one tag never rides on another's.
     fn load_all(commits: &[String], today: i64) -> Self {
-        let mut all = commits.iter().map(|c| Self::load_at(c, today));
+        // The null placeholder of a tag that names no commit holds no file to
+        // read: it waives nothing, so the intersection below stays empty.
+        let null = "0".repeat(40);
+        let mut all = commits.iter().map(|c| {
+            if *c == null {
+                Self::default()
+            } else {
+                Self::load_at(c, today)
+            }
+        });
         let mut merged = all.next().unwrap_or_default();
         for other in all {
             for w in &mut merged.entries {
@@ -4176,12 +4216,41 @@ pub struct Ledger {
     pending: std::sync::Mutex<Vec<Pending>>,
     peeled: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
     fresh: std::sync::Mutex<std::collections::HashMap<String, Option<Concluded>>>,
+    /// The foreign-checkout refusal, judged once per push (the tagged commits
+    /// and the checkout do not change between audits).
+    foreign: std::sync::OnceLock<Option<String>>,
+    /// Held while the full refusal is printed: the audits run on threads, and
+    /// the others wait here until it is out.
+    foreign_printed: std::sync::OnceLock<()>,
 }
 
 impl Ledger {
     /// The records this push's audits produced, handed to the hook.
     pub fn take_pending(&self) -> Vec<Pending> {
         std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// [`foreign_checkout`] for this push, asked of git once.
+    fn foreign(&self, tagged: &[String]) -> Option<String> {
+        self.foreign
+            .get_or_init(|| foreign_checkout(tagged))
+            .clone()
+    }
+
+    /// Refuse `tool` for the foreign checkout. The full reason is printed once
+    /// per push, by whichever audit gets here first; every other audit says in
+    /// one line that it is refused for the same reason.
+    fn refuse_foreign(&self, tool: &str, refusal: &str) {
+        let mut first = false;
+        self.foreign_printed.get_or_init(|| {
+            first = true;
+            common::fail(&format!("{tool}: {refusal}"));
+        });
+        if !first {
+            common::fail(&format!(
+                "{tool}: refused for the same foreign checkout (reason printed once, by another audit)"
+            ));
+        }
     }
 
     /// `oid` peeled to its commit, asked of git once per push.
@@ -4457,14 +4526,18 @@ fn recorded(
     let (settings, refs) = (ctx.settings, ctx.push.get());
     let mode = AuditMode::of(refs);
     let releasing = mode == AuditMode::Release;
-    let tagged = if releasing {
+    let (tagged, unresolved) = if releasing {
         release_commits(refs)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    let tagged = tagged.as_slice();
-    if let Some(refusal) = foreign_checkout(tagged) {
-        common::fail(&format!("{tool}: {refusal}"));
+    let (tagged, unresolved) = (tagged.as_slice(), unresolved.as_slice());
+    let release = ReleaseTags {
+        commits: tagged,
+        unresolved,
+    };
+    if let Some(refusal) = ctx.audits.foreign(tagged) {
+        ctx.audits.refuse_foreign(tool, &refusal);
         return Outcome::Failed;
     }
     if let Some(record) = fresh_for_refs(settings, ctx.audits, check, refs) {
@@ -4479,7 +4552,7 @@ fn recorded(
             releasing,
             &record.full,
             record.waivable,
-            tagged,
+            release,
         );
     }
     let (outcome, concluded) = match run(ctx) {
@@ -4491,7 +4564,7 @@ fn recorded(
                 releasing,
                 &concluded.full,
                 concluded.waivable,
-                tagged,
+                release,
             ),
             Some(concluded),
         ),
@@ -4815,6 +4888,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
     }
 
+    /// f465: two tags, one commit whose waiver path is unreadable (a symlink)
+    /// and one that lacks the file. The merge keeps the unreadable flag in
+    /// either order, so the "commit the file and re-tag" hint is dropped for
+    /// both tags (fails closed; the f288 plan records it as deliberate), git's
+    /// reason is named once, and nothing is waived. Tags at different commits
+    /// are refused earlier by `foreign_checkout`, so only `load_all` sees this.
+    #[cfg(unix)]
+    #[test]
+    fn two_tags_one_unreadable_one_absent_drop_the_hint_for_both() {
+        let _cwd = crate::lock_cwd();
+        let dir = std::env::temp_dir().join(format!("f465-two-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git::output_in(&dir, args).expect("git runs");
+            assert_eq!(out.code, 0, "git {args:?}: {}", out.stderr);
+            out.stdout.trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let commit = |msg: &str| {
+            git(&["add", "-A"]);
+            git(&["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", msg]);
+            git(&["rev-parse", "HEAD"])
+        };
+        std::fs::write(dir.join("README.md"), "x\n").unwrap();
+        let absent = commit("chore: no waiver file");
+        std::os::unix::fs::symlink("README.md", dir.join(WAIVERS_FILE)).unwrap();
+        let unreadable = commit("chore: link");
+
+        let _restore = CwdGuard::save();
+        std::env::set_current_dir(&dir).unwrap();
+        for order in [
+            vec![unreadable.clone(), absent.clone()],
+            vec![absent.clone(), unreadable.clone()],
+        ] {
+            let w = Waivers::load_all(&order, 0);
+            assert!(w.unreadable, "{order:?}: the flag survives the merge");
+            assert_eq!(w.problems().len(), 1, "{:?}", w.problems());
+            assert!(
+                w.problems()[0].contains("not a regular file"),
+                "git's reason is named: {:?}",
+                w.problems()
+            );
+            assert!(!w.covers("anything"), "nothing is waived");
+            let text = waiver_source(&order, &[], WaiverRead::Unreadable);
+            assert!(!text.contains("commit the file"), "{text}");
+            assert!(!text.contains("re-tag"), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
+    }
+
     /// A committed waiver is read back from the root and from a subdirectory:
     /// the `--full-tree` read is the one the release depends on.
     #[test]
@@ -4862,9 +4989,9 @@ mod tests {
     #[test]
     fn the_unreadable_refusal_does_not_blame_a_missing_file() {
         let tagged = ["0123456789012345678901234567890123456789".to_string()];
-        let unreadable = waiver_source(&tagged, WaiverRead::Unreadable);
+        let unreadable = waiver_source(&tagged, &[], WaiverRead::Unreadable);
         assert!(!unreadable.contains("commit the file"), "{unreadable}");
-        let absent = waiver_source(&tagged, WaiverRead::Absent);
+        let absent = waiver_source(&tagged, &[], WaiverRead::Absent);
         assert!(absent.contains("commit the file and re-tag"), "{absent}");
     }
 
@@ -5004,7 +5131,7 @@ mod tests {
             remote_ref: "refs/tags/v1.0.0".into(),
             remote_oid: "a".repeat(40),
         };
-        assert!(release_commits(&[delete]).is_empty());
+        assert!(release_commits(&[delete]).0.is_empty());
     }
 
     #[test]
@@ -5023,9 +5150,94 @@ mod tests {
     #[test]
     fn waiver_source_skips_the_null_placeholder() {
         let real = "a".repeat(40);
-        let text = waiver_source(&["0".repeat(40), real], WaiverRead::Absent);
+        let text = waiver_source(&["0".repeat(40), real], &[], WaiverRead::Absent);
         assert!(text.contains("aaaaaaaaaa"), "{text}");
         assert!(!text.contains("0000000000"), "{text}");
+    }
+
+    /// f458: a push whose every tag is a placeholder names no commit, so the
+    /// working tree is the source, with or without unresolved names.
+    #[test]
+    fn waiver_source_given_only_placeholders_names_the_working_tree() {
+        let null = "0".repeat(40);
+        for read in [WaiverRead::Absent, WaiverRead::Unreadable] {
+            for tagged in [vec![null.clone()], vec![null.clone(), null.clone()]] {
+                let text = waiver_source(&tagged, &[], read);
+                assert_eq!(
+                    text,
+                    format!(
+                        "the working tree (the tagged commit is not in this repository): {WAIVERS_FILE}"
+                    )
+                );
+            }
+        }
+    }
+
+    /// f461: a tag that names no commit beside a real one waives nothing, so
+    /// the refusal names it and does not advise a re-tag that cannot help.
+    #[test]
+    fn waiver_source_names_an_unresolved_tag_instead_of_advising_a_retag() {
+        let tagged = ["0".repeat(40), "a".repeat(40)];
+        let unresolved = ["refs/tags/v1.0.1".to_string()];
+        let text = waiver_source(&tagged, &unresolved, WaiverRead::Absent);
+        assert!(
+            text.contains(
+                "refs/tags/v1.0.1 names no commit here and waives nothing; delete or re-point it"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("re-tag"), "{text}");
+        assert!(!text.contains("0000000000"), "{text}");
+    }
+
+    /// f461: the placeholder is not read from git, so it adds no problem line
+    /// and no `git ls-tree 000…` command, and waives nothing.
+    #[test]
+    fn load_all_reads_nothing_for_the_null_placeholder() {
+        let _cwd = crate::lock_cwd();
+        let dir = std::env::temp_dir().join(format!("f461-null-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git::output_in(&dir, args).expect("git runs");
+            assert_eq!(out.code, 0, "git {args:?}: {}", out.stderr);
+            out.stdout.trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            dir.join(WAIVERS_FILE),
+            "GHSA-aaaa-bbbb-cccc 2026-11-01 reviewed\n",
+        )
+        .unwrap();
+        git(&["add", WAIVERS_FILE]);
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "chore: waiver",
+        ]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let _restore = CwdGuard::save();
+        std::env::set_current_dir(&dir).unwrap();
+        let today = days_from_date("2026-10-05").unwrap();
+        for order in [
+            vec![commit.clone(), "0".repeat(40)],
+            vec!["0".repeat(40), commit.clone()],
+        ] {
+            let w = Waivers::load_all(&order, today);
+            assert!(w.problems().is_empty(), "{:?}", w.problems());
+            assert!(!w.unreadable);
+            assert!(
+                !w.covers("GHSA-aaaa-bbbb-cccc"),
+                "a placeholder waives nothing"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
     }
 
     #[test]
