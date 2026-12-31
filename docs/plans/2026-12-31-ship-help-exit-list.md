@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f439-greengate-ship-help-says-11-pending
 repos: [greengate]
 adrs: [greengate:ADR-0026, greengate:ADR-0033]
@@ -72,7 +72,7 @@ flag or other output changes.
 
 ## Phases
 
-- [ ] Phase 1 — the help text in `crates/greengate/src/main.rs`; a test in
+- [x] Phase 1 — the help text in `crates/greengate/src/main.rs`; a test in
   `crates/greengate/tests/it/cli_dispatch.rs` that cuts the `ship` entry out
   of `--help`, joins its lines and compares the exit list with the sentence
   above, its codes formatted from `greengate_runtime::ship_run::EXIT_*` (130
@@ -84,6 +84,8 @@ flag or other output changes.
 
 - 2026-12-31 — the change is made by hand, not through relais: one edit and
   one check.
+- 2026-12-31 — the decisions pack was one revision behind, so its refresh rides
+  this branch as its own commit, unedited `greentopo add` output.
 
 ## Verification
 
@@ -93,5 +95,21 @@ flag or other output changes.
   columns.
 - Built binary, `greengate ship 999999 --wait 0` in this repository → exit 3,
   as the help now says.
+
+## Verification results
+
+2026-12-31, on the committed code.
+
+- New test, old text → fails, printing the list it expected and `11 blocked, 12 not mergeable, 75 pending ...`; new text → passes, with the rest of `cli_dispatch`.
+- `EXIT_BLOCKED` set to 14, help untouched → fails: expected `14 blocked or unreadable`, got `11`. Reverted.
+- Built binary, `greengate --help` → the list as in Behaviour; the longest line of the `ship` entry is 78 columns.
+- Exit 3: `ship 999999 --wait 0` was not run against the live repository (Codex's finding: it needs the network and could merge). `a_pull_request_that_does_not_exist_exits_3` passes instead.
+- Clippy, deferred by a busy host at the commit, run after it → exit 0.
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes; results were not recorded: fixed above. 74k, 43 s.
+- implementation-review, low: the pack refresh was not explained: fixed, Decision log.
+- backend, lang:rust, unix, tui (sonnet): approve, no findings. 50k, 40k, 38k, 31k; 16 to 21 s.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=ef15b745fc2d -->
