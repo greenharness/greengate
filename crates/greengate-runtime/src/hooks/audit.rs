@@ -420,16 +420,7 @@ impl Waivers {
     /// The waivers every commit holds: an id is covered only when each
     /// tagged commit's own file waives it, so one tag never rides on another's.
     fn load_all(commits: &[String], today: i64) -> Self {
-        // The null placeholder of a tag that names no commit holds no file to
-        // read: it waives nothing, so the intersection below stays empty.
-        let null = "0".repeat(40);
-        let mut all = commits.iter().map(|c| {
-            if *c == null {
-                Self::default()
-            } else {
-                Self::load_at(c, today)
-            }
-        });
+        let mut all = commits.iter().map(|c| Self::load_at(c, today));
         let mut merged = all.next().unwrap_or_default();
         for other in all {
             for w in &mut merged.entries {
@@ -5214,56 +5205,6 @@ mod tests {
             text.contains("refs/tags/v1.0.1, refs/tags/v1.0.2 name no commit here and waive nothing; delete or re-point them"),
             "{text}"
         );
-    }
-
-    /// f461: the placeholder is not read from git, so it adds no problem line
-    /// and no `git ls-tree 000…` command, and waives nothing.
-    #[test]
-    fn load_all_reads_nothing_for_the_null_placeholder() {
-        let _cwd = crate::lock_cwd();
-        let dir = std::env::temp_dir().join(format!("f461-null-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let out = crate::git::output_in(&dir, args).expect("git runs");
-            assert_eq!(out.code, 0, "git {args:?}: {}", out.stderr);
-            out.stdout.trim().to_string()
-        };
-        git(&["init", "-q"]);
-        git(&["config", "user.email", "t@example.com"]);
-        git(&["config", "user.name", "t"]);
-        git(&["config", "commit.gpgsign", "false"]);
-        std::fs::write(
-            dir.join(WAIVERS_FILE),
-            "GHSA-aaaa-bbbb-cccc 2026-11-01 reviewed\n",
-        )
-        .unwrap();
-        git(&["add", WAIVERS_FILE]);
-        git(&[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "-q",
-            "-m",
-            "chore: waiver",
-        ]);
-        let commit = git(&["rev-parse", "HEAD"]);
-        let _restore = CwdGuard::save();
-        std::env::set_current_dir(&dir).unwrap();
-        let today = days_from_date("2026-10-05").unwrap();
-        for order in [
-            vec![commit.clone(), "0".repeat(40)],
-            vec!["0".repeat(40), commit.clone()],
-        ] {
-            let w = Waivers::load_all(&order, today);
-            assert!(w.problems().is_empty(), "{:?}", w.problems());
-            assert!(!w.unreadable);
-            assert!(
-                !w.covers("GHSA-aaaa-bbbb-cccc"),
-                "a placeholder waives nothing"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&dir); // best-effort: a leftover dir is cleared before the next run
     }
 
     #[test]
