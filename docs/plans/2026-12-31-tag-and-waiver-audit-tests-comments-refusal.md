@@ -35,7 +35,7 @@ Seven follow-ups on the release-tag waiver audit (`hooks/audit.rs`), answered in
 - f463: `git ls-tree` exit codes and first stderr lines recorded under `LC_ALL=C` and outside a repository.
 - f464: a real `v*` tag refusal for an unreadable waiver file captured at 80 columns.
 - f454: the foreign-checkout refusal prints once per push, not once per audit tool; a later audit prints one line, `<tool>: refused, the checkout is not at the tagged commit (see <first tool>)`, and still fails.
-- f461: a mixed push with a tag that names no commit says `<refs/tags/name> names no commit here and waives nothing; delete or re-point it`, and no longer advises a re-tag.
+- f461: a mixed push with a tag that names no commit says `<refs/tags/name> names no commit here and waives nothing; push the other tags without it, or delete or re-point it`, and no longer advises a re-tag.
 
 ## Non-goals
 
@@ -57,7 +57,7 @@ No stock option applies: this changes greengate's own audit hook, which no off-t
 - f458: `waiver_source(&[null], Absent)` and `(&[null, null], Unreadable)` both give the working-tree line.
 - f463: observed, not coded; a code change and a test only if a case maps wrong.
 - f464: observed on a real push; a fix only if a line is cut or the command is unusable.
-- f454: first count the refusal lines on the parent commit with two audit tools through the `pre-push` dispatcher, under `block` and under `warn` for the first audit (at `block` the push stops at the first failure). If the count is 1 in every configuration, f454 is closed as not reproduced and Phase 2 is dropped. Otherwise `Ledger` holds the answer in a `OnceLock<Option<String>>`, the full refusal is printed inside `std::sync::Once::call_once` (audits run concurrently, so the others block until it is out), and every other audit prints the one line given under Goal and returns `Outcome::Failed`. The integration test uses the reproducing configuration, asserts the full refusal once and the one-line form once, and fails without the change.
+- f454: first count the refusal lines on the parent commit with two audit tools through the `pre-push` dispatcher, under `block` and under `warn` for the first audit (at `block` the push stops at the first failure). If the count is 1 in every configuration, f454 is closed as not reproduced and Phase 2 is dropped. Otherwise `Ledger` holds the name of the audit that recorded the full refusal in a `OnceLock<String>` (set inside `get_or_init`, so concurrent audits block until it is set; the refusal itself is judged by each audit, so a checkout that moves mid-push is still caught), and every other audit prints the one line given under Goal and returns `Outcome::Failed`. The integration test uses the reproducing configuration, asserts the full refusal once and the one-line form once, and fails without the change.
 - f461: The null placeholder needs no read from this ticket: main's f460 (`a080077ca`) made `load_at` answer for it with its own note, no git call and no `git ls-tree 000…` command, and this ticket relies on that. `release_commits` passes the unresolved ref names to `waiver_source`, which, when the push holds a placeholder beside a real commit, prints the clause given under Goal in place of "commit the file and re-tag". Unit tests assert the clause with the tag name (one and several). No change to which waivers are honoured.
 
 ## Phases
@@ -91,4 +91,4 @@ No stock option applies: this changes greengate's own audit hook, which no off-t
   Every case maps to the outcome the code gives it (empty is absent, exit 128 is unreadable with git's first line); no code or test change.
 - f464: a scratch repository with a local bare remote, a `v*` tag on a commit holding `.greengate-audit-waivers` as a symlink, the pre-push hook run from the branch's binary with `COLUMNS=80`. The refusal prints the lines `audit-js: .greengate-audit-waivers could not be read (is a symlink, not a regular file) — it waives nothing; check with: git ls-tree --full-tree <40-hex commit> -- .greengate-audit-waivers`, then `waivers read from tag commit <10-hex> (.greengate-audit-waivers); the working tree's copy is not read for a tag`, then the refusal naming the unwaived id. The tool prints each as one line (longest 219 characters, the pnpm output included) and leaves wrapping to the terminal; the `check with:` command is one unbroken line with a full commit id, so it copies and runs as printed. No fix needed. Nothing was pushed to any real remote.
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=eaa2c86f3cc3 -->
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=409115bab2a1 -->

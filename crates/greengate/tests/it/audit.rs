@@ -2738,7 +2738,7 @@ fn a_mixed_push_names_the_tag_that_names_no_commit() {
     assert_ne!(code, 0, "the vulnerable release is refused: {out}");
     assert!(
         out.contains(
-            "refs/tags/v1.0.1 names no commit here and waives nothing; delete or re-point it"
+            "refs/tags/v1.0.1 names no commit here and waives nothing; push the other tags without it, or delete or re-point it"
         ),
         "{out}"
     );

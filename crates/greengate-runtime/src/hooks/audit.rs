@@ -64,9 +64,8 @@ fn releasing(refs: &[PushRef]) -> bool {
 }
 
 /// The commit a `v*` tag in this push points at, when this repository holds
-/// it: the tag object is peeled to its commit. `None` for a push with no
-/// release tag, or none that resolves (a rehearsal snapshot): both lists are
-/// then empty. Otherwise the second list names each release tag that
+/// it: the tag object is peeled to its commit. Both lists are empty for a
+/// push with no release tag, or none that resolves (a rehearsal snapshot). Otherwise the second list names each release tag that
 /// resolves to no commit, which stands in the first as the null placeholder.
 fn release_commits(refs: &[PushRef]) -> (Vec<String>, Vec<String>) {
     let resolved: Vec<(&PushRef, Option<String>)> = refs
@@ -206,15 +205,14 @@ fn waiver_source(tagged: &[String], unresolved: &[String], read: WaiverRead) -> 
         // Re-tagging cannot help while a tag that names no commit is in the
         // push: it waives nothing, whatever the other tags commit.
         let hint = if !unresolved.is_empty() {
-            let (verb, waive) = if unresolved.len() == 1 {
-                ("names", "waives")
+            let (verb, waive, it) = if unresolved.len() == 1 {
+                ("names", "waives", "it")
             } else {
-                ("name", "waive")
+                ("name", "waive", "them")
             };
             format!(
-                " — {} {verb} no commit here and {waive} nothing; delete or re-point {}",
-                unresolved.join(", "),
-                if unresolved.len() == 1 { "it" } else { "them" }
+                " — {} {verb} no commit here and {waive} nothing; push the other tags without {it}, or delete or re-point {it}",
+                unresolved.join(", ")
             )
         } else {
             match read {
@@ -4213,11 +4211,10 @@ pub struct Ledger {
     pending: std::sync::Mutex<Vec<Pending>>,
     peeled: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
     fresh: std::sync::Mutex<std::collections::HashMap<String, Option<Concluded>>>,
-    /// The foreign-checkout refusal, judged once per push (the tagged commits
-    /// and the checkout do not change between audits).
-    foreign: std::sync::OnceLock<Option<String>>,
-    /// Held while the full refusal is printed: the audits run on threads, and
-    /// the others wait here until it is out.
+    /// The audit that recorded the full foreign-checkout refusal. The audits
+    /// run on threads, and the others wait here until it is set; the text may
+    /// still reach the terminal after their one-line form, so that form names
+    /// this audit and says neither above nor below.
     foreign_printed: std::sync::OnceLock<String>,
 }
 
@@ -4227,19 +4224,7 @@ impl Ledger {
         std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// [`foreign_checkout`] for this push, asked of git once.
-    fn foreign(&self, tagged: &[String]) -> Option<String> {
-        // No resolved tag: nothing to compare, and not worth caching for the
-        // audits that follow.
-        if tagged.is_empty() {
-            return None;
-        }
-        self.foreign
-            .get_or_init(|| foreign_checkout(tagged))
-            .clone()
-    }
-
-    /// Refuse `tool` for the foreign checkout. The full reason is printed once
+    /// Refuse `tool` for the foreign checkout. The full reason is recorded once
     /// per push, by whichever audit gets here first; every other audit says in
     /// one line that it is refused for the same reason.
     fn refuse_foreign(&self, tool: &str, refusal: &str) {
@@ -4539,7 +4524,7 @@ fn recorded(
         commits: tagged,
         unresolved,
     };
-    if let Some(refusal) = ctx.audits.foreign(tagged) {
+    if let Some(refusal) = foreign_checkout(tagged) {
         ctx.audits.refuse_foreign(tool, &refusal);
         return Outcome::Failed;
     }
@@ -5190,7 +5175,7 @@ mod tests {
         let text = waiver_source(&tagged, &unresolved, WaiverRead::Absent);
         assert!(
             text.contains(
-                "refs/tags/v1.0.1 names no commit here and waives nothing; delete or re-point it"
+                "refs/tags/v1.0.1 names no commit here and waives nothing; push the other tags without it, or delete or re-point it"
             ),
             "{text}"
         );
@@ -5202,7 +5187,7 @@ mod tests {
         ];
         let text = waiver_source(&tagged, &two, WaiverRead::Absent);
         assert!(
-            text.contains("refs/tags/v1.0.1, refs/tags/v1.0.2 name no commit here and waive nothing; delete or re-point them"),
+            text.contains("refs/tags/v1.0.1, refs/tags/v1.0.2 name no commit here and waive nothing; push the other tags without them, or delete or re-point them"),
             "{text}"
         );
     }
