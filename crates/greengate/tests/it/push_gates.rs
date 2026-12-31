@@ -1125,7 +1125,9 @@ fn land_tag_runs_release_audits_on_the_tagged_commit_and_blocks_a_vulnerability(
 #[test]
 fn land_tag_lands_a_clean_tag_and_refuses_one_already_on_the_remote() {
     let (fx, bin, _log) = audit_fixture();
-    // Tag the commit BEFORE head, so the pre-stage must snapshot the tag, not HEAD.
+    // Tag the commit BEFORE head. The tag dry run and the first push, refused for
+    // it, run with HEAD past the tag; the landing push and the already-on-the-remote
+    // refusal run with HEAD at the tag.
     let tagged = crate::land::head(&fx);
     fx.r.stage("later.md", "after the tag\n");
     fx.r.commit("docs: after");
