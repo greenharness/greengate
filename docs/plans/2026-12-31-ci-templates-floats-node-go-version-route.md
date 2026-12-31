@@ -1,0 +1,131 @@
+---
+status: active
+branch: prog/follow-ups/f495-greengate-forgejo-rust-and-runner-floats
+repos: [greengate]
+adrs: [ADR-0041, ADR-0094, ADR-0110]
+ticket: decisions:follow-ups/f495-greengate-forgejo-rust-and-runner-floats
+---
+# CI templates: declared floats, one Node major, Go module path, version route
+
+## Picture
+
+```
+ templates/ci/{github,forgejo}/*.yaml
+   rust:latest, python:3.12 ...... # float: <reason>   (test: no undeclared float)
+   ubuntu-latest ................. ubuntu-26.04        (test: no ubuntu-latest)
+   node:26 / node-version: 26 .... NODE_MAJOR in ci_templates.rs (test: all equal)
+   github/go.yaml ................ env GO_MODULE (default ".") -> go.mod, go steps
+   github/rust.yaml
+     attest-main (principal ci@main, greensummit 2.1.0)
+       covers ci-main-rust (exact tree or @version-exempt version form)
+         -> cargo test and the rnd suite skip; main-tests reads success
+     mode job: ci-main-* gates never count as the laptop's push gate
+   sign evidence block ........... wording true without a release job
+ Cargo: greensummit 2.0.0 -> 2.1.x (reads @version-exempt)
+```
+
+## Goal
+
+One greengate pull request answers the four parts of the follow-ups ticket
+"greengate's CI templates: pinned images, one Node major, Go module path,
+version route" (f495, with f496, f497 and f544 merged into it):
+
+1. **Floats.** No template under `templates/ci/` uses an image tagged
+   `latest`, a moving Python tag or `ubuntu-latest` unless a `# float:`
+   comment directly above it gives the reason.
+   - `runs-on: ubuntu-latest` (every GitHub template) becomes
+     `ubuntu-26.04`, the image `ubuntu-latest` names today (actions/runner-images
+     README, read 2026-12-31). Pinned: a runner change is then a template
+     change, reviewed. decided-by: agent (ADR-0080).
+   - Forgejo `rust.yaml`'s `image: rust:latest` (4 jobs) is declared:
+     `# float: only the launcher; rustup runs the toolchain rust-toolchain.toml names`
+     (the Go template's pattern from f310). decided-by: agent (ADR-0080):
+     the toolchain pin belongs in the repository's `rust-toolchain.toml`,
+     and a pinned `rust:1.x` image would be a second place to bump.
+   - Forgejo `python.yaml`'s `image: python:3.12` (4 jobs) and GitHub
+     `python.yaml`'s `python-version: "3.12"` (2 steps) are declared:
+     `# float: the 3.12 line takes security fixes only; its patch moves on purpose`.
+     decided-by: agent (ADR-0080): a frozen patch would freeze known CVEs;
+     the GitHub gate line already hashes `python --version`, so a new patch
+     re-runs the checks instead of reusing old evidence.
+   - A template test reads every template and refuses an `image:` ending in
+     `:latest`, a `python:` image or `python-version` that is not `X.Y.Z`, and
+     `runs-on: ubuntu-latest`, unless the line above is a `# float:` comment.
+2. **One Node major.** `const NODE_MAJOR: &str = "26";` in
+   `crates/greengate/tests/it/ci_templates.rs` is the one place it is named.
+   A template test collects every `image: node:<n>` and `node-version: <n>`
+   across all eight templates, asserts there is at least one of each form,
+   and refuses any value other than `NODE_MAJOR` (a quoted or `x`-suffixed
+   major included). A Node bump changes the constant and the templates
+   together; the test refuses a template left behind. The GitHub templates
+   cannot read a version file the consuming repository may not have, and a
+   Forgejo `image:` cannot read one at all, so the test is the guard.
+3. **Go module path.** `templates/ci/github/go.yaml` gains a workflow-level
+   `env: GO_MODULE: "."` with a comment ("the directory holding go.mod,
+   relative to the repository root"). Both `setup-go` steps read
+   `go-version-file: ${{ env.GO_MODULE }}/go.mod`; the `gofmt`, `go vet`,
+   `go test`, rnd `go test -json` and `govulncheck` steps (and the
+   `go install` before it) run with `working-directory: ${{ env.GO_MODULE }}`;
+   the rnd suite writes its JSON to `"$GITHUB_WORKSPACE/.ci/go-test.json"`, so
+   the labelling step still reads it at the root. A template test sets
+   `GO_MODULE` to a subdirectory in a copy of the template and checks that
+   every `go-version-file` and every step running `go`/`gofmt`/`govulncheck`
+   resolves into it, and that the `.ci` path stays at the workspace root.
+4. **Version route** (as grh's `ci.yaml`, greenharness/grh#96):
+   - `templates/ci/github/rust.yaml` moves every greensummit action pin to
+     v2.1.0 (`7e00ef11a4cbc01c9c45738d7da7ea7f94f99984`, already the `reuse`
+     pin). The rust job gains a step `attest-main` (greensummit, `principal:
+     ci@main`), after `attest`. `cargo test` and the rnd `test` step also
+     skip when `steps.attest-main.outputs.gates` holds `ci-main-rust`
+     (`fromJSON(... || '[]')`); `cargo fmt` and `cargo clippy` still run, as
+     in grh. The label step's `TEST_OUTCOME` reads `success` for a tree so
+     covered, so `greensummit/main-tests` stays green. A comment names the
+     opt-in: `.github/greensummit-inputs` with `@version-exempt
+     ci-main-rust`, only when `cargo test` reads neither the version nor
+     the CHANGELOG (ADR-0110). A separate principal: the `attest` step
+     accepts any key in `allowed_signers`, so a laptop key could otherwise
+     sign a `ci-main-rust` claim.
+   - `sign` keeps signing after a version-route run, as it does after a
+     pull-request reuse (ADR-0110). decided-by: agent (ADR-0080): the `v*`
+     tag's `evidence` job waits for a note on the exact tagged tree, and a
+     version-only bump is the tree a release tags.
+   - The mode job's `greensummit/push-gate` step, in every template that has
+     it, counts only gates not starting with `ci-main-`
+     (`jq '[.[] | select(startswith("ci-main-") | not)] | length'`): a
+     `ci-main-*` note is main's own and says nothing about the laptop's push
+     gate (grh's mode job).
+   - The `sign evidence` snippet's failure line drops "releases of this
+     tree refuse", untrue where no release job reads the note, for
+     `$GATE not signed (status: …); this tree has no ci@main note for a tag or a version bump to reuse`.
+     The block is changed in `crates/greengate-runtime/templates/ci-snippets/sign-evidence.txt`
+     and in every template copy (the identity tests hold them together).
+   - `crates/greengate-runtime` and `crates/greengate-fleet` ask for
+     `greensummit = "2.1"`; `Cargo.lock` takes 2.1.x, so greengate reads an
+     `@version-exempt` inputs spec as valid.
+
+A `changes/ci-templates-floats-node-go-version-route.md` fragment (minor:
+the template behaviour and a block's text change) says that a copied
+workflow gets the new `sign evidence` text only after `greengate
+ci-snippets` rewrites it.
+
+## Non-goals
+
+- The Forgejo rust template's version route, and the version route in the
+  Go, Python and JS templates: the ticket names the GitHub rust template.
+- Rolling the new block and runner label out to consuming repositories.
+- `node:26` as a major tag is not declared a float: part 2 guards it.
+
+## Verification
+
+- `cargo test -p greengate --test it ci_templates` and the whole workspace
+  `cargo test` pass; `cargo clippy --workspace --all-targets -- -D warnings`.
+- `cargo run -p greengate -- ci-snippets --check` (from the worktree) passes.
+- `actionlint` on the four GitHub templates, when installed.
+- `grep -rn 'ubuntu-latest\|:latest\|python:3.12$' templates/ci` shows only
+  lines under a `# float:` comment.
+- The new tests fail on a reverted template (one `ubuntu-latest` back, one
+  `node:24`, `go-version-file: go.mod` back), checked once by hand.
+
+## Code review
+
+backend, platform, lang:rust
