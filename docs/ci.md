@@ -128,6 +128,9 @@ reads its gate from the step's `GATE` variable (`ci-main-js`, `ci-main-rust`,
 add `main note` and `main verified`, the wait for main's signed note and its
 decision; the JS templates add `release evidence` and `verified gate`, the same
 for a release that also reads main's status in `rnd`.
+In the Rust, Go and Python wait, a read of origin that fails is polled again
+like a missing note; the step refuses the tag for it only when the last poll of
+the wait could not read origin.
 `red-main labels` is deprecated: no template marks it any more, it stays
 embedded so a copy that already carries it keeps matching, and it is removed
 after ticket-vision migrates (t05). A name this greengate does not know is warned
