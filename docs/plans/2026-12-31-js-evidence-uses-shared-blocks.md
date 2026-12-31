@@ -36,7 +36,7 @@ code path, a second shell copy and a 30-minute wait that decides nothing. JS
 1. Both `js.yaml` templates: replace the `evidence` job by the Python one with
    gate `ci-main-js`, 45 minute wait, same runner and container.
 2. Remove the snippets `release evidence` and `verified gate` (files and table
-   entries, 13 names become 11); docs/ci.md and CHANGELOG say so.
+   entries, 13 names become 11); docs/ci.md and a `changes/` fragment say so.
 3. Tests: delete the tests of the removed shell; every language's `evidence`
    job is checked by the per-language wiring test; `main note` and `main
    verified` are asserted byte-identical in all eight templates and the JS copy

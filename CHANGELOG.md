@@ -8,8 +8,6 @@ missing here.
 
 ## Unreleased
 
-minor: the JS CI templates' `evidence` job is built from the shared `main note` and `main verified` blocks, as the Rust, Go and Python ones are, and a release in `rnd` now waits for main's signed `ci-main-js` note alone, like every other language and like `maintenance`: it no longer waits for the `greensummit/main-tests` status first (the note is signed only after main's run passed, so the status added no evidence, ADR-0087), and the job no longer needs `statuses: read`. `greengate ci-snippets` no longer knows `release evidence` and `verified gate`: a JS workflow that carries them gets the unknown-name warning; copy the `evidence` job from the new template, or revert your copy of the templates to go back.
-
 ## v6.28.0
 
 minor: `greengate ship` takes its turn in the merge line of the base branch (`refs/merge-turn/<base>`, kept by the merge-when-green skill's `merge_turn.py`): it waits while another pull request holds the turn, exits 75 at the `--wait` cap with its place kept for 30 minutes, and leaves the line once it has merged. A repository with no line, a host without the script and a line that cannot be read merge as before. `greengate.ship.merge-turn` names another script, or `off`.
