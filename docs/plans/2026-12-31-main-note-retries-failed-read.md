@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f480-greengate-main-note-retries-failed-read
 repos: [greengate]
 adrs: [ADR-0041, ADR-0087, ADR-0094]
@@ -76,7 +76,7 @@ polled again, like a missing note, until the wait ends.
 
 ## Phases
 
-- [ ] Phase 1 — retry in the snippet and its six template copies, with tests
+- [x] Phase 1 — retry in the snippet and its six template copies, with tests
   and a release note; the snippet's header comment now says return 3 is "the
   last poll of the wait could not read origin": `crates/greengate-runtime/templates/ci-snippets/main-note.txt`,
   `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`,
@@ -94,6 +94,12 @@ polled again, like a missing note, until the wait ends.
   line per poll, about 90 polls over 45 min), so a bad token is visible before the refusal.
   decided-by: agent (ADR-0080).
 
+- 2026-12-31 — `reliability.retries-are-bounded`: this is a poll of an awaited
+  state, not a retry of a failed call. It keeps its fixed 30 s interval, is
+  bounded by the wait, and does not tell a 4xx from a transient failure, as the
+  ticket asks a failed read to count like a missing note. decided-by: agent
+  (ADR-0080).
+
 ## Verification
 
 - Phase 1: the rust template's snippet under a stub `git` that fails the first
@@ -105,9 +111,32 @@ polled again, like a missing note, until the wait ends.
 - Phase 1: the first read fails, later reads find no note, wait 5 s → exit 1.
 - Phase 1: the first read finds no note, every later read fails, wait 5 s →
   exit 3 naming git's error.
-- Phase 1: `cargo nextest run -p greengate` for `ci_templates` passes,
-  including the check that the templates match the embedded snippet.
+- Phase 1: the embedded snippet under real `git`, origin
+  `http://127.0.0.1:1/nope.git`, wait 5 s, poll 2 s → retries, then exit 3.
+
+Observed on 2026-12-31, tree b1277f510e6a:
+
+- `ls-remote`, `fetch`, `notes list`, `notes show` each failed once over a
+  signed tree → exit 0, one `sleep 1`, the whole error line in the retry.
+- Every read failing → five sleeps, five retry headers, exit 3, the 503 line
+  in the refusal, no `waiting for` line, all lines at most 80 columns.
+- First read fails, then no note → exit 1. No note, then every read fails →
+  exit 3.
+- Real `git`, unreachable origin → retry blocks at 0, 2 and 4 s, then the
+  refusal with git's `Couldn't connect to server`, exit 3.
+- `cargo test -p greengate --test it ci_templates` → 43 passed, the
+  template-identity tests among them.
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes; 4 fixed; Delta approve-with-changes, 1 fixed (this commit); 139k tokens, 95 s.
+- backend, unix: approve, nothing to change; 67k + 50k tokens, 61 s.
+- lang:rust: approve; closure shadowing fixed (`wait_for_note`); 46k tokens, 25 s.
 
 ## Outcome
+
+Shipped Phase 1: the wait step retries a failed read. Not done here: the JS
+`gg_signed_note` and the `greensummit` verify fetch keep their early refusal.
+A real forge run was not exercised.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:rust,platform,tui,unix body-sha=c6acc39933c4 -->
