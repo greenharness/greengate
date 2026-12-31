@@ -44,20 +44,36 @@ pub(crate) fn stamped(r: &Repo, rev: &str) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-/// `amont warm`, in the foreground: fills every cold gate's cache.
+/// `amont warm`, in the foreground: fills every cold gate's cache. A commit
+/// that finds a gate cold starts a background `warm --worker`, which holds the
+/// gate's lock; a foreground warm that meets it skips ("another run holds the
+/// cache") and returns with the cache unchanged, so a test reading the
+/// namespaces next raced the worker (f452, macOS). Retry until no gate was
+/// skipped for the lock: the worker's work is then done, or ours is.
 pub(crate) fn warm(r: &Repo) -> String {
-    let out = crate::common::amont_cmd()
-        .arg("warm")
-        .current_dir(&r.dir)
-        .stdin(Stdio::null())
-        .output()
-        .expect("amont warm");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).to_string()
+    let until = Instant::now() + Duration::from_secs(120);
+    loop {
+        let out = crate::common::amont_cmd()
+            .arg("warm")
+            .current_dir(&r.dir)
+            .stdin(Stdio::null())
+            .output()
+            .expect("amont warm");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        if !text.contains("another run holds the cache") {
+            return text;
+        }
+        assert!(
+            Instant::now() < until,
+            "a background warm kept the cache lock for 120 s: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// The namespace directories of `gate` under `$GIT_DIR/greengate-cache`.
@@ -230,6 +246,40 @@ fn a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps() {
         .expect("kill -0")
         .success();
     assert!(!alive, "the gate's child {pid} outlived the commit");
+}
+
+/// A foreground `warm` that meets a background worker holding the gate's lock
+/// waits for it, and returns with the cache warm (f452). Without the retry it
+/// returned at the first "another run holds the cache" skip, and a test that
+/// read the namespaces next saw the old one. The worker here holds the lock
+/// for 3 s inside the gate, so the contention is certain, not a host's luck.
+#[test]
+fn a_warm_waits_for_the_worker_that_holds_the_lock() {
+    let r = repo_with("slow", "pyright", "sh slow.sh");
+    r.stage("slow.sh", "#!/bin/sh\ntouch started.marker; sleep 3\n");
+    r.stage(".gitignore", "started.marker\n");
+    r.commit("chore: a slow gate");
+    let mut worker = crate::common::amont_cmd()
+        .arg("warm")
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("amont warm");
+    let marker = r.dir.join("started.marker");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "the gate never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // The lock is held now: the first attempt skips, a later one finds it warm.
+    let out = warm(&r);
+    let reaped = worker.wait().expect("wait for the worker");
+    assert!(reaped.success(), "the worker failed: {reaped:?}");
+    assert!(out.contains(": already warm"), "{out}");
+    assert!(!namespaces(&r, "slow").is_empty(), "no namespace was made");
 }
 
 /// amont killed mid-gate takes the gate down with it (amont#302).
