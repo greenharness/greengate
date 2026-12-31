@@ -288,7 +288,7 @@ that runs both suites, keeps each extractor's ids (an extractor replaces
 trusted, the mode it declares; `greengate list --json` carries both, as
 `"mode"` and `"mode_declared"` (`null` when no mode is declared), additive
 fields of `greengate-list-v1`. The mode snippet, the extractors, the
-labelling script and the release-evidence snippet sit between `# >>>` and
+labelling script and the release's `main note` and `main verified` snippets sit between `# >>>` and
 `# <<<` markers and are copied verbatim; greengate's own tests run them
 (`tests/it/ci_templates.rs`).
 

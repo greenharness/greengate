@@ -1024,7 +1024,7 @@ fn a_tag_in_every_language_template_runs_evidence_not_the_suite() {
             // `sign` run no repository code.
             let evidence = &text
                 [text.find("  evidence:\n").unwrap()..text.find("  # pre-push-audit-").unwrap()];
-            for test in ["cargo ", "go test", "pytest", "pip "] {
+            for test in ["cargo ", "go test", "pytest", "pip ", "npm ", "npx "] {
                 assert!(
                     !evidence.contains(test) && !sign.contains(test),
                     "{forge}/{lang}: {test}"
@@ -1086,6 +1086,25 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
         "{}",
         run.stderr
     );
+    // The JS template's copy is the same bytes and finds its own gate.
+    let js = between(&template_of("forgejo", "js"), "greengate main note");
+    assert_eq!(js, snippet, "one copy of the shell");
+    let js_once = "gg_main_note ci-main-js \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
+    note(&origin, "t-m", "pre-push-npm-test ci-main-js");
+    let run = evidence_call(&js, &origin, 'm', &stub, js_once, Some(TOKEN));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = evidence_call(&js, &origin, 'm', &stub, once, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let js_verified = between(&template_of("github", "js"), "greengate main verified");
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "set -euo pipefail\n{js_verified}gg_main_verified ci-main-js \"$GATES\" abc1234\n"
+        ))
+        .env("GATES", r#"["pre-push-npm-test","ci-main-js"]"#)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
     // The word itself is found at once.
     note(&origin, "t-m", "pre-push-cargo-test ci-main-rust");
     let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));

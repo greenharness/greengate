@@ -766,7 +766,7 @@ mod tests {
         let got = inspect(&text, ".github").unwrap();
         assert!(got.found[0].status.is_differs());
         assert!(got.rewritten.lines().all(|l| !l.ends_with(' ')));
-        assert!(got.rewritten.contains("\r\n\tgg_verified_gate() {"));
+        assert!(got.rewritten.contains("\r\n\tgg_main_verified() {"));
         assert!(
             !got.rewritten.contains("\r\n\r\n"),
             "the snippet has no blank line, so none is written"

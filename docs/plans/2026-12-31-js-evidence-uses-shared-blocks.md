@@ -44,8 +44,9 @@ code path, a second shell copy and a 30-minute wait that decides nothing. JS
 
 ## Verification
 
-`cargo test -p greengate --test it ci_`, `cargo test -p greengate-runtime`,
-clippy, the push gate.
+Observed: `cargo test -p greengate --test it ci_` ok, `cargo test -p
+greengate-runtime` ok, clippy clean (pre-commit), the whole `it` suite ok (1149
+tests) before the last test edits.
 
 ## Code review
 
