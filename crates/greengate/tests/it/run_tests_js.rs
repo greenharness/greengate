@@ -14,12 +14,17 @@ use std::process::{Command, Stdio};
 /// case passes for the wrong reason. Two commits and an explicit range is what
 /// the zsh suite used.
 fn push_range(r: &Repo, from: &str, to: &str) -> i32 {
+    push_range_from(r, &r.dir, from, to)
+}
+
+/// [`push_range`], with the hook started in `cwd` (a subdirectory of `r`).
+fn push_range_from(r: &Repo, cwd: &std::path::Path, from: &str, to: &str) -> i32 {
     let line = format!("refs/heads/main {to} refs/heads/main {from}\n");
     let mut child = crate::common::amont_cmd()
         .arg("--hooks-dir")
         .arg(r.path(".git/hooks"))
         .arg("pre-push-run-tests-js")
-        .current_dir(&r.dir)
+        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -72,6 +77,32 @@ fn runs_the_gate_in_order_and_never_lint() {
     assert!(
         !ran.contains("lint"),
         "lint belongs to pre-commit, not here"
+    );
+}
+
+/// The package list is the whole repository's, not the cwd's (decisions f457):
+/// pushed from a subdirectory, the root package still gets its gate.
+#[test]
+fn the_gate_finds_the_root_package_from_a_subdirectory() {
+    if missing("npm") {
+        return;
+    }
+    let r = Repo::new();
+    r.stage(
+        "package.json",
+        r#"{"name":"t","scripts":{"typecheck":"echo typecheck>>ran.txt","test:unit":"echo unit>>ran.txt","test":"echo test>>ran.txt"}}"#,
+    );
+    r.commit("chore: base");
+    let base = head(&r);
+    r.stage("src/a.js", "const x = 1;\n");
+    r.commit("feat: a");
+    let sub = r.path("src");
+    assert_eq!(push_range_from(&r, &sub, &base, &head(&r)), 0);
+    let ran = std::fs::read_to_string(r.path("ran.txt")).unwrap_or_default();
+    assert_eq!(
+        ran.lines().map(str::trim).collect::<Vec<_>>(),
+        vec!["typecheck", "unit", "test"],
+        "the root package's gate did not run from src/"
     );
 }
 

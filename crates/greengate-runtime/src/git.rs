@@ -528,7 +528,7 @@ pub fn stdout_paths(args: &[&str]) -> Option<Vec<String>> {
 /// (git sets it for `--literal-pathspecs` commands) from turning the `:/`
 /// pathspec into a literal file name and emptying the list. `None` when git
 /// would not answer.
-pub fn tracked_paths_in_repo() -> Option<Vec<String>> {
+pub(crate) fn tracked_paths_in_repo() -> Option<Vec<String>> {
     stdout_raw(&[
         "--no-literal-pathspecs",
         "ls-files",

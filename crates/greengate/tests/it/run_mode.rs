@@ -397,17 +397,18 @@ fn all_files_from_a_subdirectory_survives_literal_pathspecs() {
 }
 
 /// An opt-in marker at the root is a fact about the repository: a gated
-/// declaration still runs from a subdirectory, and so does a stamp.
+/// declaration still runs from a subdirectory, and `--stamp` there refuses to
+/// stamp what the gate fails. Before the fix the marker was invisible from
+/// `pkg/`, the check was skipped as not opted in, and the stamp was written.
 #[cfg(unix)]
 #[test]
 fn a_root_marker_gate_runs_from_a_subdirectory() {
     let r = Repo::new();
     r.stage("marker", "opted in\n");
     r.stage("a.txt", "x\n");
-    r.stage("pkg/b.txt", "y\n");
     r.stage(
         "amont.conf",
-        &crate::common::maintenance("pre-commit  gate  *.txt+marker  block  false\n"),
+        &crate::common::maintenance("pre-commit  root-marker-gate  *.txt+marker  block  false\n"),
     );
     r.commit("chore: seed");
     let trusted = crate::common::amont_cmd()
@@ -416,6 +417,7 @@ fn a_root_marker_gate_runs_from_a_subdirectory() {
         .output()
         .expect("amont trust");
     assert!(trusted.status.success(), "could not trust the manifest");
+    std::fs::create_dir_all(r.path("pkg")).expect("mkdir pkg");
 
     for args in [&["run", "--all-files"][..], &["run", "--stamp"][..]] {
         let out = crate::common::amont_cmd()
@@ -423,12 +425,16 @@ fn a_root_marker_gate_runs_from_a_subdirectory() {
             .current_dir(r.path("pkg"))
             .output()
             .expect("amont run");
-        assert_ne!(
-            out.status.code(),
-            Some(0),
-            "{args:?} from pkg/ skipped a gate its marker opts in:\n{}{}",
+        let text = format!(
+            "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{args:?} from pkg/ skipped a gate its root marker opts in:\n{text}"
+        );
+        assert!(text.contains("root-marker-gate"), "{args:?}: {text}");
     }
 }
