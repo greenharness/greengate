@@ -144,8 +144,8 @@ fn every_copy_of_the_snippets_is_identical() {
         "greengate project mode",
         "greengate main-tests labels",
         "greengate failing tests js",
-        "greengate release evidence",
-        "greengate verified gate",
+        "greengate main note",
+        "greengate main verified",
     ] {
         assert_eq!(
             between(&template("github"), name),
@@ -165,7 +165,7 @@ fn expected_names(lang: &str) -> std::collections::BTreeSet<String> {
         "sign evidence",
     ];
     match lang {
-        "js" => names.extend(["failing tests js", "release evidence", "verified gate"]),
+        "js" => names.extend(["failing tests js", "main note", "main verified"]),
         "rust" => names.extend(["failing tests rust", "main note", "main verified"]),
         "go" => names.extend(["failing tests go", "main note", "main verified"]),
         "python" => names.extend(["failing tests python", "main note", "main verified"]),
@@ -225,7 +225,7 @@ fn the_templates_mark_exactly_the_known_names() {
         .iter()
         .map(|s| s.name.to_string())
         .collect();
-    assert_eq!(known.len(), 13);
+    assert_eq!(known.len(), 11);
     let deprecated = "red-main labels";
     assert!(known.contains(deprecated));
     let mut marked = std::collections::BTreeSet::new();
@@ -281,8 +281,8 @@ fn a_changed_byte_in_a_copy_is_reported() {
         assert_eq!(clean.rewritten, text, "{forge}: a match rewrites nothing");
 
         let changed = text.replacen(
-            "return 1\n          }\n          # <<< greengate verified gate",
-            "return 2\n          }\n          # <<< greengate verified gate",
+            "return 1\n          }\n          # <<< greengate main verified",
+            "return 2\n          }\n          # <<< greengate main verified",
             1,
         );
         assert_ne!(changed, text, "the fixture changes a byte");
@@ -293,7 +293,7 @@ fn a_changed_byte_in_a_copy_is_reported() {
             .filter(|f| f.status.is_differs())
             .map(|f| f.name.as_str())
             .collect();
-        assert_eq!(differing, ["verified gate"], "{forge}");
+        assert_eq!(differing, ["main verified"], "{forge}");
     }
 }
 
@@ -726,33 +726,6 @@ fn the_labels_follow_main_from_red_to_green() {
     let _ = std::fs::remove_dir_all(&scratch_dir); // best-effort cleanup
 }
 
-/// The `rnd` release wiring, in both templates: a tag skips `js`, runs
-/// `evidence`, and keeps `audit`.
-#[test]
-fn a_tag_in_either_mode_runs_evidence_and_audit_not_the_tests() {
-    for forge in ["github", "forgejo"] {
-        // A Windows checkout may carry CRLF line ends.
-        let template_text = template(forge).replace("\r\n", "\n");
-        let from = template_text.find("  evidence:\n").unwrap();
-        let to = template_text.find("  audit:\n").unwrap();
-        assert_timeout_exceeds_wait(&format!("{forge}/js"), &template_text[from..to]);
-        for want in [
-            "    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')\n",
-            "  evidence:\n    needs: mode\n    if: startsWith(github.ref, 'refs/tags/')\n",
-            "    timeout-minutes: 50\n",
-            "    permissions:\n      contents: read\n      statuses: read\n",
-            "            sha=$(gg_release_evidence 1800 30)\n            note_wait=900\n",
-            "            sha=none\n            note_wait=2700 # no status wait came first: 45 min alone\n",
-            "          gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" \"$note_wait\" 30\n",
-            "greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          principal: ci@main\n          platform: linux\n",
-            "          gg_verified_gate \"$GATES\" \"$tree\"\n",
-            "  audit:\n    needs: mode\n    if: needs.mode.outputs.full == 'true'\n",
-        ] {
-            assert!(template_text.contains(want), "{forge}: missing {want:?}");
-        }
-    }
-}
-
 #[cfg(unix)]
 /// A scratch `origin` whose main is: A, the merge M of a pull request
 /// whose head P has M's tree, then S, a `[skip ci]` bump. X sits on a
@@ -842,30 +815,7 @@ printf '%s' "$code"
 #[cfg(unix)]
 struct Evidence {
     code: i32,
-    stdout: String,
     stderr: String,
-    secs: u64,
-}
-
-#[cfg(unix)]
-/// Run the snippet's `gg_release_evidence` in a fresh shallow clone of
-/// `origin` at tag `t-<tag>`.
-fn evidence(
-    snippet: &str,
-    origin: &Path,
-    tag: char,
-    stub: &Path,
-    wait: u32,
-    token: Option<&str>,
-) -> Evidence {
-    evidence_call(
-        snippet,
-        origin,
-        tag,
-        stub,
-        &format!("gg_release_evidence {wait} 1"),
-        token,
-    )
 }
 
 #[cfg(unix)]
@@ -920,176 +870,17 @@ fn evidence_call(
         Some(token) => cmd.env("TOKEN", token),
         None => cmd.env_remove("TOKEN"),
     };
-    let started = std::time::Instant::now();
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_dir_all(&work); // best-effort cleanup
     Evidence {
         code: out.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&out.stdout).trim().to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        secs: started.elapsed().as_secs(),
     }
-}
-
-#[cfg(unix)]
-fn main_tests(stub: &Path, sha: &str, field: &str, state: &str) {
-    std::fs::write(
-        stub.join(format!("{sha}.json")),
-        format!(
-            r#"{{"statuses":[{{"context":"CI / mode (push)","{field}":"pending"}},{{"context":"greensummit/main-tests","{field}":"{state}"}}]}}"#
-        ),
-    )
-    .unwrap();
 }
 
 /// The job token the tests hand the snippet; it must never reach argv.
 #[cfg(unix)]
 const TOKEN: &str = "sekret-token";
-
-#[cfg(unix)]
-#[test]
-fn an_rnd_release_reuses_main_evidence_for_its_tree_or_refuses() {
-    if tool_absent("bash") || tool_absent("git") || tool_absent("node") {
-        return;
-    }
-    let snippet = between(&template("github"), "greengate release evidence");
-    let (origin, shas) = evidence_origin();
-    let sha = |c: char| shas.iter().find(|(k, _)| *k == c).unwrap().1.clone();
-    let (m, s) = (sha('m'), sha('s'));
-    let fresh_stub = |name: &str| scratch(&format!("evidence-stub-{name}"));
-
-    // A tag on the merge commit, GitHub's `state`: reused, the sha alone on stdout.
-    let stub = fresh_stub("m-ok");
-    main_tests(&stub, &m, "state", "success");
-    let run = evidence(&snippet, &origin, 'm', &stub, 30, Some(TOKEN));
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (0, m.as_str()),
-        "{}",
-        run.stderr
-    );
-    let argv = std::fs::read_to_string(stub.join("argv.log")).unwrap();
-    assert!(
-        argv.contains(&format!(
-            "https://api.test/api/v1/repos/o/r/commits/{m}/status"
-        )),
-        "{argv}"
-    );
-    assert!(!argv.contains(TOKEN), "the token reached argv: {argv}");
-
-    // A tag on the pull request's head finds its merge commit (Forgejo's `status`).
-    let stub = fresh_stub("p-ok");
-    main_tests(&stub, &m, "status", "success");
-    let run = evidence(&snippet, &origin, 'p', &stub, 30, Some(TOKEN));
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (0, m.as_str()),
-        "{}",
-        run.stderr
-    );
-
-    // main failed on that tree: refused at once, although the head has no status.
-    let stub = fresh_stub("p-red");
-    main_tests(&stub, &m, "status", "failure");
-    let run = evidence(&snippet, &origin, 'p', &stub, 30, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    assert!(
-        run.stdout.is_empty() && run.secs < 10,
-        "{} {}s",
-        run.stdout,
-        run.secs
-    );
-    assert!(
-        run.stderr.contains(&format!("{}=failure", &m[..7])),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stderr.contains("main's CI failed or never runs"),
-        "{}",
-        run.stderr
-    );
-
-    // A `[skip ci]` commit never gets main's run: refused at once.
-    let stub = fresh_stub("s");
-    let run = evidence(&snippet, &origin, 's', &stub, 30, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    assert!(run.secs < 10, "{}s", run.secs);
-    assert!(
-        run.stderr.contains(&format!("{}=skipped", &s[..7])),
-        "{}",
-        run.stderr
-    );
-
-    // A tree main never had: refused at once.
-    let stub = fresh_stub("x");
-    let run = evidence(&snippet, &origin, 'x', &stub, 30, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    assert!(
-        run.stderr.contains("not on main's first-parent line"),
-        "{}",
-        run.stderr
-    );
-
-    // No status yet: one waiting line per poll, then refused after the wait
-    // (5 s, so the first poll always fits in it, even on a loaded host).
-    let stub = fresh_stub("m-none");
-    let run = evidence(&snippet, &origin, 'm', &stub, 5, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    assert!(
-        run.stderr.contains("waiting for main's CI on tree"),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stderr.contains("has not passed this tree within"),
-        "{}",
-        run.stderr
-    );
-    assert!(run.stdout.is_empty(), "{}", run.stdout);
-
-    // The status API fails once (HTTP 502), then main's run is green: the
-    // wait goes on past the error and reuses it.
-    let stub = fresh_stub("m-retry");
-    std::fs::write(stub.join(format!("{m}.code")), "502").unwrap();
-    main_tests(&stub, &m, "state", "success");
-    std::fs::rename(
-        stub.join(format!("{m}.json")),
-        stub.join(format!("{m}.then.json")),
-    )
-    .unwrap();
-    let run = evidence(&snippet, &origin, 'm', &stub, 30, Some(TOKEN));
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (0, m.as_str()),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stderr.contains(&format!("{}=http-502", &m[..7])),
-        "{}",
-        run.stderr
-    );
-
-    // The token cannot read statuses: refused at once, naming the code.
-    let stub = fresh_stub("m-403");
-    std::fs::write(stub.join(format!("{m}.code")), "403").unwrap();
-    let run = evidence(&snippet, &origin, 'm', &stub, 30, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    assert!(
-        run.secs < 10 && run.stderr.contains("HTTP 403"),
-        "{}",
-        run.stderr
-    );
-
-    // No token: a usage error.
-    let stub = fresh_stub("no-token");
-    let run = evidence(&snippet, &origin, 'm', &stub, 30, None);
-    assert_eq!(run.code, 2, "{}", run.stderr);
-    assert!(run.stderr.contains("TOKEN is unset"), "{}", run.stderr);
-
-    let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
-}
 
 /// The comment that opens the job after `sign` in both templates.
 const AFTER_SIGN: &str = "\n  # Release, in either mode";
@@ -1168,156 +959,15 @@ fn note(origin: &Path, rev: &str, gates: &str) {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn an_rnd_release_waits_for_main_s_ci_main_js_note() {
-    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
-        return;
-    }
-    let snippet = between(&template("github"), "greengate release evidence");
-    let call = "gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" 2 1";
-    let stub = scratch("note-stub");
-
-    // No notes on origin yet: "not yet", a waiting line, then refused after
-    // the wait with what, why and next, each within 80 columns.
-    let (origin, _) = evidence_origin();
-    let run = evidence_call(&snippet, &origin, 'm', &stub, call, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    for want in [
-        "waiting for the ci-main-js note on tree",
-        "signed no ci-main-js note.",
-        "why: main's sign job failed, or ATTEST_SIGNING_KEY is unset.",
-        "next: set ATTEST_SIGNING_KEY if unset, re-run main's sign",
-        "  job, then this release; see",
-        "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence",
-    ] {
-        assert!(run.stderr.contains(want), "{want}: {}", run.stderr);
-    }
-    // The snippet's own lines (ASCII) fit 80 columns; git's are not ours.
-    let ours = ["waiting ", "main's ", "why: ", "next: ", "  job", "  https"];
-    assert!(
-        run.stderr
-            .lines()
-            .filter(|l| ours.iter().any(|p| l.starts_with(p)))
-            .all(|l| l.len() <= 80),
-        "a line wider than 80 columns: {}",
-        run.stderr
-    );
-    assert!(!run.stderr.contains("+U+"), "{}", run.stderr);
-
-    // A note on the tree that names other gates, or a longer name: refused
-    // on the first look (wait 0), saying the note names no ci-main-js.
-    let once = "gg_signed_note \"$(git rev-parse 'HEAD^{tree}')\" 0 1";
-    note(&origin, "t-m", "pre-push-typecheck ci-main-js2");
-    let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
-    assert_eq!(run.code, 1, "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("has a note, but it names no ci-main-js"),
-        "{}",
-        run.stderr
-    );
-
-    // The note names ci-main-js as a word: found on the first look.
-    note(&origin, "t-m", "pre-push-typecheck ci-main-js");
-    let run = evidence_call(&snippet, &origin, 'm', &stub, once, Some(TOKEN));
-    assert_eq!(run.code, 0, "{}", run.stderr);
-
-    // The pull request's head has the merge commit's tree: the same note.
-    let run = evidence_call(&snippet, &origin, 'p', &stub, once, Some(TOKEN));
-    assert_eq!(run.code, 0, "{}", run.stderr);
-
-    // Origin cannot be read: 3, with the reason and what to do.
-    let unreachable = format!(
-        "git remote set-url origin file://{}/gone && {once}",
-        origin.display()
-    );
-    let run = evidence_call(&snippet, &origin, 'm', &stub, &unreachable, Some(TOKEN));
-    assert_eq!(run.code, 3, "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("could not read refs/notes/greensummit from origin")
-            && run
-                .stderr
-                .contains("next: check the network and the job token"),
-        "{}",
-        run.stderr
-    );
-
-    // A missing or non-numeric argument: a usage error.
-    for bad in [
-        "gg_signed_note",
-        "gg_signed_note abc 2",
-        "gg_signed_note abc x 1",
-    ] {
-        let run = evidence_call(&snippet, &origin, 'm', &stub, bad, Some(TOKEN));
-        assert_eq!(run.code, 2, "{bad}: {}", run.stderr);
-        assert!(
-            run.stderr.contains("usage: gg_signed_note"),
-            "{}",
-            run.stderr
-        );
-    }
-
-    let _ = std::fs::remove_dir_all(&origin); // best-effort cleanup
-}
-
-/// The release's decision: only a verified `ci-main-js` element ships it.
-#[cfg(unix)]
-#[test]
-fn only_a_verified_ci_main_js_ships_the_release() {
-    if tool_absent("bash") {
-        return;
-    }
-    let snippet = between(&template("forgejo"), "greengate verified gate");
-    for (gates, code) in [
-        ("", 1),
-        ("[]", 1),
-        (r#"["ci-main-js2"]"#, 1),
-        (r#"["pre-push-typecheck"]"#, 1),
-        (r#"["pre-push-typecheck","ci-main-js"]"#, 0),
-    ] {
-        let mut cmd = Command::new("bash");
-        let out = cmd
-            .arg("-c")
-            .arg(format!(
-                "set -euo pipefail\n{snippet}gg_verified_gate \"$GATES\" abc1234\n"
-            ))
-            .env("GATES", gates)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(code), "{gates:?}: {stderr}");
-        if code == 1 {
-            assert!(
-                stderr.contains("no verified ci-main-js on linux for tree abc1234"),
-                "{stderr}"
-            );
-        }
-    }
-}
-
-/// The longest wait of an `evidence` job: the numbers its `gg_main_note`
-/// call or `note_wait=` assignments carry, and for the JS `rnd` path the
-/// status wait first (`gg_release_evidence <wait> <poll>`) and then the
-/// 900 s note wait.
+/// The longest wait of an `evidence` job: the wait its `gg_main_note` call
+/// carries.
 fn longest_wait(job: &str) -> u64 {
     let number = |s: &str| s.trim_matches('"').parse::<u64>().ok();
     let mut longest = 0;
-    let mut status = 0;
     for l in job.lines().map(str::trim) {
         if let Some(rest) = l.strip_prefix("gg_main_note ") {
             let w: Vec<&str> = rest.split_whitespace().collect();
             longest = longest.max(number(w[w.len() - 2]).unwrap_or(0));
-        } else if let Some(rest) = l.strip_prefix("note_wait=") {
-            longest =
-                longest.max(number(rest.split_whitespace().next().unwrap_or("")).unwrap_or(0));
-            if rest.starts_with("900") {
-                // the `rnd` leg: the status wait came first
-                longest = longest.max(900 + status);
-            }
-        } else if let Some(rest) = l.split("gg_release_evidence ").nth(1) {
-            status = number(rest.split_whitespace().next().unwrap_or("")).unwrap_or(0);
         }
     }
     longest
@@ -1337,18 +987,19 @@ fn assert_timeout_exceeds_wait(name: &str, job: &str) {
     );
 }
 
-/// The rust, go and python templates in a Maintenance (or any) repository:
+/// Every language's template, in either mode:
 /// a `v*` tag skips the suite job and runs `evidence`, main's push signs
 /// `ci-main-<lang>` in a job of its own, only after the suite job passed.
 #[test]
 fn a_tag_in_every_language_template_runs_evidence_not_the_suite() {
     for forge in ["github", "forgejo"] {
-        for lang in ["rust", "go", "python"] {
+        for lang in ["rust", "go", "python", "js"] {
             let text = template_of(forge, lang).replace("\r\n", "\n");
             let gate = format!("ci-main-{lang}");
+            let sign_needs = if lang == "js" { "[mode, js]" } else { lang };
             for want in [
                 "    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')\n".to_string(),
-                format!("  sign:\n    needs: {lang}\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"),
+                format!("  sign:\n    needs: {sign_needs}\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"),
                 "      contents: write # refs/notes/greensummit\n".to_string(),
                 format!("/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          key: ${{{{ secrets.ATTEST_SIGNING_KEY }}}}\n          gates: {gate}\n"),
                 "  evidence:\n    if: startsWith(github.ref, 'refs/tags/')\n".to_string(),
@@ -2199,7 +1850,12 @@ fn the_language_jobs_carry_the_mode_wiring() {
                 );
             }
             // A red suite signs nothing: `sign` needs the test job.
-            assert_eq!(jobs[2].needs, [lang], "{at}: sign");
+            let sign_needs: Vec<&str> = if lang == "js" {
+                vec!["mode", "js"]
+            } else {
+                vec![lang]
+            };
+            assert_eq!(jobs[2].needs, sign_needs, "{at}: sign");
             let test_job = &jobs[1].body;
             for want in [
                 "    permissions:\n      contents: read\n      statuses: write",
@@ -2235,7 +1891,10 @@ fn the_language_jobs_carry_the_mode_wiring() {
         let jobs = jobs_of(&js);
         let get = |name: &str| jobs.iter().find(|j| j.name == name).unwrap();
         assert_eq!(get("sign").needs, ["mode", "js"]);
-        assert_eq!(get("evidence").needs, ["mode"]);
+        assert!(
+            get("evidence").needs.is_empty(),
+            "no mode wait or status read"
+        );
         assert!(get("js").body.contains("failing tests js"));
         assert!(!js.contains("greengate red-main labels"));
     }

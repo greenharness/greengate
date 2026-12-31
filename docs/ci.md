@@ -99,8 +99,8 @@ laptop warns when it drifts from what CI runs.
 Parts of the templates are meant to be copied verbatim into your own
 workflows: the project-mode reader, the pull-request mode step, the
 `main-tests` labeller and the extractor of each language's failing test ids,
-the release evidence, the verified-gate decision and the `sign` job's last
-step. Each sits between two marker lines:
+the release's wait for main's signed note and its verified-gate decision, and
+the `sign` job's last step. Each sits between two marker lines:
 
 ```
 # >>> greengate pull-request mode (keep every copy identical)
@@ -117,20 +117,18 @@ greengate ci-snippets           # rewrites the differing bodies in place
 greengate ci-snippets --root ../other-repo
 ```
 
-The thirteen names are `failing tests go`, `failing tests js`, `failing tests
+The eleven names are `failing tests go`, `failing tests js`, `failing tests
 python`, `failing tests rust`, `main note`, `main verified`, `main-tests
-labels`, `project mode`, `pull-request mode`, `red-main labels`, `release
-evidence`, `sign evidence` and `verified gate`; `greengate ci-snippets --help`
+labels`, `project mode`, `pull-request mode`, `red-main labels` and `sign
+evidence`; `greengate ci-snippets --help`
 lists them, one per line. Every template carries `project mode`, `pull-request
 mode`, `main-tests labels`, its language's extractor and `sign evidence`, which
 reads its gate from the step's `GATE` variable (`ci-main-js`, `ci-main-rust`,
-…), so the body is identical in every family. The Rust, Go and Python templates
+…), so the body is identical in every family. All four languages' templates
 add `main note` and `main verified`, the wait for main's signed note and its
-decision; the JS templates add `release evidence` and `verified gate`, the same
-for a release that also reads main's status in `rnd`.
-In the Rust, Go and Python wait, a read of origin that fails is polled again
-like a missing note; the step refuses the tag for it only when the last poll of
-the wait could not read origin.
+decision, one copy of the shell for every language and both modes. A read of
+origin that fails is polled again like a missing note; the step refuses the tag
+for it only when the last poll of the wait could not read origin.
 `red-main labels` is deprecated: no template marks it any more, it stays
 embedded so a copy that already carries it keeps matching, and it is removed
 after ticket-vision migrates (t05). A name this greengate does not know is warned
@@ -209,30 +207,21 @@ the `mode` job and moves the proof to main:
   for main's tree with the CI key (see [Signing main's
   evidence](#signing-mains-evidence)); a red main signs nothing.
 - **A `v*` tag** re-runs no test (`release.prerequisite-evidence`, ADR-0041).
-  In the Rust, Go and Python templates the `evidence` job waits for the signed
-  note alone, in either mode (see [A release in
-  `maintenance`](#a-release-in-maintenance)). In the JS templates the `js` job
-  is skipped, and the `evidence` job fetches main's
-  last 50 commits and looks, on main's first-parent line, for a commit with
-  the tagged tree whose `greensummit/main-tests` status is `success`. A
-  merge commit shares its tree with the pull request's head, so a tag on
-  either finds it. Found: it prints `release reuses main's evidence for
-  tree <tree>` and the commit's full sha. Otherwise it waits for main's run,
-  one line per 30 s poll, up to 30 minutes, then refuses. It refuses at once
-  when main failed on that tree, when the only commit is `[skip ci]` (main's
-  CI never runs on it), when the tree is not on main, or when the token gets
-  HTTP 401, 403 or 404. A version bump committed just before the tag is a
-  new tree, so the release waits for main's run on it. The status only
-  says when to stop waiting: the job then waits up to 15 minutes for the
-  `sign` job's note naming `ci-main-js` on the tree (one line per 30 s
-  poll), and greensummit verifies it, signed by `ci@main` on linux, against
-  the tagged tree's `allowed_signers`. No verified note, no release
-  (ADR-0087: a skip stands only on a verified attestation). The log then
+  In every language's template the `js`, `rust`, `go` or `python` job is
+  skipped and the `evidence` job waits for the signed note alone, in either
+  mode, one line per 30 s poll, up to 45 minutes, then refuses (see [A release
+  in `maintenance`](#a-release-in-maintenance)). greensummit then verifies the
+  note, signed by `ci@main` on linux, against the tagged tree's
+  `allowed_signers`. No verified note, no release (ADR-0087: a skip stands
+  only on a verified attestation). A version bump committed just before the
+  tag is a new tree, so the release waits for main's run on it. The log
   reads `release reuses main's evidence for tree <tree>` and `ci-main-js
-  signed by ci@main; greensummit/main-tests success on <sha>`. The job holds
-  a runner while it waits (`timeout-minutes: 50`), so the pool needs a
-  second slot for main's run. `audit` still runs, blocking. A job you add
-  to publish what ships needs `evidence`.
+  signed by ci@main; no test job runs`. The `greensummit/main-tests` status
+  is not read: main signs the note only after its run passed, so the status
+  adds no evidence. The job holds a runner while it waits
+  (`timeout-minutes: 50`), so the pool needs a second slot for main's run.
+  `audit` still runs, blocking. A job you add to publish what ships needs
+  `evidence`.
 
 The context a branch rule requires in `rnd` is `greensummit/push-gate`, the
 status the `mode` job posts: the jobs it skips never report, so a rule that
@@ -308,22 +297,16 @@ labelling script and the release-evidence snippet sit between `# >>>` and
 ADR-0094 has a release reuse main's evidence for the exact tree in both
 modes, so the release path above is not `rnd`'s alone:
 
-- **JS.** In `maintenance` (or with no `set mode`) a pull request and main
-  run everything, as before. After a green main the `sign` job signs
-  `ci-main-js`, and a `v*` tag skips the `js` job and runs `evidence`, which
-  waits up to 45 minutes for that note and ships only when greensummit
-  verifies it. `maintenance` posts no `greensummit/main-tests` and the
-  evidence job does not read it: the signed note is the evidence.
-- **Rust, Go and Python.** A release reads no mode: `evidence` needs only
-  the signed note. Main's
-  push signs `ci-main-rust`, `ci-main-go` or `ci-main-python` after the suite
-  job passed; a `v*` tag skips the suite and runs `evidence`, which waits up
-  to 45 minutes for the note on the tagged tree and refuses when there is
-  none (a red main, a `[skip ci]` commit, a tree not merged to main, a
-  pending main run superseded by a newer push, no `ATTEST_SIGNING_KEY`).
-  `audit` still runs on a tag, blocking.
+- **Every language.** A release reads no mode: `evidence` needs only the
+  signed note. Main's push signs `ci-main-js`, `ci-main-rust`, `ci-main-go`
+  or `ci-main-python` after the suite job passed; a `v*` tag skips the suite
+  and runs `evidence`, which waits up to 45 minutes for the note on the tagged
+  tree and refuses when there is none (a red main, a `[skip ci]` commit, a
+  tree not merged to main, a pending main run superseded by a newer push, no
+  `ATTEST_SIGNING_KEY`). `audit` still runs on a tag, blocking. `maintenance`
+  posts no `greensummit/main-tests`; `rnd` posts it, and no release reads it.
 
-Both need the CI key of [Signing main's evidence](#signing-mains-evidence):
+These need the CI key of [Signing main's evidence](#signing-mains-evidence):
 without it main goes red and the release refuses, rather than re-running the
 suite.
 
