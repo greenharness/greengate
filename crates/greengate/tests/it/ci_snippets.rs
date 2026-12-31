@@ -82,31 +82,31 @@ fn read(r: &Repo, rel: &str) -> Vec<u8> {
 #[test]
 fn check_exits_1_naming_the_file_the_line_and_the_block() {
     let r = Repo::new();
-    r.write(WORKFLOW, &stale("verified gate"));
+    r.write(WORKFLOW, &stale("main verified"));
     let run = ci(&r, &["--check"]);
     assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(
         run.stderr.contains(&format!(
-            "{WORKFLOW}:6: verified gate differs from greengate {}: run greengate ci-snippets",
+            "{WORKFLOW}:6: main verified differs from greengate {}: run greengate ci-snippets",
             env!("CARGO_PKG_VERSION")
         )),
         "{}",
         run.stderr
     );
     assert_eq!(run.stdout, "", "no summary while a block differs");
-    assert_eq!(read(&r, WORKFLOW), stale("verified gate").as_bytes());
+    assert_eq!(read(&r, WORKFLOW), stale("main verified").as_bytes());
 }
 
 #[test]
 fn a_rewrite_then_check_exits_0() {
     let r = Repo::new();
-    r.write(WORKFLOW, &stale("verified gate"));
+    r.write(WORKFLOW, &stale("main verified"));
     let rewrite = ci(&r, &[]);
     assert_eq!(rewrite.code, 0, "{}", rewrite.stderr);
     assert_eq!(
         rewrite.stdout,
         format!(
-            "{WORKFLOW}: rewrote verified gate\n\
+            "{WORKFLOW}: rewrote main verified\n\
              ci-snippets: 1 block(s) in 1 file(s) match greengate {}\n",
             env!("CARGO_PKG_VERSION")
         )
@@ -126,11 +126,11 @@ fn a_rewrite_then_check_exits_0() {
 #[test]
 fn a_rewrite_changes_only_the_body_bytes() {
     let r = Repo::new();
-    r.write(WORKFLOW, &stale("verified gate"));
+    r.write(WORKFLOW, &stale("main verified"));
     assert_eq!(ci(&r, &[]).code, 0);
     let expected = format!(
-        "{HEADER}{INDENT}{OPEN}verified gate{OPEN_END}\n{}{INDENT}{CLOSE}verified gate\n",
-        current("verified gate", "\n")
+        "{HEADER}{INDENT}{OPEN}main verified{OPEN_END}\n{}{INDENT}{CLOSE}main verified\n",
+        current("main verified", "\n")
     );
     assert_eq!(read(&r, WORKFLOW), expected.as_bytes());
 }
@@ -138,7 +138,7 @@ fn a_rewrite_changes_only_the_body_bytes() {
 #[test]
 fn an_unpaired_marker_exits_3_and_no_file_changes() {
     let r = Repo::new();
-    let differing = stale("verified gate");
+    let differing = stale("main verified");
     let unpaired = format!("{HEADER}{INDENT}{OPEN}project mode{OPEN_END}\n{INDENT}echo x\n");
     r.write(".github/workflows/a.yaml", &differing);
     r.write(".forgejo/workflows/b.yaml", &unpaired);
@@ -239,7 +239,7 @@ fn a_file_that_is_not_utf8_is_skipped_and_counted() {
     let r = Repo::new();
     r.write(
         WORKFLOW,
-        &format!("{HEADER}{}", current_block("verified gate")),
+        &format!("{HEADER}{}", current_block("main verified")),
     );
     r.write(".github/workflows/bin.yaml", "");
     std::fs::write(
@@ -271,7 +271,7 @@ fn crlf_files_match_and_are_rewritten_with_crlf() {
     // A CRLF copy of the current body matches: the `\r` is trailing whitespace.
     let same = format!(
         "{crlf_header}{}",
-        current_block("verified gate").replace('\n', "\r\n")
+        current_block("main verified").replace('\n', "\r\n")
     );
     r.write(WORKFLOW, &same);
     assert_eq!(ci(&r, &["--check"]).code, 0);
@@ -279,13 +279,13 @@ fn crlf_files_match_and_are_rewritten_with_crlf() {
 
     let old = format!(
         "{crlf_header}{}",
-        block("verified gate", &["echo stale"], "\r\n")
+        block("main verified", &["echo stale"], "\r\n")
     );
     r.write(WORKFLOW, &old);
     assert_eq!(ci(&r, &[]).code, 0);
     let expected = format!(
-        "{crlf_header}{INDENT}{OPEN}verified gate{OPEN_END}\r\n{}{INDENT}{CLOSE}verified gate\r\n",
-        current("verified gate", "\r\n")
+        "{crlf_header}{INDENT}{OPEN}main verified{OPEN_END}\r\n{}{INDENT}{CLOSE}main verified\r\n",
+        current("main verified", "\r\n")
     );
     assert_eq!(read(&r, WORKFLOW), expected.as_bytes());
 }
@@ -293,7 +293,7 @@ fn crlf_files_match_and_are_rewritten_with_crlf() {
 #[test]
 fn whitespace_only_lines_are_replaced_and_a_missing_final_newline_is_kept() {
     let r = Repo::new();
-    let name = "verified gate";
+    let name = "main verified";
     // Whitespace-only lines inside the stale body, and no final newline.
     let old = format!(
         "{HEADER}{INDENT}{OPEN}{name}{OPEN_END}\n{INDENT}echo a\n{INDENT}  \n\t\n{INDENT}echo b\n{INDENT}{CLOSE}{name}"
@@ -314,11 +314,11 @@ fn whitespace_only_lines_are_replaced_and_a_missing_final_newline_is_kept() {
 fn tab_indented_blocks_are_rewritten_at_the_opening_markers_tab() {
     let r = Repo::new();
     let old =
-        format!("a:\n\t{OPEN}verified gate{OPEN_END}\n\t\techo stale\n\t{CLOSE}verified gate\n");
+        format!("a:\n\t{OPEN}main verified{OPEN_END}\n\t\techo stale\n\t{CLOSE}main verified\n");
     r.write(WORKFLOW, &old);
     assert_eq!(ci(&r, &[]).code, 0);
     let text = String::from_utf8(read(&r, WORKFLOW)).unwrap();
-    assert!(text.contains("\n\tgg_verified_gate() {"), "{text}");
+    assert!(text.contains("\n\tgg_main_verified() {"), "{text}");
     assert!(!text.contains("echo stale"));
     assert_eq!(ci(&r, &["--check"]).code, 0);
 }
@@ -439,7 +439,7 @@ fn the_sign_evidence_block_reports_the_signature_when_gate_is_set() {
 #[test]
 fn root_names_another_repository() {
     let r = Repo::new();
-    r.write(WORKFLOW, &stale("verified gate"));
+    r.write(WORKFLOW, &stale("main verified"));
     let mut cmd = common::amont_cmd();
     cmd.args(["ci-snippets", "--check", "--root"]).arg(&r.dir);
     let out = cmd.output().unwrap();
@@ -488,8 +488,8 @@ fn a_usage_error_exits_2_with_the_usage_on_stderr() {
 fn a_write_failure_names_the_files_already_written_and_exits_3() {
     use std::os::unix::fs::PermissionsExt;
     let r = Repo::new();
-    r.write(".github/workflows/a.yaml", &stale("verified gate"));
-    r.write(WORKFLOW, &stale("verified gate"));
+    r.write(".github/workflows/a.yaml", &stale("main verified"));
+    r.write(WORKFLOW, &stale("main verified"));
     let locked = r.path(".forgejo/workflows");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
     let probe = locked.join("probe");
@@ -512,7 +512,7 @@ fn a_write_failure_names_the_files_already_written_and_exits_3() {
         "{}",
         run.stderr
     );
-    assert_eq!(read(&r, WORKFLOW), stale("verified gate").as_bytes());
+    assert_eq!(read(&r, WORKFLOW), stale("main verified").as_bytes());
 }
 
 #[test]
@@ -520,12 +520,12 @@ fn the_check_is_listed_and_warns_without_blocking() {
     let r = Repo::new();
     let list = r.run(&["list"]);
     assert!(list.says("ci-snippets"), "{}", list.output());
-    r.stage(WORKFLOW, &stale("verified gate"));
+    r.stage(WORKFLOW, &stale("main verified"));
     let run = r.run(&["run", "pre-commit-ci-snippets"]);
     assert!(run.passed(), "a warning must not block: {}", run.output());
     assert!(
         run.says(&format!(
-            "{WORKFLOW}:6: verified gate differs from greengate"
+            "{WORKFLOW}:6: main verified differs from greengate"
         )),
         "{}",
         run.output()
@@ -535,13 +535,13 @@ fn the_check_is_listed_and_warns_without_blocking() {
         "{}",
         run.output()
     );
-    assert_eq!(read(&r, WORKFLOW), stale("verified gate").as_bytes());
+    assert_eq!(read(&r, WORKFLOW), stale("main verified").as_bytes());
 }
 
 #[test]
 fn a_severity_line_makes_a_drifted_copy_block() {
     let r = Repo::new();
-    r.stage(WORKFLOW, &stale("verified gate"));
+    r.stage(WORKFLOW, &stale("main verified"));
     r.git(&[
         "config",
         "greengate.severity.pre-commit-ci-snippets",
@@ -551,7 +551,7 @@ fn a_severity_line_makes_a_drifted_copy_block() {
     assert!(!run.passed(), "block must refuse: {}", run.output());
     assert!(
         run.says(&format!(
-            "{WORKFLOW}:6: verified gate differs from greengate"
+            "{WORKFLOW}:6: main verified differs from greengate"
         )),
         "{}",
         run.output()
@@ -564,7 +564,7 @@ fn a_severity_line_makes_a_drifted_copy_block() {
     // As a commit calls it.
     let hook = r.hook("pre-commit-ci-snippets", &[]);
     assert!(!hook.passed(), "the hook must refuse: {}", hook.output());
-    r.stage(WORKFLOW, &current_block("verified gate"));
+    r.stage(WORKFLOW, &current_block("main verified"));
     let run = r.run(&["run", "pre-commit-ci-snippets"]);
     assert!(run.passed(), "a matching copy passes: {}", run.output());
 }
@@ -572,10 +572,10 @@ fn a_severity_line_makes_a_drifted_copy_block() {
 #[test]
 fn under_block_a_copy_left_alone_still_blocks() {
     let r = Repo::new();
-    r.stage(WORKFLOW, &stale("verified gate"));
+    r.stage(WORKFLOW, &stale("main verified"));
     r.write(
         WORKFLOW,
-        &format!("{}# the user's own edit\n", stale("verified gate")),
+        &format!("{}# the user's own edit\n", stale("main verified")),
     );
     r.git(&["config", "greengate.fix", "true"]);
     r.git(&[
@@ -617,7 +617,7 @@ fn an_unpaired_marker_warns_once_and_passes() {
 #[test]
 fn with_fixing_on_the_file_is_rewritten_and_restaged() {
     let r = Repo::new();
-    r.stage(WORKFLOW, &stale("verified gate"));
+    r.stage(WORKFLOW, &stale("main verified"));
     r.git(&["config", "greengate.fix", "true"]);
     let run = r.run(&["run", "pre-commit-ci-snippets"]);
     assert!(run.passed(), "{}", run.output());
@@ -632,8 +632,8 @@ fn with_fixing_on_the_file_is_rewritten_and_restaged() {
 #[test]
 fn with_fixing_on_a_file_with_unstaged_changes_is_left_alone() {
     let r = Repo::new();
-    r.stage(WORKFLOW, &stale("verified gate"));
-    let unstaged = format!("{}# the user's own edit\n", stale("verified gate"));
+    r.stage(WORKFLOW, &stale("main verified"));
+    let unstaged = format!("{}# the user's own edit\n", stale("main verified"));
     r.write(WORKFLOW, &unstaged);
     r.git(&["config", "greengate.fix", "true"]);
     // As the shim calls it: the dispatcher's index-fidelity hold, which parks
@@ -649,7 +649,7 @@ fn with_fixing_on_a_file_with_unstaged_changes_is_left_alone() {
     let staged = r.git(&["show", &format!(":{WORKFLOW}")]);
     assert_eq!(
         staged.stdout,
-        stale("verified gate").as_bytes(),
+        stale("main verified").as_bytes(),
         "nothing was staged"
     );
 }
@@ -657,14 +657,14 @@ fn with_fixing_on_a_file_with_unstaged_changes_is_left_alone() {
 #[test]
 fn with_fixing_on_an_untracked_file_is_left_alone() {
     let r = Repo::new();
-    r.write(WORKFLOW, &stale("verified gate"));
+    r.write(WORKFLOW, &stale("main verified"));
     r.git(&["config", "greengate.fix", "true"]);
     let run = r.hook("pre-commit-ci-snippets", &[]);
     assert!(run.passed(), "{}", run.output());
     assert!(run.says("is not tracked by git"), "{}", run.output());
     assert_eq!(
         read(&r, WORKFLOW),
-        stale("verified gate").as_bytes(),
+        stale("main verified").as_bytes(),
         "the file is untouched"
     );
     let staged = r.git(&["diff", "--cached", "--name-only"]);
@@ -704,7 +704,7 @@ fn a_root_that_is_a_flag_or_not_a_directory_exits_2() {
 #[test]
 fn a_symlinked_workflow_is_rewritten_through_its_link() {
     let r = Repo::new();
-    r.write("shared/ci.yaml", &stale("verified gate"));
+    r.write("shared/ci.yaml", &stale("main verified"));
     std::fs::create_dir_all(r.path(".forgejo/workflows")).unwrap();
     std::os::unix::fs::symlink(r.path("shared/ci.yaml"), r.path(WORKFLOW)).unwrap();
     let run = ci(&r, &[]);
@@ -719,6 +719,6 @@ fn a_symlinked_workflow_is_rewritten_through_its_link() {
     assert_eq!(ci(&r, &["--check"]).code, 0);
     assert_ne!(
         read(&r, "shared/ci.yaml"),
-        stale("verified gate").as_bytes()
+        stale("main verified").as_bytes()
     );
 }

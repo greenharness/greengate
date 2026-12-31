@@ -38,7 +38,7 @@ pub struct Snippet {
 /// `red-main labels` is deprecated: no template marks it, and it stays here
 /// so a copy that already carries it still matches (removed after
 /// ticket-vision moves to `main-tests labels`).
-pub const SNIPPETS: [Snippet; 13] = [
+pub const SNIPPETS: [Snippet; 11] = [
     Snippet {
         name: "failing tests go",
         body: include_str!("../templates/ci-snippets/failing-tests-go.txt"),
@@ -80,16 +80,8 @@ pub const SNIPPETS: [Snippet; 13] = [
         body: include_str!("../templates/ci-snippets/red-main-labels.txt"),
     },
     Snippet {
-        name: "release evidence",
-        body: include_str!("../templates/ci-snippets/release-evidence.txt"),
-    },
-    Snippet {
         name: "sign evidence",
         body: include_str!("../templates/ci-snippets/sign-evidence.txt"),
-    },
-    Snippet {
-        name: "verified gate",
-        body: include_str!("../templates/ci-snippets/verified-gate.txt"),
     },
 ];
 
@@ -721,12 +713,12 @@ mod tests {
 
     #[test]
     fn an_unpaired_opening_marker_is_named_by_its_own_line() {
-        let text = format!("a\n  {OPEN_PREFIX}verified gate{OPEN_SUFFIX}\nb\n");
+        let text = format!("a\n  {OPEN_PREFIX}main verified{OPEN_SUFFIX}\nb\n");
         let got = inspect(&text, ".github").unwrap_err();
         assert_eq!(
             got,
             Unpaired {
-                name: "verified gate".into(),
+                name: "main verified".into(),
                 line: 2
             }
         );
@@ -740,7 +732,7 @@ mod tests {
 
     #[test]
     fn a_closing_marker_of_another_name_leaves_the_opening_unpaired() {
-        let text = format!("{OPEN_PREFIX}project mode{OPEN_SUFFIX}\n{CLOSE_PREFIX}verified gate\n");
+        let text = format!("{OPEN_PREFIX}project mode{OPEN_SUFFIX}\n{CLOSE_PREFIX}main verified\n");
         let got = inspect(&text, ".github").unwrap_err();
         assert_eq!((got.name.as_str(), got.line), ("project mode", 1));
     }
@@ -769,12 +761,12 @@ mod tests {
     #[test]
     fn a_differing_block_is_rewritten_at_the_marker_indent_and_line_ending() {
         let text = format!(
-            "\t{OPEN_PREFIX}verified gate{OPEN_SUFFIX}\r\n\told\r\n\t{CLOSE_PREFIX}verified gate\r\n"
+            "\t{OPEN_PREFIX}main verified{OPEN_SUFFIX}\r\n\told\r\n\t{CLOSE_PREFIX}main verified\r\n"
         );
         let got = inspect(&text, ".github").unwrap();
         assert!(got.found[0].status.is_differs());
         assert!(got.rewritten.lines().all(|l| !l.ends_with(' ')));
-        assert!(got.rewritten.contains("\r\n\tgg_verified_gate() {"));
+        assert!(got.rewritten.contains("\r\n\tgg_main_verified() {"));
         assert!(
             !got.rewritten.contains("\r\n\r\n"),
             "the snippet has no blank line, so none is written"
