@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f456-greengate-land-tag-test-comment-and-plan
 repos: [greengate]
 adrs: []
@@ -57,10 +57,21 @@ refuses a push from there, so the comment names both.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate/tests/it/push_gates.rs` (comment);
+- [x] Phase 1 — `crates/greengate/tests/it/push_gates.rs` (comment);
   `docs/plans/2026-12-20-tag-audit-refuses-foreign-checkout.md`: name
   `push_gates.rs` in its Phase 1, say the test change in its Result, and set
   `status: done`, since its one phase merged as greengate#783. The same PR ticks this phase and sets this plan to `status: done`.
+
+## Result
+
+- `cargo test -p greengate --test it land_tag_lands_a_clean_tag` on the reviewed tree: exit 0, `1 passed; 0 failed; 1144 filtered out`; `cargo fmt --check` exit 0.
+- The 12-20 plan read after the edit: `status: done`, `push_gates.rs` in Phase 1, the test change in Result.
+- `git diff -U0 origin/main..HEAD -- crates`: comment lines of `push_gates.rs` only.
+
+## Implementation review
+
+- implementation-review: approve-with-changes, then Delta: ambiguous comment fixed, plan closed here. 66k 21 s, 17k 15 s.
+- backend: approve. 38k, 14 s. lang:rust: approve. 32k, 7 s.
 
 ## Full reviews (reference)
 
