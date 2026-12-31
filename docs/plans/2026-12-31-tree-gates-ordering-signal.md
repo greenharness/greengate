@@ -88,7 +88,8 @@ Per phase: what is driven → what should be observed → what was observed.
   beside 12 `yes` burners, load 95 to 414 → failures → cover test 1: 24 of 24,
   unmeasured cover: 21 of 24, slow gate: 8 of 24 (pid file missing).
 - Phase 1, same stress (`yes` burners raised from 12 to 60 to reach the
-  baseline's load), final tree `0bfd1cd6c`, 24 module runs, load 117 to 350
+  baseline's load), tree `0bfd1cd6c` (before the `ps` stderr assertion), 24
+  module runs, load 117 to 350
   → each of the three: 0 failures → 0 of 24, 0 of 24, 0 of 24.
 - Phase 1, `sleep 8` before the pid write in `gate.sh` → both cover tests
   still pass → 2 passed.
@@ -107,10 +108,13 @@ state was not captured in the failing run itself. With the old `kill -0`
 assertion, 392 runs of the test alone and 48 module runs did not reproduce
 it.
 
+- Head `e6118af32` (with the `ps` stderr assertion), `tree_gates::` once
+  → all pass → 23 passed.
+
 ## Implementation review
 
 - implementation-review (opus): approve-with-changes twice; plan closed, assert added, load numbers fixed. 110k + 63k, 71 s + 68 s.
-- backend (sonnet): approve-with-changes twice; fixed all but `deliberate: 60 s bound never reached in 120 loaded module runs`. 69k + 15k, 80 s + 13 s.
+- backend (sonnet): approve-with-changes twice; fixed all but `deliberate: 60 s bound never reached in 144 loaded module runs`. 69k + 15k, 80 s + 13 s.
 - lang:rust (sonnet): approve-with-changes twice; no-op call deleted, `ps` errors now fail. 48k + 15k, 23 s + 13 s.
 - unix (sonnet): approve. 55k, 39 s.
 
