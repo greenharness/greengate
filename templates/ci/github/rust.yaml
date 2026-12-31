@@ -267,7 +267,7 @@ jobs:
           mkdir -p .ci
           if [ "$COVERED" = true ]; then
             # An empty log: no test failed, so the labeller reads main green.
-            echo "no test run: ci@main signed ci-main-rust for this tree"
+            echo "no test run: ci@main signed ci-main-rust for this tree" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
             : > .ci/test.log
           else
             CARGO_TERM_COLOR=never cargo test --workspace --all-features --no-fail-fast 2>&1 | tee .ci/test.log

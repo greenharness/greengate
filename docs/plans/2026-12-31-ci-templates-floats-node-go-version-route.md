@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f495-greengate-forgejo-rust-and-runner-floats
 repos: [greengate]
 adrs: [ADR-0041, ADR-0094, ADR-0110]
@@ -184,6 +184,8 @@ Results (2026-12-31, after the rebase onto origin/main 8a95e1c37):
   subdirectory tests are in `ci_templates.rs`; the relais worker reverted
   one `ubuntu-latest`, one `node:24` and `go-version-file: go.mod` by hand
   and saw the three new tests fail.
+- `grep -rnE -B1 'ubuntu-latest|:latest|python:3\.12$|python-version: "3\.12"' templates/ci`:
+  14 matches (no `ubuntu-latest`), each directly under a `# float:` line.
 - Tree-parity on the GitHub Go template reports one finding, on the root
   `go test ./... # pre-push-go-test` line; the same line reports it on
   origin/main, and the test pins exactly that one.

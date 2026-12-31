@@ -3189,6 +3189,13 @@ fn the_github_rust_template_reads_main_s_signature_as_ci_at_main() {
     let reads = "contains(fromJSON(steps.attest-main.outputs.gates || '[]'), 'ci-main-rust')";
     assert!(text.contains(&format!("&& !{reads} }}}}\n")), "cargo test");
     assert!(text.contains(&format!("          COVERED: ${{{{ {reads} }}}}\n")));
+    // Outside rnd main a covered tree says why `cargo test` did not run.
+    assert!(
+        text.contains(&format!(
+            "      - name: why cargo test did not run\n        if: ${{{{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && {reads} }}}}\n        shell: bash\n        run: |\n          echo \"cargo test not run: ci@main signed ci-main-rust for this tree\" | tee -a \"${{GITHUB_STEP_SUMMARY:-/dev/null}}\"\n"
+        )),
+        "why cargo test did not run"
+    );
 }
 
 #[cfg(unix)]
