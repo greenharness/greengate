@@ -563,7 +563,7 @@ jobs:
               echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
               ;;
             *)
-              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse"
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse" >&2
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
               echo "  .github/allowed_signers, then re-run this job; see" >&2
               echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
@@ -599,11 +599,12 @@ jobs:
           # runs no test. gg_main_note waits for a note on the tree whose `gates` line
           # names the gate as a whole word. Unverified: it only says when to stop
           # waiting; the verify step decides. Returns 0 found; 1 none after the wait
-          # (what, why, next on stderr); 2 usage (a poll below 1 too); 3 the last poll of
-          # the wait could not read origin (a missing ref is "not yet"). A failed read is
-          # polled again, like a missing note, until the wait ends.
+          # (what, why, next on stderr); 2 usage (a poll below 1 too); 3 the last poll
+          # of the wait could not read origin (a missing ref is "not yet"). A failed
+          # read is polled again, like a missing note, until the wait ends. A wait is
+          # printed in minutes, and the waiting line at most every 5 minutes.
           gg_main_note() { # <gate> <tree> <wait-s> <poll-s>
-            local gate=${1:-} tree=${2:-} start now rc note err said=
+            local gate=${1:-} tree=${2:-} start now rc note err said= named= told=
             case "${3:-}:${4:-}" in
               *[!0-9:]* | :* | *:) tree= ;;
             esac
@@ -631,9 +632,12 @@ jobs:
                       err=$note rc=128
                     elif printf '%s\n' "$note" | awk -v g="$gate" '$1 == "gates" { for (i = 2; i <= NF; i++) if ($i == g) f = 1 } END { exit !f }'; then
                       return 0
-                    elif [ -z "$said" ]; then
-                      echo "evidence: tree ${tree:0:7} has a note, but it names no $gate" >&2
-                      said=1
+                    else
+                      named=$(printf '%s\n' "$note" | awk '$1 == "gates" { $1 = ""; printf "%s", $0 }')
+                      if [ -z "$said" ]; then
+                        echo "evidence: tree ${tree:0:7} has a note, but it names no $gate" >&2
+                        said=1
+                      fi
                     fi
                     ;;
                   1) rc=0 ;; # no note on the tree yet
@@ -653,7 +657,12 @@ jobs:
                   echo "evidence: next: check the network and the job token, then re-run this release" >&2
                   return 3
                 fi
-                echo "evidence: no $gate note for tree ${tree:0:7} after $((now - start))s." >&2
+                if [ -n "$said" ]; then
+                  echo "evidence: a note exists for tree ${tree:0:7} but names no $gate" >&2
+                  echo "  (after $(((now - start) / 60)) min). It names:${named:- no gate}" >&2
+                else
+                  echo "evidence: no $gate note for tree ${tree:0:7} after $(((now - start) / 60)) min." >&2
+                fi
                 echo "evidence: why: main's CI never passed this tree (red, [skip ci]," >&2
                 echo "  not merged), or its sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
                 echo "evidence: next: fix main and tag the new merge commit, or set the" >&2
@@ -663,10 +672,11 @@ jobs:
                 return 1
               fi
               if [ "$rc" != 0 ]; then
-                echo "evidence: could not read origin's notes ($((now - start))/$3 s), retrying:" >&2
+                echo "evidence: could not read origin's notes ($(((now - start) / 60))/$(($3 / 60)) min), retrying:" >&2
                 printf '%s\n' "$err" >&2
-              else
-                echo "evidence: waiting for the $gate note on tree ${tree:0:7} ($((now - start))/$3 s)" >&2
+              elif [ -z "$told" ] || [ $((now - told)) -ge 300 ]; then
+                echo "evidence: waiting for the $gate note on tree ${tree:0:7} ($(((now - start) / 60))/$(($3 / 60)) min)" >&2
+                told=$now
               fi
               sleep "$4"
             done

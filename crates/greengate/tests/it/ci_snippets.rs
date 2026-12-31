@@ -430,10 +430,11 @@ fn the_sign_evidence_block_reports_the_signature_when_gate_is_set() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stdout.contains("::error::ci-main-rust not signed"),
-        "{stdout}"
+        stderr.contains("::error::ci-main-rust not signed"),
+        "{stderr}"
     );
     assert!(stderr.contains("next: "), "{stderr}");
+    assert_eq!(stdout, "", "the refusal goes to stderr");
 }
 
 #[test]

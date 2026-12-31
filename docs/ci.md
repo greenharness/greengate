@@ -209,7 +209,7 @@ the `mode` job and moves the proof to main:
 - **A `v*` tag** re-runs no test (`release.prerequisite-evidence`, ADR-0041).
   In every language's template the `js`, `rust`, `go` or `python` job is
   skipped and the `evidence` job waits for the signed note alone, in either
-  mode, one line per 30 s poll, up to 45 minutes, then refuses (see [A release
+  mode, polled every 30 s, a waiting line at most every 5 minutes, up to 45 minutes, then refuses (see [A release
   in `maintenance`](#a-release-in-maintenance)). greensummit then verifies the
   note, signed by `ci@main` on linux, against the tagged tree's
   `allowed_signers`. No verified note, no release (ADR-0087: a skip stands
