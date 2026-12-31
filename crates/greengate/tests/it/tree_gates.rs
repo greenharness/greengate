@@ -163,7 +163,7 @@ fn covered_repo() -> Repo {
     );
     let mut suite = await_in_check(
         "[ -s .git/gate.pid ] && ! kill -0 \"$(cat .git/gate.pid)\" 2>/dev/null",
-        "the gate in .git/gate.pid to start and exit",
+        "the gate to start and exit (was slowish skipped?)",
     );
     suite.push_str(&format!("rm .git/gate.pid\nsleep {}\n", common::secs(6.0)));
     r.stage("suite.sh", &suite);
@@ -693,6 +693,7 @@ fn an_unmeasured_covering_check_counts_as_cover() {
     r.stage("notes.md", "n\n");
     let (ok, out) = commit(&r, "docs: n");
     assert!(ok, "{out}");
+    assert!(stamped(&r, "HEAD").contains("tree:slowish"), "{out}");
     r.git(&["config", "greengate.treeLintSlack", "1"]);
     forget_gate_pid(&r);
     // Now a covered commit, the suite never measured before.
@@ -729,7 +730,6 @@ fn a_gate_runs_behind_a_long_check_and_is_skipped_when_nothing_covers_it() {
     let (ok, out) = commit(&r, "docs: n");
     assert!(ok, "{out}");
     assert!(out.contains("    slowish — skipped: needs ~"), "{out}");
-    forget_gate_pid(&r);
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "a skipped gate cost time: {:?}",
