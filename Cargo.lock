@@ -472,9 +472,9 @@ version = "6.28.0"
 
 [[package]]
 name = "greensummit"
-version = "2.0.0"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8de87b50568ea9a55f7497bb0b7b99aad3b8bf291b88cb2524e887837f03bccb"
+checksum = "528c85ec86adb43f42d2b2b9323294356895f8831a37f9ea097d920804ad328a"
 
 [[package]]
 name = "hashbrown"

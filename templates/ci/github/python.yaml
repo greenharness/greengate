@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   mode:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -124,7 +124,7 @@ jobs:
           # <<< greengate pull-request mode
       - id: pushgate
         if: steps.mode.outputs.full == 'false'
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           platform: any # the push gate ran on the laptop; any platform proves it ran
       - name: greensummit/push-gate
@@ -138,8 +138,10 @@ jobs:
         run: |
           set -euo pipefail
           # amont signs the note only once every pre-push block gate passed on
-          # this tree, so one verified gate means the whole push gate ran.
-          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+          # this tree, so one verified gate means the whole push gate ran. A
+          # `ci-main-*` gate is main's own signature (the `sign` job) and says
+          # nothing about the laptop's push gate, so it does not count.
+          if printf '%s' "$GATES" | grep -o '"[^"]*"' | grep -qv '^"ci-main-'; then
             state=success desc="push gate verified on this tree"
           else
             state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
@@ -170,7 +172,7 @@ jobs:
     concurrency:
       group: python-${{ github.ref }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -199,9 +201,10 @@ jobs:
       # verify.sh lives if you would rather inline the shell than depend on an
       # action.
       - id: attest
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
+          # float: the 3.12 line takes security fixes only; its patch moves on purpose
           python-version: "3.12"
       - run: pip install ruff pyright pytest
       # The gate a pull request records and main asks for: the job's check
@@ -494,14 +497,14 @@ jobs:
   sign:
     needs: python
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: sign
-        uses: greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit/sign@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           key: ${{ secrets.ATTEST_SIGNING_KEY }}
           gates: ci-main-python
@@ -520,7 +523,7 @@ jobs:
               echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
               ;;
             *)
-              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse" >&2
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); this tree has no ci@main note to reuse" >&2
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
               echo "  .github/allowed_signers, then re-run this job; see" >&2
               echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
@@ -539,7 +542,7 @@ jobs:
   # waits: the pool needs a second slot for main's run.
   evidence:
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 50
     permissions:
       contents: read
@@ -641,7 +644,7 @@ jobs:
           # <<< greengate main note
           gg_main_note ci-main-python "$(git rev-parse 'HEAD^{tree}')" 2700 30
       - id: signed
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           principal: ci@main
           platform: linux
@@ -677,13 +680,14 @@ jobs:
   audit:
     needs: mode
     if: needs.mode.outputs.full == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
+          # float: the 3.12 line takes security fixes only; its patch moves on purpose
           python-version: "3.12"
       - run: pip install pip-audit
       - run: pip-audit -r requirements.txt

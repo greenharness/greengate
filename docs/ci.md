@@ -60,6 +60,22 @@ $ curl -fsSL https://raw.githubusercontent.com/greenharness/greengate/main/templ
     -o .github/workflows/checks.yaml
 ```
 
+A template pins what it can: the GitHub runner is `ubuntu-26.04`, and Node is
+one major. An image or version line that moves has a `# float:` comment above
+it that says why.
+
+The GitHub Go template expects the module at the repository root. When it is
+elsewhere, set the repository variable `GO_MODULE` to its directory
+(`svc/api`): every Go step then runs there. The attested skip of `go test`
+holds at the root only, where the laptop's gate runs.
+
+The GitHub Rust template has a **version route**: a commit that only bumps the
+version keeps main's signed `ci-main-rust` note, and `cargo test` does not run
+again (`cargo fmt` and `cargo clippy` still do). Opt in with the line
+`@version-exempt ci-main-rust` in `.github/greensummit-inputs`, only when
+`cargo test` reads neither the version nor the CHANGELOG. The note is verified
+with the `ci@main` principal, so a laptop's key cannot make that claim.
+
 ## What maps where
 
 | greengate check (local) | CI step |
@@ -192,9 +208,11 @@ the `mode` job and moves the proof to main:
   pull request that switches the mode is judged in `maintenance`. It
   verifies the push gate's signed note on the head (`platform: any`) and
   posts the commit status `greensummit/push-gate`: `success`, or `failure`
-  with the command to run. That status is the pull request's green. The run
+  with the command to run. That status is the pull request's green. A
+  `ci-main-*` note is main's own signature and does not count. The run
   summary names what it leaves to main.
-- **A push to main** runs every step, with no attestation skip. The test
+- **A push to main** runs every step, with no attestation skip (but the Rust
+  template's version route, above). The test
   step runs the suite once and keeps its raw output under `.ci/`; a label
   step turns that output into failing test ids, compares them with the
   previous main run's list (an actions cache entry,
