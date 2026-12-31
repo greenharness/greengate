@@ -51,6 +51,11 @@ pub(crate) fn stamped(r: &Repo, rev: &str) -> String {
 /// namespaces next raced the worker (f452, macOS). Retry until no gate was
 /// skipped for the lock: the worker's work is then done, or ours is.
 pub(crate) fn warm(r: &Repo) -> String {
+    warm_with(r, || {})
+}
+
+/// [`warm`], calling `on_skip` after each attempt that met the lock.
+pub(crate) fn warm_with(r: &Repo, mut on_skip: impl FnMut()) -> String {
     let until = Instant::now() + Duration::from_secs(120);
     loop {
         let out = crate::common::amont_cmd()
@@ -68,6 +73,7 @@ pub(crate) fn warm(r: &Repo) -> String {
         if !text.contains("another run holds the cache") {
             return text;
         }
+        on_skip();
         assert!(
             Instant::now() < until,
             "a background warm kept the cache lock for 120 s: {text}"
@@ -251,13 +257,18 @@ fn a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps() {
 /// A foreground `warm` that meets a background worker holding the gate's lock
 /// waits for it, and returns with the cache warm (f452). Without the retry it
 /// returned at the first "another run holds the cache" skip, and a test that
-/// read the namespaces next saw the old one. The worker here holds the lock
-/// for 3 s inside the gate, so the contention is certain, not a host's luck.
+/// read the namespaces next saw the old one. The gate holds the lock until the
+/// foreground warm has been seen to skip (`on_skip` writes `release`), so the
+/// contention does not depend on the host's speed; the gate's own wait is
+/// bounded at 60 s.
 #[test]
 fn a_warm_waits_for_the_worker_that_holds_the_lock() {
     let r = repo_with("slow", "pyright", "sh slow.sh");
-    r.stage("slow.sh", "#!/bin/sh\ntouch started.marker; sleep 3\n");
-    r.stage(".gitignore", "started.marker\n");
+    r.stage(
+        "slow.sh",
+        "#!/bin/sh\ntouch started.marker; i=0\nwhile [ ! -e release ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n",
+    );
+    r.stage(".gitignore", "started.marker\nrelease\n");
     r.commit("chore: a slow gate");
     let mut worker = crate::common::amont_cmd()
         .arg("warm")
@@ -278,10 +289,15 @@ fn a_warm_waits_for_the_worker_that_holds_the_lock() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // The lock is held now: the first attempt skips, a later one finds it warm.
-    let out = warm(&r);
+    // The lock is held until the first skip is seen, then released.
+    let mut skips = 0;
+    let out = warm_with(&r, || {
+        skips += 1;
+        std::fs::write(r.dir.join("release"), "").expect("release");
+    });
     let reaped = worker.wait().expect("wait for the worker");
     assert!(reaped.success(), "the worker failed: {reaped:?}");
+    assert!(skips >= 1, "the foreground warm never met the lock: {out}");
     // "already warm" when the worker finished first; "warm (" when it released
     // the lock between the foreground's is_warm and try_lock. A skip matches
     // neither, so the test still fails without the retry.
@@ -289,7 +305,14 @@ fn a_warm_waits_for_the_worker_that_holds_the_lock() {
         out.contains(": already warm") || out.contains(": warm ("),
         "{out}"
     );
-    assert!(!namespaces(&r, "slow").is_empty(), "no namespace was made");
+    let warmed = namespaces(&r, "slow").iter().any(|ns| {
+        r.dir
+            .join(".git/greengate-cache/slow")
+            .join(ns)
+            .join(".complete")
+            .exists()
+    });
+    assert!(warmed, "no namespace was completed");
 }
 
 /// amont killed mid-gate takes the gate down with it (amont#302).

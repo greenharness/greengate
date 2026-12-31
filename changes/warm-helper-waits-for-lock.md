@@ -1,1 +1,1 @@
-The `tree_gates` test helper `warm` waits for a background warm worker that holds the cache lock, which ended `flows::declared::the_declared_journey` at step `tree, lockfile` once on a slow macOS host.
+Tests only, no change to greengate itself: fixed a rare failure on slow hosts where a test read the cache while a background `warm` was still filling it.
