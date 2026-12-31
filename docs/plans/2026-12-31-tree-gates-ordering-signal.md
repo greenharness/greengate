@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f499-greengate-tree-gates-cover-slack-ordering-signal
 repos: [greengate]
 adrs: [greengate:ADR-0024]
@@ -68,7 +68,7 @@ when the slack starts.
 
 ## Phases
 
-- [ ] Phase 1: the three tests await the gate, in
+- [x] Phase 1: the three tests await the gate, in
   `crates/greengate/tests/it/tree_gates.rs`; one commit.
 
 ## Decision log
@@ -77,6 +77,9 @@ when the slack starts.
   hook, because the ordering the tests need is already observable.
 - 2026-12-31: the edit is made by hand, not through relais: one test file.
 
+- 2026-12-31: the slow-gate test counts a zombie child as gone, because
+  every run now reaches that assertion and `kill -0` answers for a zombie.
+
 ## Verification
 
 Per phase: what is driven → what should be observed → what was observed.
@@ -84,10 +87,27 @@ Per phase: what is driven → what should be observed → what was observed.
 - Baseline, `origin/main` `8a95e1c37`: 24 runs of `tree_gates::`, 4 at a time,
   beside 12 `yes` burners, load 95 to 414 → failures → cover test 1: 24 of 24,
   unmeasured cover: 21 of 24, slow gate: 8 of 24 (pid file missing).
-- Phase 1, same stress on the branch → each of the three: 0 failures → pending.
-- Phase 1, a temporary `sleep 8` before the pid write in `gate.sh`, longer
-  than the cover and the slack → both cover tests still pass → pending.
-- Phase 1, mutant `unwrap_or(u64::MAX)` → `unwrap_or(0)` in `dispatch.rs` →
-  the unmeasured-cover test fails → pending.
+- Phase 1, same stress (`yes` burners raised from 12 to 60 to reach the
+  baseline's load), final tree `0bfd1cd6c`, 24 module runs, load 236 to 350
+  → each of the three: 0 failures → 0 of 24, 0 of 24, 0 of 24.
+- Phase 1, `sleep 8` before the pid write in `gate.sh` → both cover tests
+  still pass → 2 passed.
+- Phase 1, mutant `unwrap_or(u64::MAX)` → `unwrap_or(0)` in `dispatch.rs`,
+  the check's expiry set to exit 0 → the unmeasured-cover test fails with
+  `slowish` skipped → `slowish — skipped: needs ~0.6s`.
+- Added check, `kill_tree` no longer signals the group (a real leak) → the
+  slow-gate test fails → `the gate's child 39364 outlived the commit: SN`.
+
+One earlier stress run of 24 on the branch (load 208 to 274) failed once:
+the slow-gate test's `kill -0` found the gate's child after the commit. On
+macOS `kill(-pgid, 0)` answers EPERM for a group holding only a zombie, so
+the product reads it as gone while `kill -0 <pid>` still succeeds (probed
+with a fork script). The assertion now reads the process state instead. That
+state was not captured in the failing run itself, and 96 further runs did
+not reproduce it.
+
+## Outcome
+
+The three tests await the gate. No product change.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=72aed6f9a87d -->
