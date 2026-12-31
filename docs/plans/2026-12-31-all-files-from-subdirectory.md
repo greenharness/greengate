@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f457-greengate-all-files-mode-lists-cwd-only
 repos: [greengate]
 adrs: []
@@ -63,7 +63,12 @@ meaning of `--all-files`.
 
 ## Outcome
 
-Observed before the push: `cargo test -p greengate --test it run_mode` passes (13 tests); with the `greengate-runtime/src` changes reverted, the three new tests fail (the subdirectory run names no `tsconfig.json`; the root-marker gate is skipped from `pkg/`, for `--all-files` and `--stamp`). `cargo test -p greengate-runtime` passes. `deliberate: no dedicated test for the run-tests-js package list` (its fixture needs a JS toolchain; the call site shares the helper the three tests cover); filed as a leftover.
+Observed before the push, on the final tree:
+
+- Piloted: a repository with a broken root `tsconfig.json` and a good `pkg/jsconfig.json`; `greengate run --all-files` from `pkg/` printed `Invalid JSONC: tsconfig.json` and exited 1.
+- `cargo test -p greengate --test it -- run_mode run_tests_js` passes. With `hooks/common.rs` and `hooks/run_tests.rs` reverted to a bare `ls-files`, `a_root_marker_gate_runs_from_a_subdirectory` and `the_gate_finds_the_root_package_from_a_subdirectory` fail. With all of `greengate-runtime/src` reverted, the two `all_files_from_a_subdirectory_*` tests also fail.
+- `cargo test -p greengate-runtime` passes.
+- `--stamp` from `pkg/` with a failing root-marker gate exits 1 and names the gate (a failing gate writes no stamp: `a_failing_gate_is_not_stamped`).
 
 ## 🧑 Your steps
 
