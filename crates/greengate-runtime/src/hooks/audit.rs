@@ -65,9 +65,9 @@ fn releasing(refs: &[PushRef]) -> bool {
 
 /// The commit a `v*` tag in this push points at, when this repository holds
 /// it: the tag object is peeled to its commit. `None` for a push with no
-/// release tag, or one whose object is not here (a rehearsal snapshot).
-/// The second list names each release tag that resolves to no commit, which
-/// stands in the first as the null placeholder.
+/// release tag, or none that resolves (a rehearsal snapshot): both lists are
+/// then empty. Otherwise the second list names each release tag that
+/// resolves to no commit, which stands in the first as the null placeholder.
 fn release_commits(refs: &[PushRef]) -> (Vec<String>, Vec<String>) {
     let resolved: Vec<(&PushRef, Option<String>)> = refs
         .iter()
@@ -4227,7 +4227,7 @@ pub struct Ledger {
     foreign: std::sync::OnceLock<Option<String>>,
     /// Held while the full refusal is printed: the audits run on threads, and
     /// the others wait here until it is out.
-    foreign_printed: std::sync::OnceLock<()>,
+    foreign_printed: std::sync::OnceLock<String>,
 }
 
 impl Ledger {
@@ -4238,6 +4238,11 @@ impl Ledger {
 
     /// [`foreign_checkout`] for this push, asked of git once.
     fn foreign(&self, tagged: &[String]) -> Option<String> {
+        // No resolved tag: nothing to compare, and not worth caching for the
+        // audits that follow.
+        if tagged.is_empty() {
+            return None;
+        }
         self.foreign
             .get_or_init(|| foreign_checkout(tagged))
             .clone()
@@ -4248,13 +4253,14 @@ impl Ledger {
     /// one line that it is refused for the same reason.
     fn refuse_foreign(&self, tool: &str, refusal: &str) {
         let mut first = false;
-        self.foreign_printed.get_or_init(|| {
+        let printed_by = self.foreign_printed.get_or_init(|| {
             first = true;
             common::fail(&format!("{tool}: {refusal}"));
+            tool.to_string()
         });
         if !first {
             common::fail(&format!(
-                "{tool}: refused for the same foreign checkout (reason printed once, by another audit)"
+                "{tool}: refused, the checkout is not at the tagged commit (see {printed_by})"
             ));
         }
     }
@@ -4941,7 +4947,12 @@ mod tests {
                 w.problems()
             );
             assert!(!w.covers("anything"), "nothing is waived");
-            let text = waiver_source(&order, &[], WaiverRead::Unreadable);
+            let read = if w.unreadable {
+                WaiverRead::Unreadable
+            } else {
+                WaiverRead::Absent
+            };
+            let text = waiver_source(&order, &[], read);
             assert!(!text.contains("commit the file"), "{text}");
             assert!(!text.contains("re-tag"), "{text}");
         }

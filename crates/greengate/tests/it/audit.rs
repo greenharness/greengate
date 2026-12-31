@@ -2701,12 +2701,14 @@ fn a_foreign_checkout_refusal_is_printed_once_per_push() {
     let (code, out) = dispatcher_tag_push(&r, &tagged);
     assert_ne!(code, 0, "the foreign checkout is refused: {out}");
     assert_eq!(
-        out.matches("not at the tagged commit").count(),
+        out.matches("the audit reads the checkout's lockfile")
+            .count(),
         1,
         "the full refusal prints once: {out}"
     );
     assert_eq!(
-        out.matches("refused for the same foreign checkout").count(),
+        out.matches("refused, the checkout is not at the tagged commit (see audit-js)")
+            .count(),
         1,
         "the other audit says why it failed in one line: {out}"
     );

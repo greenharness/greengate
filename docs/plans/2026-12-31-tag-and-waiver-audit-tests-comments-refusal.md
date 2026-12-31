@@ -34,7 +34,7 @@ Seven follow-ups on the release-tag waiver audit (`hooks/audit.rs`), answered in
 - f458: a unit test gives `waiver_source` only placeholders.
 - f463: `git ls-tree` exit codes and first stderr lines recorded under `LC_ALL=C` and outside a repository.
 - f464: a real `v*` tag refusal for an unreadable waiver file captured at 80 columns.
-- f454: the foreign-checkout refusal prints once per push, not once per audit tool; a later audit prints one line, `<tool>: refused for the same foreign checkout (reason printed once, by another audit)`, and still fails.
+- f454: the foreign-checkout refusal prints once per push, not once per audit tool; a later audit prints one line, `<tool>: refused, the checkout is not at the tagged commit (see <first tool>)`, and still fails.
 - f461: a mixed push with a tag that names no commit says `<refs/tags/name> names no commit here and waives nothing; delete or re-point it`, and no longer advises a re-tag.
 
 ## Non-goals
@@ -79,7 +79,7 @@ No stock option applies: this changes greengate's own audit hook, which no off-t
 
 - f465, f458, f461: `cargo test -p greengate-runtime hooks::audit` → pass, including `two_tags_one_unreadable_one_absent_drop_the_hint_for_both` (both commit orders), `waiver_source_given_only_placeholders_names_the_working_tree`, `waiver_source_names_an_unresolved_tag_instead_of_advising_a_retag`, `load_all_reads_nothing_for_the_null_placeholder`; `cargo test -p greengate --test it audit::` → 62 passed, including `a_mixed_push_names_the_tag_that_names_no_commit`.
 - f455: the comment above the two-tag case in `tests/it/audit.rs` now reads "Two tags at different commits are refused from any one checkout; two tags at one commit share that commit's waiver file, so both are waived."
-- f454: reproduced on the parent through the `pre-push` dispatcher with two audit tools. With both at the default `block`, the refusal printed once (the push stops at the first failure). With audit-js at `warn`, it printed twice, the full text for audit-js and again for audit-rust. On the branch: one full refusal and one `audit-rust: refused for the same foreign checkout (reason printed once, by another audit)`, both audits failed (`a_foreign_checkout_refusal_is_printed_once_per_push`).
+- f454: reproduced on the parent through the `pre-push` dispatcher with two audit tools. With both at the default `block`, the refusal printed once (the push stops at the first failure). With audit-js at `warn`, it printed twice, the full text for audit-js and again for audit-rust. On the branch: one full refusal and one `audit-rust: refused, the checkout is not at the tagged commit (see audit-js)`, both audits failed (`a_foreign_checkout_refusal_is_printed_once_per_push`).
 - f463 (git 2.x on this host, scratch repository):
 
   | case | default locale | `LC_ALL=C` |
