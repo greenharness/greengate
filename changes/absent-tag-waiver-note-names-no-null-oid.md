@@ -1,0 +1,1 @@
+The audit's refusal of a push that carries a tag naming no commit in this repository no longer prints the 40-zero placeholder in its waiver note: it says no waiver covers the push and to push the other tags without that one.

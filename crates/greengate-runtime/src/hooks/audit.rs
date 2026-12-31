@@ -50,9 +50,9 @@ fn is_null_oid(oid: &str) -> bool {
 /// Does this push carry a release? `v` + digit, so `v1.6.6` and `v2` gate
 /// while a tag that merely starts with a letter v (`vendor-drop`) does not.
 /// A delete (null local oid) publishes nothing, so it is no release: a push
-/// that only deletes a `v*` tag runs the branch audit (findings warn; the working-tree waiver file may say a
-/// finding is covered, but no release judgement rests on it) and cannot be
-/// refused for what the working tree holds.
+/// that only deletes a `v*` tag runs the branch audit (findings warn; the
+/// working-tree waiver file may say a finding is covered, but no release
+/// judgement rests on it) and cannot be refused for what the working tree holds.
 fn releasing(refs: &[PushRef]) -> bool {
     refs.iter().any(|r| {
         !is_null_oid(&r.local_oid)
@@ -70,8 +70,6 @@ fn release_commits(refs: &[PushRef]) -> Vec<String> {
     let resolved: Vec<Option<String>> = refs
         .iter()
         .filter(|r| releasing(std::slice::from_ref(r)))
-        // A tag delete carries the null oid and no commit to judge.
-        .filter(|r| !is_null_oid(&r.local_oid))
         .map(|r| {
             git::stdout(&[
                 "rev-parse",
@@ -367,7 +365,8 @@ struct Waivers {
     /// file was read.
     file: Option<&'static str>,
     /// A read failed for a reason other than the file being absent. Set by
-    /// `load_with`; the refusal then names git's error and not a missing file.
+    /// `load_with`, and by `load_at` for a commit that is not here; the refusal
+    /// then does not say the file is missing.
     unreadable: bool,
 }
 
@@ -407,7 +406,20 @@ impl Waivers {
     /// `ls-tree` answers absent (no output, exit 0) apart from a read git
     /// could not make (exit 128, its reason in stderr). A path that is not a
     /// regular file (a directory, a submodule, a symlink) is unreadable too.
+    /// The null placeholder of an unresolved tag names no commit, so git is not
+    /// asked and nothing is waived.
     fn load_at(commit: &str, today: i64) -> Self {
+        if is_null_oid(commit) {
+            return Self {
+                problems: vec![
+                    "a tag in this push names no commit in this repository, so no waiver \
+                     covers the push; push the other tags without it"
+                        .to_string(),
+                ],
+                unreadable: true,
+                ..Self::default()
+            };
+        }
         Self::load_with(
             |file| {
                 let listing = crate::git::stdout_raw_or_why(&[

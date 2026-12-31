@@ -25,6 +25,7 @@ v0.9.0  delete        x (no release)             never "0000000000"
 ```
 
 The absent-object tag puts the placeholder in the list; the delete adds nothing.
+`load_at` answers for the placeholder without git.
 
 ## Goal
 
@@ -67,9 +68,16 @@ of the placeholder) and a `v*` delete.
 - `waiver_source_skips_the_null_placeholder`: fails with the skip removed.
 - `cargo test -p greengate-runtime audit` and `cargo test -p greengate --test it audit`: all pass, counts recorded.
 
+Observed 2026-12-31:
+
+- Branch: `cargo test -p greengate-runtime audit` 61 passed; `cargo test -p greengate --test it audit` 72 passed.
+- `waiver_source` skip removed: the push test fails (`waivers read from tag commit 0000000000, …`) and the unit test fails.
+- Same mutation, two refs (tag on `HEAD` and delete), unwaived: exit 1, no zeros, passes.
+- `load_at` skip removed: the push test fails.
+
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate/tests/it/audit.rs`, `crates/greengate-runtime/src/hooks/audit.rs`, `docs/plans/2026-12-20-mixed-push-refusal-skips-null-oid.md`, `changes/null-placeholder-waiver-note.md`
+- [x] Phase 1 — `crates/greengate/tests/it/audit.rs`, `crates/greengate-runtime/src/hooks/audit.rs`, `docs/plans/2026-12-20-mixed-push-refusal-skips-null-oid.md`, `changes/null-placeholder-waiver-note.md`
 
 ## Decision log
 

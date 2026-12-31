@@ -32,6 +32,11 @@ does; when only placeholders remain it reads as the working-tree line.
 - Unit `waiver_source_skips_the_null_placeholder`: fails while the placeholder prints.
 - `cargo test -p greengate-runtime audit`.
 
+Observed 2026-12-31, on the code of greengate main `ae11b1446` (recorded after the merge):
+
+- With the placeholder filter removed from `waiver_source`, `waiver_source_skips_the_null_placeholder` fails; a mixed push then prints `waivers read from tag commit 0000000000, …`.
+- With the filter in place, `cargo test -p greengate-runtime audit`: 61 passed, 0 failed.
+
 ## Phases
 
 - [x] Phase 1 — `crates/greengate-runtime/src/hooks/audit.rs`, `changes/mixed-push-refusal-skips-null-oid.md`
