@@ -246,6 +246,41 @@ fn help_exits_zero_and_describes_the_program() {
     }
 }
 
+/// The `ship` entry said "11 pending" long after pending had moved to 75. Its
+/// exit list names every exit, with the codes the verb itself returns.
+#[cfg(unix)]
+#[test]
+fn help_lists_every_exit_of_ship() {
+    use greengate_runtime::ship_run::{
+        EXIT_BLOCKED, EXIT_ENVIRONMENT, EXIT_MERGED, EXIT_NOT_FOUND, EXIT_PENDING, EXIT_RED,
+        EXIT_REFUSED, EXIT_UNKNOWN, EXIT_USAGE,
+    };
+    let s = Sandbox::new("help-ship-exits");
+    let plain = s.path("plain");
+    std::fs::create_dir_all(&plain).expect("mkdir");
+    let (code, out) = s.run(&plain, &["--help"]);
+    assert_eq!(code, 0, "{out}");
+
+    // An entry runs from its verb to the next blank line.
+    let entry = out
+        .lines()
+        .skip_while(|line| !line.starts_with("  ship "))
+        .take_while(|line| !line.trim().is_empty())
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let expected = format!(
+        "exits {EXIT_MERGED} merged, {EXIT_RED} red check, {EXIT_BLOCKED} blocked or unreadable, \
+         {EXIT_REFUSED} not mergeable, {EXIT_UNKNOWN} outcome unknown, {EXIT_PENDING} pending or \
+         waiting its turn at the cap, {EXIT_NOT_FOUND} not found, {EXIT_ENVIRONMENT} environment, \
+         {EXIT_USAGE} usage, 130 SIGINT or 143 SIGTERM before any merge request"
+    );
+    assert!(
+        entry.ends_with(&expected),
+        "the ship entry must end with:\n{expected}\ngot:\n{entry}"
+    );
+}
+
 /// No arguments is a usage error, and a usage error says why AND shows the
 /// same block `--help` shows.
 #[test]
