@@ -632,10 +632,12 @@ jobs:
                       err=$note rc=128
                     elif printf '%s\n' "$note" | awk -v g="$gate" '$1 == "gates" { for (i = 2; i <= NF; i++) if ($i == g) f = 1 } END { exit !f }'; then
                       return 0
-                    elif [ -z "$said" ]; then
-                      named=$(printf '%s\n' "$note" | awk '$1 == "gates" { $1 = ""; print substr($0, 2); exit }')
-                      echo "evidence: tree ${tree:0:7} has a note, but it names no $gate" >&2
-                      said=1
+                    else
+                      named=$(printf '%s\n' "$note" | awk '$1 == "gates" { $1 = ""; printf "%s", $0 }')
+                      if [ -z "$said" ]; then
+                        echo "evidence: tree ${tree:0:7} has a note, but it names no $gate" >&2
+                        said=1
+                      fi
                     fi
                     ;;
                   1) rc=0 ;; # no note on the tree yet
@@ -657,13 +659,12 @@ jobs:
                 fi
                 if [ -n "$said" ]; then
                   echo "evidence: a note exists for tree ${tree:0:7} but names no $gate" >&2
-                  echo "  (after $(((now - start) / 60)) min). It verifies: ${named:-no gate}" >&2
-                  echo "evidence: why: main's sign job signed other gates, not this one." >&2
+                  echo "  (after $(((now - start) / 60)) min). It names:${named:- no gate}" >&2
                 else
                   echo "evidence: no $gate note for tree ${tree:0:7} after $(((now - start) / 60)) min." >&2
-                  echo "evidence: why: main's CI never passed this tree (red, [skip ci]," >&2
-                  echo "  not merged), or its sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
                 fi
+                echo "evidence: why: main's CI never passed this tree (red, [skip ci]," >&2
+                echo "  not merged), or its sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
                 echo "evidence: next: fix main and tag the new merge commit, or set the" >&2
                 echo "  secret ATTEST_SIGNING_KEY, re-run main's sign job, then this" >&2
                 echo "  release; see" >&2

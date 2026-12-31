@@ -25,11 +25,13 @@ fn template_of(forge: &str, lang: &str) -> String {
 const LANGS: [&str; 4] = ["rust", "go", "python", "js"];
 
 /// The snippets every template carries, whatever its language.
-const LANGUAGE_NEUTRAL: [&str; 4] = [
+const LANGUAGE_NEUTRAL: [&str; 6] = [
     "project mode",
     "pull-request mode",
     "main-tests labels",
     "sign evidence",
+    "main note",
+    "main verified",
 ];
 
 /// The lines strictly between `# >>> <name>` and `# <<< <name>`, dedented.
@@ -168,10 +170,10 @@ fn every_copy_of_the_snippets_is_identical() {
 fn expected_names(lang: &str) -> std::collections::BTreeSet<String> {
     let mut names = LANGUAGE_NEUTRAL.to_vec();
     match lang {
-        "js" => names.extend(["failing tests js", "main note", "main verified"]),
-        "rust" => names.extend(["failing tests rust", "main note", "main verified"]),
-        "go" => names.extend(["failing tests go", "main note", "main verified"]),
-        "python" => names.extend(["failing tests python", "main note", "main verified"]),
+        "js" => names.push("failing tests js"),
+        "rust" => names.push("failing tests rust"),
+        "go" => names.push("failing tests go"),
+        "python" => names.push("failing tests python"),
         other => panic!("no language {other}"),
     }
     names.into_iter().map(str::to_string).collect()
@@ -1046,7 +1048,7 @@ fn a_tag_in_every_language_template_runs_evidence_not_the_suite() {
 /// gate as a whole word ships; only a verified element of the gate passes.
 #[cfg(unix)]
 #[test]
-fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
+fn a_tag_on_an_unsigned_tree_is_refused_with_what_the_note_names() {
     if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
         return;
     }
@@ -1097,7 +1099,7 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
         run.stderr
     );
     assert!(
-        run.stderr.contains("It verifies: ci-main-js ci-main-rust2"),
+        run.stderr.contains("It names: ci-main-js ci-main-rust2"),
         "{}",
         run.stderr
     );
@@ -2828,4 +2830,32 @@ fn the_go_format_step_fails_when_gofmt_cannot_run() {
             assert_eq!(status.code(), Some(*want), "{forge}, gofmt {case}");
         }
     }
+}
+
+/// The waiting line is printed at the first poll and then every 5 minutes,
+/// not on each 30 s poll: a 10 minute wait prints it at 0 and 5 min, then refuses.
+#[cfg(unix)]
+#[test]
+fn the_waiting_line_is_printed_every_five_minutes() {
+    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
+        return;
+    }
+    let snippet = between(&template_of("github", "rust"), "greengate main note");
+    let (origin, _) = evidence_origin();
+    let stub = scratch("waiting-stub");
+    stub_reads(&stub);
+    let call = "gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{tree}')\" 600 30";
+    let run = evidence_call(&snippet, &origin, 'm', &stub, call, Some(TOKEN));
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let waits: Vec<&str> = run
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("evidence: waiting for"))
+        .collect();
+    assert_eq!(waits.len(), 2, "{}", run.stderr);
+    for (line, min) in waits.iter().zip(["0/10", "5/10"]) {
+        assert!(line.ends_with(&format!("({min} min)")), "{line}");
+    }
+    let _ = std::fs::remove_dir_all(&origin);
+    let _ = std::fs::remove_dir_all(&stub);
 }
