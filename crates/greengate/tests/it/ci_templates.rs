@@ -1514,8 +1514,8 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
     }
 }
 
-/// What origin's failing read says: two lines, the last over 76 columns and
-/// ending in the HTTP status.
+/// The last line of origin's failing read: over 76 columns, ending in the
+/// HTTP status.
 #[cfg(unix)]
 const READ_ERROR: &str = "fatal: unable to access 'https://git.example.invalid/a-long-owner-name/a-long-repository-name.git/': The requested URL returned error: 503";
 
@@ -1590,7 +1590,7 @@ fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
     let (unsigned, _) = evidence_origin();
     let (signed, _) = evidence_origin();
     note(&signed, "t-m", "ci-main-rust");
-    let run = |origin: &Path, op: &str, from: u32, to: u32| {
+    let wait_for_note = |origin: &Path, op: &str, from: u32, to: u32| {
         let stub = scratch("read-stub");
         stub_reads(&stub);
         let call = format!(
@@ -1606,7 +1606,7 @@ fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
     let refusal = "evidence: could not read refs/notes/greensummit from origin:";
 
     for op in ["ls-remote", "fetch", "notes-list", "notes-show"] {
-        let (run, sleeps) = run(&signed, op, 1, 1);
+        let (run, sleeps) = wait_for_note(&signed, op, 1, 1);
         assert_eq!(run.code, 0, "{op}: {}", run.stderr);
         assert_eq!(sleeps, "1\n", "{op}");
         assert!(
@@ -1619,7 +1619,7 @@ fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
     }
 
     // Every read fails: a retry line per poll, then the refusal alone.
-    let (all, sleeps) = run(&signed, "all", 1, 999);
+    let (all, sleeps) = wait_for_note(&signed, "all", 1, 999);
     assert_eq!(all.code, 3, "{}", all.stderr);
     assert_eq!(sleeps, "1\n".repeat(5));
     assert_eq!(wrapped_after(&all.stderr, retry), [READ_ERROR; 5]);
@@ -1637,14 +1637,14 @@ fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
     );
 
     // A blip followed by clean reads that find no note is a missing note.
-    let (blip, sleeps) = run(&unsigned, "ls-remote", 1, 1);
+    let (blip, sleeps) = wait_for_note(&unsigned, "ls-remote", 1, 1);
     assert_eq!(blip.code, 1, "{}", blip.stderr);
     assert_eq!(sleeps, "1\n".repeat(5));
     assert_eq!(wrapped_after(&blip.stderr, retry), [READ_ERROR]);
     assert!(!blip.stderr.contains(refusal), "{}", blip.stderr);
 
     // No note, then no read: the last poll decides.
-    let (lost, sleeps) = run(&unsigned, "ls-remote", 2, 999);
+    let (lost, sleeps) = wait_for_note(&unsigned, "ls-remote", 2, 999);
     assert_eq!(lost.code, 3, "{}", lost.stderr);
     assert_eq!(sleeps, "1\n".repeat(5));
     assert_eq!(wrapped_after(&lost.stderr, refusal), [READ_ERROR]);
@@ -1655,7 +1655,7 @@ fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
     );
 
     for origin in [&unsigned, &signed] {
-        let _ = std::fs::remove_dir_all(origin);
+        let _ = std::fs::remove_dir_all(origin); // best-effort cleanup
     }
 }
 
