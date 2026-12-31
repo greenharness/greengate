@@ -1041,9 +1041,7 @@ fn announce(settings: &crate::config::Settings, report: &Report) {
 /// main's quoted list WON: whichever ran first was the one that counted, and
 /// main's ran first. `git.rs` documents this exact failure.
 pub fn enter_all_files_mode() {
-    crate::hooks::common::override_file_set(
-        crate::git::stdout_paths(&["ls-files"]).unwrap_or_default(),
-    );
+    crate::hooks::common::override_file_set(crate::tracked_paths());
 }
 
 /// `amont run` — every applicable check, on demand.

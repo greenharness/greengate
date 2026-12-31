@@ -1157,7 +1157,7 @@ pub fn run(
         super::common::warn("run-tests-js: git would not answer — the gate did NOT run");
         return Outcome::Unavailable;
     };
-    let Some(tracked) = git::stdout_paths(&["ls-files"]) else {
+    let Some(tracked) = git::tracked_paths_in_repo() else {
         super::common::warn("run-tests-js: git would not answer — the gate did NOT run");
         return Outcome::Unavailable;
     };

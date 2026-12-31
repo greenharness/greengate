@@ -344,3 +344,91 @@ fn an_unknown_name_is_still_unknown() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("unknown check"), "{out}");
 }
+
+/// `--all-files` lists the whole repository whatever the directory it is run
+/// from (decisions f457). A bare `ls-files` lists only the cwd's subtree, in
+/// names relative to it, which then resolve against the root: the run checked
+/// a fraction of the tree and reported `pkg/`'s own file as missing.
+///
+/// `tsconfig.json` and `jsconfig.json` are parsed in-process as JSONC, so the
+/// test needs no `node`.
+fn run_all_files_from_a_subdirectory(env: &[(&str, &str)]) {
+    let r = Repo::new();
+    r.stage("tsconfig.json", "{ \"a\": }\n");
+    r.stage("pkg/jsconfig.json", "{ \"a\": 1 }\n");
+    r.commit("chore: seed");
+
+    let mut cmd = crate::common::amont_cmd();
+    cmd.args(["run", "--all-files"]).current_dir(r.path("pkg"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("amont run --all-files");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "the root file is broken:\n{text}"
+    );
+    assert!(
+        text.contains("tsconfig.json"),
+        "the root file was not listed from pkg/:\n{text}"
+    );
+    assert!(
+        !text.contains("jsconfig.json"),
+        "pkg/'s own file was judged against the wrong root:\n{text}"
+    );
+}
+
+#[test]
+fn all_files_from_a_subdirectory_checks_the_whole_repository() {
+    run_all_files_from_a_subdirectory(&[]);
+}
+
+/// git exports `GIT_LITERAL_PATHSPECS=1` to hooks run under
+/// `--literal-pathspecs`; the `:/` pathspec must not become a file name.
+#[test]
+fn all_files_from_a_subdirectory_survives_literal_pathspecs() {
+    run_all_files_from_a_subdirectory(&[("GIT_LITERAL_PATHSPECS", "1")]);
+}
+
+/// An opt-in marker at the root is a fact about the repository: a gated
+/// declaration still runs from a subdirectory, and so does a stamp.
+#[cfg(unix)]
+#[test]
+fn a_root_marker_gate_runs_from_a_subdirectory() {
+    let r = Repo::new();
+    r.stage("marker", "opted in\n");
+    r.stage("a.txt", "x\n");
+    r.stage("pkg/b.txt", "y\n");
+    r.stage(
+        "amont.conf",
+        &crate::common::maintenance("pre-commit  gate  *.txt+marker  block  false\n"),
+    );
+    r.commit("chore: seed");
+    let trusted = crate::common::amont_cmd()
+        .arg("trust")
+        .current_dir(&r.dir)
+        .output()
+        .expect("amont trust");
+    assert!(trusted.status.success(), "could not trust the manifest");
+
+    for args in [&["run", "--all-files"][..], &["run", "--stamp"][..]] {
+        let out = crate::common::amont_cmd()
+            .args(args)
+            .current_dir(r.path("pkg"))
+            .output()
+            .expect("amont run");
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{args:?} from pkg/ skipped a gate its marker opts in:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

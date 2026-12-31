@@ -518,6 +518,28 @@ pub fn stdout_paths(args: &[&str]) -> Option<Vec<String>> {
     stdout_raw(&argv).map(|raw| split_nul_paths(&raw))
 }
 
+/// Every tracked path of the repository, repo-relative whatever the current
+/// directory (decisions f286, f457): a bare `ls-files` lists only the cwd's
+/// subtree, and cwd-relative names do not resolve from the root.
+///
+/// `-z` goes AFTER `ls-files` (the global `--no-literal-pathspecs` must come
+/// first, so [`stdout_paths`], which inserts `-z` after `args[0]`, cannot spell
+/// this). `--no-literal-pathspecs` keeps an inherited `GIT_LITERAL_PATHSPECS=1`
+/// (git sets it for `--literal-pathspecs` commands) from turning the `:/`
+/// pathspec into a literal file name and emptying the list. `None` when git
+/// would not answer.
+pub fn tracked_paths_in_repo() -> Option<Vec<String>> {
+    stdout_raw(&[
+        "--no-literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--full-name",
+        "--",
+        ":/",
+    ])
+    .map(|raw| split_nul_paths(&raw))
+}
+
 /// The parsing half of [`stdout_paths`], split out so it can be tested on
 /// literal bytes rather than a real git process — including the byte
 /// sequence a QUOTED path would have produced under the old line-splitting

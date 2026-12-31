@@ -1,0 +1,1 @@
+`amont run --all-files` from a subdirectory lists and checks the whole repository, not only that directory; opt-in markers at the root and the `run-tests-js` package list read the whole repository too, and an inherited `GIT_LITERAL_PATHSPECS=1` no longer empties the list.

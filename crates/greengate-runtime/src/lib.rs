@@ -1043,15 +1043,12 @@ fn branch_style_json() -> String {
 /// directory (a bare `ls-files` lists only the cwd, f286): every check's
 /// default scope evaluation.
 ///
-/// Through `git::stdout_paths`, i.e. with `-z`. A raw `ls-files` QUOTES any
-/// path holding an unusual byte: `é.json` comes back as the nine-byte literal
-/// `"\303\251.json"`, which ends with a quote rather than an extension, so
-/// `Scope::matches` reports a check as irrelevant to a repository it plainly
-/// covers. Cosmetic here (this only decides what `list` prints) and not
-/// cosmetic in `dispatch::enter_all_files_mode`, which has the same quoting bug
-/// (and still lists only the cwd from a subdirectory).
+/// Through `git::tracked_paths_in_repo`, i.e. with `-z`. A raw `ls-files`
+/// QUOTES any path holding an unusual byte: `é.json` comes back as the
+/// nine-byte literal `"\303\251.json"`, which ends with a quote rather than an
+/// extension. Also the file set of `--all-files` (`dispatch::enter_all_files_mode`).
 pub(crate) fn tracked_paths() -> Vec<String> {
-    git::stdout_paths(&["ls-files", "--full-name", "--", ":/"]).unwrap_or_default()
+    git::tracked_paths_in_repo().unwrap_or_default()
 }
 
 /// The pushed-range file list, computed standalone rather than from a real
