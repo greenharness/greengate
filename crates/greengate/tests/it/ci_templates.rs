@@ -2967,12 +2967,23 @@ fn every_node_major_in_the_templates_is_the_one_constant() {
     let mut seen = [0; 4];
     for (at, text) in every_template() {
         for (i, line) in text.lines().enumerate() {
+            // A quoted image would slip past the `image: node:` form.
+            let body = line.trim_start();
+            assert!(
+                !(body.starts_with("image:")
+                    && body.contains("node:")
+                    && body.contains(['"', '\''])),
+                "{at}:{}: write the node image unquoted: {}",
+                i + 1,
+                body
+            );
             for (form, count) in forms.iter().zip(&mut seen) {
                 for (from, _) in line.match_indices(form) {
                     let rest = line[from + form.len()..].trim_start();
                     let major = match *form {
-                        // The URL ends `.x`; a selector ends where its pattern does.
-                        "nodejs.org/dist/latest-v" => rest.strip_suffix(".x").unwrap_or(rest),
+                        // The URL ends `.x` (one without it reads as no major); a
+                        // selector ends where its pattern does.
+                        "nodejs.org/dist/latest-v" => rest.strip_suffix(".x").unwrap_or(""),
                         "node-v" => rest.split(|c: char| !c.is_ascii_digit()).next().unwrap(),
                         _ => rest.trim_end(),
                     };

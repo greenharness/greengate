@@ -134,7 +134,7 @@ ci-snippets` rewrites it.
 
 ## Phases
 
-- [ ] Phase 1 — the four parts in one pull request: `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`,
+- [x] Phase 1 — the four parts in one pull request: `templates/ci/github/rust.yaml`, `templates/ci/github/go.yaml`,
 `templates/ci/github/python.yaml`, `templates/ci/github/js.yaml`,
 `templates/ci/forgejo/rust.yaml`, `templates/ci/forgejo/python.yaml`,
 `templates/ci/forgejo/go.yaml`, `templates/ci/forgejo/js.yaml`,
@@ -170,6 +170,23 @@ lands second rebases and keeps both changes.
   shows each match directly under a `# float:` comment.
 - The new tests fail on a reverted template (one `ubuntu-latest` back, one
   `node:24`, `go-version-file: go.mod` back), checked once by hand.
+
+Results (2026-12-31, after the rebase onto origin/main 8a95e1c37):
+
+- Workspace `cargo test` exit 0, `cargo clippy --workspace --all-targets
+  -- -D warnings` exit 0; after the review fixes, `cargo test -p greengate
+  --test it ci_` 113 passed.
+- `greengate ci-snippets --check`: exit 0 ("no marked block" in greengate).
+- `actionlint` 1.7.12: no finding of this change. It does not know the
+  `ubuntu-26.04` label yet, and four SC1007 warnings in the `evidence`
+  scripts are on origin/main already.
+- The push-gate, covered-tree label, `attest-main`, float, Node and Go
+  subdirectory tests are in `ci_templates.rs`; the relais worker reverted
+  one `ubuntu-latest`, one `node:24` and `go-version-file: go.mod` by hand
+  and saw the three new tests fail.
+- Tree-parity on the GitHub Go template reports one finding, on the root
+  `go test ./... # pre-push-go-test` line; the same line reports it on
+  origin/main, and the test pins exactly that one.
 
 ## Code review
 - greengate: backend, lang:rust, platform, unix, tui

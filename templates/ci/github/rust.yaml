@@ -249,6 +249,11 @@ jobs:
         if: ${{ steps.reuse.outputs.reused != 'true' }}
       - run: cargo test --workspace --all-features # pre-push-cargo-test
         if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-cargo-test') && !contains(fromJSON(steps.attest-main.outputs.gates || '[]'), 'ci-main-rust') }}
+      - name: why cargo test did not run
+        if: ${{ !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && contains(fromJSON(steps.attest-main.outputs.gates || '[]'), 'ci-main-rust') }}
+        shell: bash
+        run: |
+          echo "cargo test not run: ci@main signed ci-main-rust for this tree" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
       # rnd main: the same suite once, its output kept for the labelling step
       # below, run even when a step above failed so the status names the red
       # tests.
