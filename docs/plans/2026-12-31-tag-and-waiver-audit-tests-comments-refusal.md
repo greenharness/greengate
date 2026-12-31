@@ -19,7 +19,7 @@ plan-id: p-01MB67N00ZA7K1NTDAKYVDM6VE
 ## Picture
 
 ```
-push v* tags -> foreign_checkout (once per push, Ledger)
+push v* tags -> foreign_checkout (each audit; Ledger: full text once per push)
              -> Waivers::load_all -> waiver_source (placeholder clause)
 ```
 
@@ -63,7 +63,7 @@ No stock option applies: this changes greengate's own audit hook, which no off-t
 ## Phases
 
 - [x] Phase 1 — tests, comment and refusal text for f465, f455, f458, f461: `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`, `changes/tag-audit-follow-ups.md`
-- [x] Phase 2 — memoise the foreign-checkout refusal on the `Ledger` (f454): `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`
+- [x] Phase 2 — print the full foreign-checkout refusal once per push, claimed on the `Ledger` (f454): `crates/greengate-runtime/src/hooks/audit.rs`, `crates/greengate/tests/it/audit.rs`
 - [x] Phase 3 — observe f463 and f464 and record them under Verification: `docs/plans/2026-12-31-tag-and-waiver-audit-tests-comments-refusal.md`, `docs/plans/2026-12-20-cat-file-failure-reads-absent.md`
 
 ## Verification
@@ -91,4 +91,4 @@ No stock option applies: this changes greengate's own audit hook, which no off-t
   Every case maps to the outcome the code gives it (empty is absent, exit 128 is unreadable with git's first line); no code or test change.
 - f464: a scratch repository with a local bare remote, a `v*` tag on a commit holding `.greengate-audit-waivers` as a symlink, the pre-push hook run from the branch's binary with `COLUMNS=80`. The refusal prints the lines `audit-js: .greengate-audit-waivers could not be read (is a symlink, not a regular file) — it waives nothing; check with: git ls-tree --full-tree <40-hex commit> -- .greengate-audit-waivers`, then `waivers read from tag commit <10-hex> (.greengate-audit-waivers); the working tree's copy is not read for a tag`, then the refusal naming the unwaived id. The tool prints each as one line (longest 219 characters, the pnpm output included) and leaves wrapping to the terminal; the `check with:` command is one unbroken line with a full commit id, so it copies and runs as printed. No fix needed. Nothing was pushed to any real remote.
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=409115bab2a1 -->
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=5bad93d56ac6 -->
