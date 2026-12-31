@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   mode:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -124,7 +124,7 @@ jobs:
           # <<< greengate pull-request mode
       - id: pushgate
         if: steps.mode.outputs.full == 'false'
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           platform: any # the push gate ran on the laptop; any platform proves it ran
       - name: greensummit/push-gate
@@ -138,8 +138,10 @@ jobs:
         run: |
           set -euo pipefail
           # amont signs the note only once every pre-push block gate passed on
-          # this tree, so one verified gate means the whole push gate ran.
-          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+          # this tree, so one verified gate means the whole push gate ran. A
+          # `ci-main-*` gate is main's own signature (the `sign` job) and says
+          # nothing about the laptop's push gate, so it does not count.
+          if printf '%s' "$GATES" | grep -o '"[^"]*"' | grep -qv '^"ci-main-'; then
             state=success desc="push gate verified on this tree"
           else
             state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
@@ -170,7 +172,7 @@ jobs:
     concurrency:
       group: rust-${{ github.ref }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -199,7 +201,17 @@ jobs:
       # verify.sh lives if you would rather inline the shell than depend on an
       # action.
       - id: attest
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+      # The version route (ADR-0110): main's own signature, `ci-main-rust`, on
+      # this tree. A commit that only bumps the version keeps it, and then
+      # `cargo test` does not run again. Opt in with a line
+      # `@version-exempt ci-main-rust` in .github/greensummit-inputs, only when
+      # `cargo test` reads neither the version nor the CHANGELOG. A principal of
+      # its own, so a laptop's key cannot sign that claim.
+      - id: attest-main
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          principal: ci@main
       # The gate a pull request records and main asks for: the job's check
       # commands, and the tool versions that ran them, so another version
       # hashes differently and runs. Keep the commands in step with the steps
@@ -236,16 +248,25 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings # pre-commit-clippy
         if: ${{ steps.reuse.outputs.reused != 'true' }}
       - run: cargo test --workspace --all-features # pre-push-cargo-test
-        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-cargo-test') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-cargo-test') && !contains(fromJSON(steps.attest-main.outputs.gates || '[]'), 'ci-main-rust') }}
       # rnd main: the same suite once, its output kept for the labelling step
       # below, run even when a step above failed so the status names the red
       # tests.
       - id: test
         if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
         shell: bash
+        env:
+          COVERED: ${{ contains(fromJSON(steps.attest-main.outputs.gates || '[]'), 'ci-main-rust') }}
         run: |
           set -o pipefail
-          mkdir -p .ci && CARGO_TERM_COLOR=never cargo test --workspace --all-features --no-fail-fast 2>&1 | tee .ci/test.log
+          mkdir -p .ci
+          if [ "$COVERED" = true ]; then
+            # An empty log: no test failed, so the labeller reads main green.
+            echo "no test run: ci@main signed ci-main-rust for this tree"
+            : > .ci/test.log
+          else
+            CARGO_TERM_COLOR=never cargo test --workspace --all-features --no-fail-fast 2>&1 | tee .ci/test.log
+          fi
 
       # rnd main only: label each failing test new or still failing against
       # the previous main run's list (ci.red-rnd-main-is-fixed-forward), and
@@ -510,14 +531,14 @@ jobs:
   sign:
     needs: rust
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: sign
-        uses: greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit/sign@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           key: ${{ secrets.ATTEST_SIGNING_KEY }}
           gates: ci-main-rust
@@ -536,7 +557,7 @@ jobs:
               echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
               ;;
             *)
-              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse" >&2
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); this tree has no ci@main note to reuse" >&2
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
               echo "  .github/allowed_signers, then re-run this job; see" >&2
               echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
@@ -555,7 +576,7 @@ jobs:
   # waits: the pool needs a second slot for main's run.
   evidence:
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 50
     permissions:
       contents: read
@@ -657,7 +678,7 @@ jobs:
           # <<< greengate main note
           gg_main_note ci-main-rust "$(git rev-parse 'HEAD^{tree}')" 2700 30
       - id: signed
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           principal: ci@main
           platform: linux
@@ -694,7 +715,7 @@ jobs:
   audit:
     needs: mode
     if: needs.mode.outputs.full == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:

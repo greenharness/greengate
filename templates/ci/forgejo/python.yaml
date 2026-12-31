@@ -140,8 +140,10 @@ jobs:
         run: |
           set -euo pipefail
           # amont signs the note only once every pre-push block gate passed on
-          # this tree, so one verified gate means the whole push gate ran.
-          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+          # this tree, so one verified gate means the whole push gate ran. A
+          # `ci-main-*` gate is main's own signature (the `sign` job) and says
+          # nothing about the laptop's push gate, so it does not count.
+          if printf '%s' "$GATES" | grep -o '"[^"]*"' | grep -qv '^"ci-main-'; then
             state=success desc="push gate verified on this tree"
           else
             state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
@@ -174,6 +176,7 @@ jobs:
       cancel-in-progress: false
     runs-on: docker
     container:
+      # float: the 3.12 line takes security fixes only; its patch moves on purpose
       image: python:3.12
     timeout-minutes: 20
     permissions:
@@ -181,17 +184,17 @@ jobs:
       statuses: write # greensummit/main-tests, rnd only
     steps:
       # The image carries no Node, and the checkout and cache actions below are
-      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # Node actions, so install Node 26 first (a setup-node step cannot: it is
       # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
-      - name: Install Node 24 for the actions
+      - name: Install Node 26 for the actions
         run: |
           set -eu
           case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
-          base=https://nodejs.org/dist/latest-v24.x
+          base=https://nodejs.org/dist/latest-v26.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
-          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
-          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          f=$(grep -o "node-v26[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v26 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
@@ -469,23 +472,24 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: docker
     container:
+      # float: the 3.12 line takes security fixes only; its patch moves on purpose
       image: python:3.12
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
     steps:
       # The image carries no Node, and the checkout and cache actions below are
-      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # Node actions, so install Node 26 first (a setup-node step cannot: it is
       # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
-      - name: Install Node 24 for the actions
+      - name: Install Node 26 for the actions
         run: |
           set -eu
           case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
-          base=https://nodejs.org/dist/latest-v24.x
+          base=https://nodejs.org/dist/latest-v26.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
-          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
-          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          f=$(grep -o "node-v26[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v26 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
@@ -511,7 +515,7 @@ jobs:
               echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
               ;;
             *)
-              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse" >&2
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); this tree has no ci@main note to reuse" >&2
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
               echo "  .forgejo/allowed_signers, then re-run this job; see" >&2
               echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
@@ -532,23 +536,24 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: docker
     container:
+      # float: the 3.12 line takes security fixes only; its patch moves on purpose
       image: python:3.12
     timeout-minutes: 50
     permissions:
       contents: read
     steps:
       # The image carries no Node, and the checkout and cache actions below are
-      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # Node actions, so install Node 26 first (a setup-node step cannot: it is
       # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
-      - name: Install Node 24 for the actions
+      - name: Install Node 26 for the actions
         run: |
           set -eu
           case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
-          base=https://nodejs.org/dist/latest-v24.x
+          base=https://nodejs.org/dist/latest-v26.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
-          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
-          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          f=$(grep -o "node-v26[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v26 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner
@@ -688,22 +693,23 @@ jobs:
     if: needs.mode.outputs.full == 'true'
     runs-on: docker
     container:
+      # float: the 3.12 line takes security fixes only; its patch moves on purpose
       image: python:3.12
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       # The image carries no Node, and the checkout and cache actions below are
-      # Node actions, so install Node 24 first (a setup-node step cannot: it is
+      # Node actions, so install Node 26 first (a setup-node step cannot: it is
       # a Node action too). Needs curl and ca-certificates, which the full Debian-based
       # image has; the tarball is checked against nodejs.org's SHASUMS256.txt.
-      - name: Install Node 24 for the actions
+      - name: Install Node 26 for the actions
         run: |
           set -eu
           case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported arch" >&2; exit 1;; esac
-          base=https://nodejs.org/dist/latest-v24.x
+          base=https://nodejs.org/dist/latest-v26.x
           curl -fsSL "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
-          f=$(grep -o "node-v24[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
-          [ -n "$f" ] || { echo "no node-v24 tarball for $a" >&2; exit 1; }
+          f=$(grep -o "node-v26[0-9.]*-linux-$a\.tar\.gz" /tmp/SHASUMS256.txt | head -n1)
+          [ -n "$f" ] || { echo "no node-v26 tarball for $a" >&2; exit 1; }
           curl -fsSL "$base/$f" -o "/tmp/$f"
           (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
           tar -xzf "/tmp/$f" -C /usr/local --strip-components=1 --no-same-owner

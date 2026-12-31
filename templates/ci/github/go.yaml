@@ -14,6 +14,9 @@
 # verified note for the tagged tree, or refuses; `audit` still runs. Any other
 # repository (`maintenance`, or no greengate.conf) runs everything on a pull
 # request and on main.
+#
+# The Go module is at the root. When it is not, set the repository variable
+# GO_MODULE to its directory (`svc/api`): every go step then runs there.
 name: checks
 
 on:
@@ -27,7 +30,7 @@ permissions:
 
 jobs:
   mode:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -124,7 +127,7 @@ jobs:
           # <<< greengate pull-request mode
       - id: pushgate
         if: steps.mode.outputs.full == 'false'
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           platform: any # the push gate ran on the laptop; any platform proves it ran
       - name: greensummit/push-gate
@@ -138,8 +141,10 @@ jobs:
         run: |
           set -euo pipefail
           # amont signs the note only once every pre-push block gate passed on
-          # this tree, so one verified gate means the whole push gate ran.
-          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+          # this tree, so one verified gate means the whole push gate ran. A
+          # `ci-main-*` gate is main's own signature (the `sign` job) and says
+          # nothing about the laptop's push gate, so it does not count.
+          if printf '%s' "$GATES" | grep -o '"[^"]*"' | grep -qv '^"ci-main-'; then
             state=success desc="push gate verified on this tree"
           else
             state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
@@ -170,7 +175,7 @@ jobs:
     concurrency:
       group: go-${{ github.ref }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -199,23 +204,27 @@ jobs:
       # verify.sh lives if you would rather inline the shell than depend on an
       # action.
       - id: attest
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ vars.GO_MODULE || '.' }}/go.mod
+          cache-dependency-path: ${{ vars.GO_MODULE || '.' }}/go.sum
       # The gate a pull request records and main asks for: the job's check
       # commands, and the tool versions that ran them, so another version
       # hashes differently and runs. Keep the commands in step with the steps
       # below. The workflow path is read, so a renamed copy still matches.
       - id: gate
         shell: bash
+        working-directory: ${{ vars.GO_MODULE || '.' }}
+        env:
+          GO_MODULE: ${{ vars.GO_MODULE || '.' }}
         run: |
           set -euo pipefail
           # A version that cannot be read names this run, which no other run
           # matches, so the checks run: drop a tool you pruned from this list.
           versions=$({ go version; } 2>/dev/null | tr '\n' ' ') ||
             versions="unread in run $GITHUB_RUN_ID"
-          echo "line=ci-main-go=gofmt -l . && go vet ./... && go test ./... # $versions" >> "$GITHUB_OUTPUT"
+          echo "line=ci-main-go=gofmt -l . && go vet ./... && go test ./... # $versions in ${GO_MODULE:-.}" >> "$GITHUB_OUTPUT"
           workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
           echo "workflow=${workflow%@*}" >> "$GITHUB_OUTPUT"
       # main only: the merged pull request's run of this job passed this very
@@ -236,19 +245,27 @@ jobs:
           gates: ${{ steps.gate.outputs.line }}
       - run: out=$(gofmt -l .) && test -z "$out" # pre-commit-gofmt
         if: ${{ steps.reuse.outputs.reused != 'true' }}
+        working-directory: ${{ vars.GO_MODULE || '.' }}
       - run: go vet ./... # pre-commit-go-vet
         if: ${{ steps.reuse.outputs.reused != 'true' }}
+        working-directory: ${{ vars.GO_MODULE || '.' }}
+      # The attested skip holds at the root only, where the laptop's gate runs:
+      # tree-parity refuses a skipped step with its own `working-directory:`.
       - run: go test ./... # pre-push-go-test
-        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') }}
+        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') && (vars.GO_MODULE || '.') == '.' }}
+      - run: go test ./... # pre-push-go-test, in the module directory
+        if: ${{ steps.reuse.outputs.reused != 'true' && !(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && (vars.GO_MODULE || '.') != '.' }}
+        working-directory: ${{ vars.GO_MODULE || '.' }}
       # rnd main: the same suite once, its output kept for the labelling step
       # below, run even when a step above failed so the status names the red
       # tests.
       - id: test
         if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}
         shell: bash
+        working-directory: ${{ vars.GO_MODULE || '.' }}
         run: |
           set -o pipefail
-          mkdir -p .ci && go test -json ./... | tee .ci/go-test.json
+          mkdir -p "$GITHUB_WORKSPACE/.ci" && go test -json ./... | tee "$GITHUB_WORKSPACE/.ci/go-test.json"
 
       # rnd main only: label each failing test new or still failing against
       # the previous main run's list (ci.red-rnd-main-is-fixed-forward), and
@@ -537,14 +554,14 @@ jobs:
   sign:
     needs: go
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write # refs/notes/greensummit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: sign
-        uses: greenharness/greensummit/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit/sign@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           key: ${{ secrets.ATTEST_SIGNING_KEY }}
           gates: ci-main-go
@@ -563,7 +580,7 @@ jobs:
               echo "$GATE signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
               ;;
             *)
-              echo "::error::$GATE not signed (status: ${STATUS:-none}); releases of this tree refuse" >&2
+              echo "::error::$GATE not signed (status: ${STATUS:-none}); this tree has no ci@main note to reuse" >&2
               echo "next: set the secret ATTEST_SIGNING_KEY and its ci@main line in" >&2
               echo "  .github/allowed_signers, then re-run this job; see" >&2
               echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
@@ -582,7 +599,7 @@ jobs:
   # waits: the pool needs a second slot for main's run.
   evidence:
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 50
     permissions:
       contents: read
@@ -684,7 +701,7 @@ jobs:
           # <<< greengate main note
           gg_main_note ci-main-go "$(git rev-parse 'HEAD^{tree}')" 2700 30
       - id: signed
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           principal: ci@main
           platform: linux
@@ -720,13 +737,16 @@ jobs:
   audit:
     needs: mode
     if: needs.mode.outputs.full == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ vars.GO_MODULE || '.' }}/go.mod
+          cache-dependency-path: ${{ vars.GO_MODULE || '.' }}/go.sum
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+        working-directory: ${{ vars.GO_MODULE || '.' }}
       - run: govulncheck ./...
+        working-directory: ${{ vars.GO_MODULE || '.' }}

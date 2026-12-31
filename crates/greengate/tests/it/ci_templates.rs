@@ -34,6 +34,17 @@ const LANGUAGE_NEUTRAL: [&str; 6] = [
     "main verified",
 ];
 
+/// The one Node major the templates use: a bump changes it and them together.
+const NODE_MAJOR: &str = "26";
+
+/// The greensummit release each forge's templates pin.
+fn greensummit_pin(forge: &str) -> &'static str {
+    match forge {
+        "github" => "7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0",
+        _ => "9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0",
+    }
+}
+
 /// The lines strictly between `# >>> <name>` and `# <<< <name>`, dedented.
 fn between(text: &str, name: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -911,7 +922,7 @@ fn only_the_sign_job_holds_the_key_and_only_after_js_passed() {
         for want in [
             "  sign:\n    needs: [mode, js]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
             "      contents: write # refs/notes/greensummit\n",
-            "/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          key: ${{ secrets.ATTEST_SIGNING_KEY }}\n          gates: ci-main-js\n",
+            &format!("/sign@{}\n        with:\n          key: ${{{{ secrets.ATTEST_SIGNING_KEY }}}}\n          gates: ci-main-js\n", greensummit_pin(forge)),
             "            pushed | already-present)\n",
         ] {
             assert!(job.contains(want), "{forge}: sign job lacks {want:?}");
@@ -1006,7 +1017,7 @@ fn a_tag_in_every_language_template_runs_evidence_not_the_suite() {
                 "    if: needs.mode.outputs.full == 'true' && !startsWith(github.ref, 'refs/tags/')\n".to_string(),
                 format!("  sign:\n    needs: {sign_needs}\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"),
                 "      contents: write # refs/notes/greensummit\n".to_string(),
-                format!("/sign@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0\n        with:\n          key: ${{{{ secrets.ATTEST_SIGNING_KEY }}}}\n          gates: {gate}\n"),
+                format!("/sign@{}\n        with:\n          key: ${{{{ secrets.ATTEST_SIGNING_KEY }}}}\n          gates: {gate}\n", greensummit_pin(forge)),
                 "  evidence:\n    if: startsWith(github.ref, 'refs/tags/')\n".to_string(),
                 "    timeout-minutes: 50\n".to_string(),
                 format!("          gg_main_note {gate} \"$(git rev-parse 'HEAD^{{tree}}')\" 2700 30\n"),
@@ -1876,9 +1887,11 @@ fn section<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
 }
 
 /// What each language's test job runs on `rnd` main, spelled out.
-fn test_command(lang: &str) -> &'static str {
+fn test_command(forge: &str, lang: &str) -> &'static str {
     match lang {
+        "rust" if forge == "github" => "          mkdir -p .ci\n          if [ \"$COVERED\" = true ]; then\n",
         "rust" => "        shell: bash\n        run: |\n          set -o pipefail\n          mkdir -p .ci && CARGO_TERM_COLOR=never cargo test --workspace --all-features --no-fail-fast 2>&1 | tee .ci/test.log\n",
+        "go" if forge == "github" => "        shell: bash\n        working-directory: ${{ vars.GO_MODULE || '.' }}\n        run: |\n          set -o pipefail\n          mkdir -p \"$GITHUB_WORKSPACE/.ci\" && go test -json ./... | tee \"$GITHUB_WORKSPACE/.ci/go-test.json\"\n",
         "go" => "        shell: bash\n        run: |\n          set -o pipefail\n          mkdir -p .ci && go test -json ./... | tee .ci/go-test.json\n",
         "python" => "        run: mkdir -p .ci && pytest --color=no --junitxml=.ci/junit.xml\n",
         other => panic!("no command for {other}"),
@@ -1945,7 +1958,7 @@ fn the_language_jobs_carry_the_mode_wiring() {
                     "    concurrency:\n      group: {lang}-${{{{ github.ref }}}}\n      cancel-in-progress: false\n"
                 ),
                 "      - id: test\n        if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main' }}\n",
-                test_command(lang),
+                test_command(forge, lang),
                 "!(needs.mode.outputs.mode == 'rnd' && github.ref == 'refs/heads/main') && !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-",
             ] {
                 assert!(test_job.contains(want), "{at}: test job lacks {want:?}");
@@ -2649,7 +2662,7 @@ fn every_template_tool_is_pinned_or_read_from_the_repository() {
         for (index, line) in lines.iter().enumerate() {
             let body = line.trim();
             let declared = index > 0 && lines[index - 1].trim_start().starts_with("# float:");
-            if body.starts_with("go-version-file: go.mod")
+            if body.starts_with("go-version-file: ") && body.ends_with("go.mod")
                 || body.starts_with("image: golang:latest") && declared
                 || body.contains("govulncheck@v")
                 || body.starts_with("node-version: 2")
@@ -2746,12 +2759,12 @@ fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
         assert_eq!(gate, lang);
         let after = &job[job.find("      - id: reuse\n").unwrap()..];
         let lines: Vec<&str> = after.lines().collect();
-        let mut checks = 0;
+        // The Go template's `go test` twins are one check.
+        let mut checks = std::collections::BTreeSet::new();
         for (i, step_line) in lines.iter().enumerate() {
             let Some(run) = step_line.strip_prefix("      - run: ") else {
                 continue;
             };
-            checks += 1;
             assert!(
                 lines[i + 1].contains("steps.reuse.outputs.reused != 'true'"),
                 "{lang}: {run} runs although reused"
@@ -2762,8 +2775,13 @@ fn every_reused_check_is_skipped_and_named_in_the_gate_line() {
                 other => other,
             };
             assert!(commands.contains(run), "{lang}: {run} is not in {commands}");
+            checks.insert(run.to_string());
         }
-        assert_eq!(checks, commands.split(" && ").count(), "{lang}: {commands}");
+        assert_eq!(
+            checks.len(),
+            commands.split(" && ").count(),
+            "{lang}: {commands}"
+        );
     }
 }
 
@@ -2864,4 +2882,332 @@ fn the_waiting_line_is_printed_every_five_minutes() {
     }
     let _ = std::fs::remove_dir_all(&origin);
     let _ = std::fs::remove_dir_all(&stub);
+}
+
+// Floats, one Node major, the Go module directory and the version route.
+
+/// All eight templates, as (`forge/lang.yaml`, text).
+fn every_template() -> Vec<(String, String)> {
+    let mut all = Vec::new();
+    for (forge, _) in FORGES {
+        for lang in LANGS {
+            let text = template_of(forge, lang).replace("\r\n", "\n");
+            all.push((format!("{forge}/{lang}.yaml"), text));
+        }
+    }
+    all
+}
+
+/// `X.Y.Z`, with any `-suffix` an image tag may carry.
+fn exact_version(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('-').next().unwrap().split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `line` selects something that moves under the workflow's feet.
+fn floats(line: &str) -> bool {
+    let body = line.trim().trim_start_matches("- ");
+    let Some((key, value)) = body.split_once(':') else {
+        return false;
+    };
+    let value = unquote(value);
+    match key {
+        "image" => {
+            value.ends_with(":latest")
+                || value
+                    .strip_prefix("python:")
+                    .is_some_and(|tag| !exact_version(tag))
+        }
+        "python-version" => !exact_version(value),
+        "runs-on" => value == "ubuntu-latest",
+        _ => false,
+    }
+}
+
+#[test]
+fn every_floating_input_in_a_template_says_why() {
+    for (line, want) in [
+        ("image: rust:latest", true),
+        ("image: python:3.12", true),
+        ("image: python:3.12.9-slim", false),
+        ("python-version: \"3.12\"", true),
+        ("- runs-on: ubuntu-latest", true),
+        ("runs-on: ubuntu-26.04", false),
+    ] {
+        assert_eq!(floats(line), want, "{line}");
+    }
+    let mut offenders = Vec::new();
+    for (at, text) in every_template() {
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let declared = i > 0 && lines[i - 1].trim_start().starts_with("# float:");
+            if floats(line) && !declared {
+                offenders.push(format!("{at}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "pin these, or put `# float: <reason>` on the line before:\n{}",
+        offenders.join("\n")
+    );
+}
+
+#[test]
+fn every_node_major_in_the_templates_is_the_one_constant() {
+    let forms = [
+        "image: node:",
+        "node-version:",
+        "nodejs.org/dist/latest-v",
+        "node-v",
+    ];
+    let mut seen = [0; 4];
+    for (at, text) in every_template() {
+        for (i, line) in text.lines().enumerate() {
+            for (form, count) in forms.iter().zip(&mut seen) {
+                for (from, _) in line.match_indices(form) {
+                    let rest = line[from + form.len()..].trim_start();
+                    let major = match *form {
+                        // The URL ends `.x`; a selector ends where its pattern does.
+                        "nodejs.org/dist/latest-v" => rest.strip_suffix(".x").unwrap_or(rest),
+                        "node-v" => rest.split(|c: char| !c.is_ascii_digit()).next().unwrap(),
+                        _ => rest.trim_end(),
+                    };
+                    // `node-version:` itself holds `node-v`, and is not a selector.
+                    if *form == "node-v" && major.is_empty() {
+                        continue;
+                    }
+                    *count += 1;
+                    assert_eq!(major, NODE_MAJOR, "{at}:{}: {}", i + 1, line.trim());
+                }
+            }
+        }
+    }
+    for (form, count) in forms.iter().zip(seen) {
+        assert!(count > 0, "no {form:?} in any template");
+    }
+}
+
+/// The `run: |` script of the step named `name`, dedented.
+#[cfg(unix)]
+fn named_step_script(text: &str, name: &str) -> String {
+    let from = text
+        .find(&format!("      - name: {name}\n"))
+        .unwrap_or_else(|| panic!("no step {name}"));
+    step_script(&text[from..].replacen("- name:", "- id:", 1), name)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_push_gate_does_not_count_main_s_own_signature() {
+    if tool_absent("bash") {
+        return;
+    }
+    // curl as a shell function: it keeps the posted body and answers 201.
+    let curl = "curl() { cat > /dev/null; while [ $# -gt 0 ]; do if [ \"$1\" = -d ]; then printf '%s' \"$2\" > body.json; fi; shift; done; printf 201; }\n";
+    for (at, text) in every_template() {
+        let script = named_step_script(&text, "greensummit/push-gate");
+        assert!(!script.contains("jq "), "{at}: the image may lack jq");
+        for (gates, want) in [
+            (r#"["ci-main-rust"]"#, "failure"),
+            (r#"["ci-main-rust","ci-main-go"]"#, "failure"),
+            ("[]", "failure"),
+            ("", "failure"),
+            (r#"["ci-main-rust","pre-push-cargo-test"]"#, "success"),
+            (r#"["pre-push-cargo-test","ci-main-rust"]"#, "success"),
+        ] {
+            let dir = scratch("push-gate");
+            let out = step(
+                &format!("{curl}{script}"),
+                &dir,
+                &[
+                    ("GATES", gates),
+                    ("TOKEN", "t"),
+                    ("SHA", "0123456789"),
+                    ("RUN_URL", "u"),
+                    ("GITHUB_API_URL", "http://forge.invalid"),
+                    ("GITHUB_REPOSITORY", "o/r"),
+                ],
+            );
+            let body = std::fs::read_to_string(dir.join("body.json")).unwrap_or_else(|e| {
+                panic!(
+                    "{at} {gates}: {e}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            });
+            assert!(
+                body.contains(&format!("\"state\":\"{want}\"")),
+                "{at} {gates}: {body}"
+            );
+            assert_eq!(out.status.success(), want == "success", "{at} {gates}");
+            let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
+        }
+    }
+}
+
+/// The steps of the job body `job`, each from its `- ` line to the next,
+/// comment lines left out.
+fn steps_of(job: &str) -> Vec<String> {
+    let mut steps: Vec<String> = Vec::new();
+    for line in job.lines() {
+        if line.starts_with("      - ") {
+            steps.push(String::new());
+        }
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if let Some(step) = steps.last_mut() {
+            step.push_str(line);
+            step.push('\n');
+        }
+    }
+    steps
+}
+
+#[test]
+fn the_github_go_template_runs_in_the_module_directory() {
+    let text = template_of("github", "go").replace("\r\n", "\n");
+    let drift = greengate_runtime::hooks::tree_parity::builtin_drift_texts(
+        "greengate.conf",
+        &[],
+        &[(".github/workflows/go.yaml".to_string(), text.clone())],
+    );
+    // Nothing new: the one finding is the root step's trailing `# …`
+    // comment, which parity has never read through; the step keeps its form.
+    let [known] = drift.as_slice() else {
+        panic!("{drift:?}");
+    };
+    assert!(
+        known
+            .what
+            .contains("a plain scalar YAML may read differently"),
+        "{known}"
+    );
+    for module in [".", "svc/api"] {
+        let set = text
+            .replace("${{ vars.GO_MODULE || '.' }}", module)
+            .replace("(vars.GO_MODULE || '.')", &format!("'{module}'"));
+        let jobs = jobs_of(&set);
+        let mut files = 0;
+        let mut go_steps = 0;
+        for step in jobs.iter().flat_map(|job| steps_of(&job.body)) {
+            for (key, name) in [
+                ("go-version-file: ", "go.mod"),
+                ("cache-dependency-path: ", "go.sum"),
+            ] {
+                if let Some((_, value)) = step.split_once(key) {
+                    files += 1;
+                    let value = value.lines().next().unwrap();
+                    assert_eq!(value, format!("{module}/{name}"), "{step}");
+                }
+            }
+            let runs_go = step.contains("run:")
+                && [
+                    "go version",
+                    "go vet",
+                    "go test",
+                    "go install",
+                    "gofmt -l",
+                    "govulncheck ./",
+                ]
+                .iter()
+                .any(|c| step.contains(c));
+            // The mode step only names the go commands it defers.
+            if !runs_go || step.contains("- id: mode\n") {
+                continue;
+            }
+            go_steps += 1;
+            // The attested step has no directory of its own: it runs only at
+            // the root.
+            if step.contains("!contains(") && step.contains("go test ./...") {
+                assert!(step.contains(" == '.'"), "{step}");
+                assert!(!step.contains("working-directory:"), "{step}");
+            } else {
+                assert!(
+                    step.contains(&format!("working-directory: {module}\n")),
+                    "{step}"
+                );
+            }
+        }
+        // Two setup-go steps, two files each.
+        assert_eq!(files, 4);
+        // gate, gofmt, vet, two go test, the rnd test, install, govulncheck.
+        assert_eq!(go_steps, 8);
+
+        let suite = jobs.iter().find(|j| j.name == "go").unwrap();
+        for (label, context) in events() {
+            if !runs(&jobs, &context).contains(&"go".to_string()) {
+                continue;
+            }
+            let tests = steps_of(&suite.body)
+                .iter()
+                .filter(|s| s.contains("go test ./...") || s.contains("go test -json"))
+                .filter(|s| !s.contains("- id: gate\n"))
+                .filter(|s| {
+                    let condition = s
+                        .lines()
+                        .find_map(|l| l.trim_start().strip_prefix("if: "))
+                        .unwrap()
+                        .replace("steps.reuse.outputs.reused != 'true'", "'a' == 'a'")
+                        .replace(
+                            "!contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test')",
+                            "'a' == 'a'",
+                        )
+                        .replace("!cancelled()", "'a' == 'a'");
+                    Condition::evaluate(&condition, &context)
+                })
+                .count();
+            assert_eq!(tests, 1, "GO_MODULE={module} on {label}");
+        }
+    }
+    // The rnd labeller reads the log at the workspace root, wherever go ran.
+    assert!(text.contains("tee \"$GITHUB_WORKSPACE/.ci/go-test.json\""));
+    assert!(text.contains("if [ -f .ci/go-test.json ]; then"));
+}
+
+#[test]
+fn the_github_rust_template_reads_main_s_signature_as_ci_at_main() {
+    let text = template_of("github", "rust").replace("\r\n", "\n");
+    assert!(text.contains(&format!(
+        "      - id: attest-main\n        uses: greenharness/greensummit@{}\n        with:\n          principal: ci@main\n",
+        greensummit_pin("github")
+    )));
+    let reads = "contains(fromJSON(steps.attest-main.outputs.gates || '[]'), 'ci-main-rust')";
+    assert!(text.contains(&format!("&& !{reads} }}}}\n")), "cargo test");
+    assert!(text.contains(&format!("          COVERED: ${{{{ {reads} }}}}\n")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_covered_tree_runs_no_test_on_rnd_main_and_is_green() {
+    if tool_absent("bash") || tool_absent("awk") {
+        return;
+    }
+    let text = template_of("github", "rust").replace("\r\n", "\n");
+    let cargo = "cargo() { echo cargo was called >&2; return 1; }\n";
+    let test = format!("{cargo}{}", step_script(&text, "test"));
+    let dir = scratch("covered");
+    let out = step(&test, &dir, &[("COVERED", "false")]);
+    assert!(!out.status.success(), "an uncovered tree runs the suite");
+    let out = step(&test, &dir, &[("COVERED", "true")]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("cargo was called"), "{stderr}");
+    assert!(stdout.contains("no test run: ci@main signed"), "{stdout}");
+    let run = labelled(
+        &step_script(&text, "label"),
+        &dir,
+        "aaaaaaa1111111",
+        "success",
+    );
+    assert!(
+        run.status.contains("\"state\":\"success\"") && run.status.contains("main green"),
+        "{}",
+        run.status
+    );
+    let _ = std::fs::remove_dir_all(&dir); // best-effort cleanup
 }

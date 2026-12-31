@@ -112,6 +112,13 @@ mod tests {
         assert!(plan_exempt(here(), bogus).is_off());
     }
 
+    /// greensummit 2.0 refused the directive, which made the whole spec invalid.
+    #[test]
+    fn a_version_exempt_spec_is_valid() {
+        let spec = greensummit::spec::parse_spec(b"@version-exempt ci-main-rust\n").unwrap();
+        assert_eq!(spec.version_exempt, ["ci-main-rust"]);
+    }
+
     #[test]
     fn a_gate_declares_a_file_or_a_directory_above_it() {
         let spec = greensummit::spec::parse_spec(b"lint src amont.conf\ntest src\n").unwrap();
