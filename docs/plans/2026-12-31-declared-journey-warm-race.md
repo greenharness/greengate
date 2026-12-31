@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f452-greengate-declared-journey-flakes-on-macos
 repos: [greengate]
 ticket: decisions:follow-ups/f452-greengate-declared-journey-flakes-on-macos
@@ -34,11 +34,11 @@ host can stall the worker there.
 
 ## Phases
 
-- [ ] Phase 1 — `warm` in `crates/greengate/tests/it/tree_gates.rs` repeats
+- [x] Phase 1 — `warm` in `crates/greengate/tests/it/tree_gates.rs` repeats
   `amont warm` while its output holds "another run holds the cache", 200 ms
   apart, up to 120 s, then fails with the output. No product code changes: the
   skip is the designed behaviour of a commit-time warm.
-- [ ] Phase 2 — a test in `crates/greengate/tests/it/tree_gates.rs` makes the
+- [x] Phase 2 — a test in `crates/greengate/tests/it/tree_gates.rs` makes the
   race certain: a gate whose script writes a marker file then sleeps 3 s, a
   child `amont warm` spawned on it, a wait for the marker (the lock is then
   held), then `warm(&r)`, asserting its output holds `: already warm` (or
@@ -58,4 +58,13 @@ No change to the product's warm or lock.
 ## Code review
 - greengate: backend, lang:rust, unix, tui (no output change; run for the gate)
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=df80f75720c9 -->
+## Verification results
+
+- Phase 2's test with the retry forced off (`if true ||`): failed. Restored: passed.
+- `flows::declared` (1 test, 152 s) and the `tree` tests (76 s): passed.
+
+## Implementation review
+
+implementation-review: approve-with-changes, 2 low (ticks; accept the `: warm (` line), applied. code-review lang:rust: approve, 1 low (worker `try_wait` in the wait loop), applied.
+
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=0b7aed2e162c -->

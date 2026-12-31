@@ -271,6 +271,10 @@ fn a_warm_waits_for_the_worker_that_holds_the_lock() {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !marker.exists() {
         assert!(Instant::now() < deadline, "the gate never started");
+        assert!(
+            worker.try_wait().expect("try_wait").is_none(),
+            "the worker exited before the gate started"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -278,7 +282,13 @@ fn a_warm_waits_for_the_worker_that_holds_the_lock() {
     let out = warm(&r);
     let reaped = worker.wait().expect("wait for the worker");
     assert!(reaped.success(), "the worker failed: {reaped:?}");
-    assert!(out.contains(": already warm"), "{out}");
+    // "already warm" when the worker finished first; "warm (" when it released
+    // the lock between the foreground's is_warm and try_lock. A skip matches
+    // neither, so the test still fails without the retry.
+    assert!(
+        out.contains(": already warm") || out.contains(": warm ("),
+        "{out}"
+    );
     assert!(!namespaces(&r, "slow").is_empty(), "no namespace was made");
 }
 
