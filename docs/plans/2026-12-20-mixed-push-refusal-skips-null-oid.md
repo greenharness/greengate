@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f287-greengate-mixed-push-null-oid-refusal
 repos: [greengate]
 adrs: [ADR-0022]

@@ -2538,6 +2538,7 @@ fn a_mixed_push_refusal_names_no_null_oid() {
     let repo = bare_repo();
     repo.stage("Cargo.lock", "# fixture\n");
     repo.commit("chore: a rust project");
+    shim(&repo, "cargo-audit", "exit 0"); // exists, so the check proceeds
     shim(&repo, "cargo", &cargo_reaching("app v0.1.0 (/repo/app)"));
     let head_oid = |repo: &Repo| {
         String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout)

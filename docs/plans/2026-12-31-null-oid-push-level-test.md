@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f460-greengate-null-oid-push-level-test
 repos: [greengate]
 adrs: [ADR-0022, ADR-0080]
@@ -49,8 +49,8 @@ null filter in `release_commits` is gone.
 which already excludes a null local oid.
 
 `load_at` given the placeholder no longer calls git. It returns no entries,
-`unreadable: true` and the note "a tagged commit is not in this repository: no
-waiver covers this push". The refusal and its hint are unchanged; today's note
+`unreadable: true` and the note "a tag in this push names no commit in this
+repository, so no waiver covers the push; push the other tags without it". The refusal and its hint are unchanged; today's note
 prints the 40 zeros in its `git ls-tree` hint.
 
 The ticket asks for a push of one `v*` tag and one delete. Since greengate#784
@@ -70,14 +70,19 @@ of the placeholder) and a `v*` delete.
 
 Observed 2026-12-31:
 
-- Branch: `cargo test -p greengate-runtime audit` 61 passed; `cargo test -p greengate --test it audit` 72 passed.
+- Branch: `cargo test -p greengate-runtime audit` 61 passed; `cargo test -p greengate --test it audit` 72 passed. The push test also passes with no real `cargo-audit` on `PATH`.
 - `waiver_source` skip removed: the push test fails (`waivers read from tag commit 0000000000, …`) and the unit test fails.
 - Same mutation, two refs (tag on `HEAD` and delete), unwaived: exit 1, no zeros, passes.
 - `load_at` skip removed: the push test fails.
+- Waived control (`HEAD` waiver): tag on `HEAD` and delete exits 0; adding the absent tag exits 1.
 
 ## Phases
 
-- [x] Phase 1 — `crates/greengate/tests/it/audit.rs`, `crates/greengate-runtime/src/hooks/audit.rs`, `docs/plans/2026-12-20-mixed-push-refusal-skips-null-oid.md`, `changes/null-placeholder-waiver-note.md`
+- [x] Phase 1 — `crates/greengate/tests/it/audit.rs`, `crates/greengate-runtime/src/hooks/audit.rs`, `docs/plans/2026-12-20-mixed-push-refusal-skips-null-oid.md`, `changes/absent-tag-waiver-note-names-no-null-oid.md`
+
+## Implementation review
+
+- implementation-review: approve-with-changes; test lacked a `cargo-audit` shim (fixed), status, note text, fragment name, waived-control line (fixed). 89k tokens, 44 s. Delta pending.
 
 ## Decision log
 
