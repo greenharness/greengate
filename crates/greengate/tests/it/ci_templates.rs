@@ -1514,6 +1514,151 @@ fn a_tag_on_an_unsigned_tree_is_refused_and_a_signed_one_is_not() {
     }
 }
 
+/// The last line of origin's failing read: over 76 columns, ending in the
+/// HTTP status.
+#[cfg(unix)]
+const READ_ERROR: &str = "fatal: unable to access 'https://git.example.invalid/a-long-owner-name/a-long-repository-name.git/': The requested URL returned error: 503";
+
+/// Stubs beside the stub `curl`: a `git` that fails the reads of origin
+/// `$FAIL_OP` (`all`: any of them) numbered `$FAIL_FROM` to `$FAIL_TO`, and a
+/// `date` and a `sleep` on one fake clock, so no test waits and every poll's
+/// sleep is logged.
+#[cfg(unix)]
+fn stub_reads(stub: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = stub_curl(stub);
+    let git = format!(
+        r#"#!/usr/bin/env bash
+op=$1
+[ "$op" != notes ] || op=notes-$4
+case $op in
+  ls-remote | fetch | notes-list | notes-show)
+    if [ "$FAIL_OP" = "$op" ] || [ "$FAIL_OP" = all ]; then
+      n=$(($(cat "$STUB/reads" 2> /dev/null || echo 0) + 1))
+      echo "$n" > "$STUB/reads"
+      if [ "$n" -ge "$FAIL_FROM" ] && [ "$n" -le "$FAIL_TO" ]; then
+        echo "remote: an earlier line" >&2
+        echo "{READ_ERROR}" >&2
+        exit 128
+      fi
+    fi
+    ;;
+esac
+exec '{}' "$@"
+"#,
+        real_git()
+    );
+    let date = "#!/usr/bin/env bash\ncat \"$STUB/clock\" 2> /dev/null || echo 0\n";
+    let sleep = r#"#!/usr/bin/env bash
+echo "$1" >> "$STUB/sleeps"
+echo $(($(cat "$STUB/clock" 2> /dev/null || echo 0) + $1)) > "$STUB/clock"
+"#;
+    for (name, body) in [("git", git.as_str()), ("date", date), ("sleep", sleep)] {
+        let path = bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// The indented lines under each line starting `head`, joined back together.
+#[cfg(unix)]
+fn wrapped_after(stderr: &str, head: &str) -> Vec<String> {
+    let mut lines = stderr.lines().peekable();
+    let mut found = Vec::new();
+    while let Some(line) = lines.next() {
+        if !line.starts_with(head) {
+            continue;
+        }
+        let mut text = String::new();
+        while let Some(more) = lines.next_if(|l| l.starts_with("  ")) {
+            text.push_str(&more[2..]);
+        }
+        found.push(text);
+    }
+    found
+}
+
+/// A failed read of origin is polled again like a missing note: only a wait
+/// whose last poll could not read origin ends in 3.
+#[cfg(unix)]
+#[test]
+fn a_failed_read_of_origin_is_retried_until_the_wait_ends() {
+    if tool_absent("bash") || tool_absent("git") || tool_absent("awk") {
+        return;
+    }
+    let snippet = between(&template_of("github", "rust"), "greengate main note");
+    let (unsigned, _) = evidence_origin();
+    let (signed, _) = evidence_origin();
+    note(&signed, "t-m", "ci-main-rust");
+    let wait_for_note = |origin: &Path, op: &str, from: u32, to: u32| {
+        let stub = scratch("read-stub");
+        stub_reads(&stub);
+        let call = format!(
+            "export FAIL_OP={op} FAIL_FROM={from} FAIL_TO={to}\n\
+             gg_main_note ci-main-rust \"$(git rev-parse 'HEAD^{{tree}}')\" 5 1"
+        );
+        let run = evidence_call(&snippet, origin, 'm', &stub, &call, Some(TOKEN));
+        let sleeps = std::fs::read_to_string(stub.join("sleeps")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&stub); // best-effort cleanup
+        (run, sleeps)
+    };
+    let retry = "evidence: could not read origin's notes (";
+    let refusal = "evidence: could not read refs/notes/greensummit from origin:";
+
+    for op in ["ls-remote", "fetch", "notes-list", "notes-show"] {
+        let (run, sleeps) = wait_for_note(&signed, op, 1, 1);
+        assert_eq!(run.code, 0, "{op}: {}", run.stderr);
+        assert_eq!(sleeps, "1\n", "{op}");
+        assert!(
+            run.stderr
+                .contains("evidence: could not read origin's notes (0/5 s), retrying:\n"),
+            "{op}: {}",
+            run.stderr
+        );
+        assert_eq!(wrapped_after(&run.stderr, retry), [READ_ERROR], "{op}");
+    }
+
+    // Every read fails: a retry line per poll, then the refusal alone.
+    let (all, sleeps) = wait_for_note(&signed, "all", 1, 999);
+    assert_eq!(all.code, 3, "{}", all.stderr);
+    assert_eq!(sleeps, "1\n".repeat(5));
+    assert_eq!(wrapped_after(&all.stderr, retry), [READ_ERROR; 5]);
+    assert_eq!(wrapped_after(&all.stderr, refusal), [READ_ERROR]);
+    assert!(!all.stderr.contains("waiting for"), "{}", all.stderr);
+    assert!(
+        all.stderr.contains("evidence: next: check the network"),
+        "{}",
+        all.stderr
+    );
+    assert!(
+        all.stderr.lines().all(|l| l.len() <= 80),
+        "a line wider than 80 columns: {}",
+        all.stderr
+    );
+
+    // A blip followed by clean reads that find no note is a missing note.
+    let (blip, sleeps) = wait_for_note(&unsigned, "ls-remote", 1, 1);
+    assert_eq!(blip.code, 1, "{}", blip.stderr);
+    assert_eq!(sleeps, "1\n".repeat(5));
+    assert_eq!(wrapped_after(&blip.stderr, retry), [READ_ERROR]);
+    assert!(!blip.stderr.contains(refusal), "{}", blip.stderr);
+
+    // No note, then no read: the last poll decides.
+    let (lost, sleeps) = wait_for_note(&unsigned, "ls-remote", 2, 999);
+    assert_eq!(lost.code, 3, "{}", lost.stderr);
+    assert_eq!(sleeps, "1\n".repeat(5));
+    assert_eq!(wrapped_after(&lost.stderr, refusal), [READ_ERROR]);
+    assert!(
+        !lost.stderr.contains("no ci-main-rust note"),
+        "{}",
+        lost.stderr
+    );
+
+    for origin in [&unsigned, &signed] {
+        let _ = std::fs::remove_dir_all(origin); // best-effort cleanup
+    }
+}
+
 /// The ref of an action line (`uses: <ref>` or `- uses: <ref>`), or `None`
 /// for any other line. Matched on the key, not a substring: the templates'
 /// `statuses: write` lines contain `uses:`.

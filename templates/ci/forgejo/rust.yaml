@@ -585,8 +585,9 @@ jobs:
           # runs no test. gg_main_note waits for a note on the tree whose `gates` line
           # names the gate as a whole word. Unverified: it only says when to stop
           # waiting; the verify step decides. Returns 0 found; 1 none after the wait
-          # (what, why, next on stderr); 2 usage (a poll below 1 too); 3 origin's notes, or the note on the
-          # tree, could not be read (a missing ref is "not yet").
+          # (what, why, next on stderr); 2 usage (a poll below 1 too); 3 the last poll of
+          # the wait could not read origin (a missing ref is "not yet"). A failed read is
+          # polled again, like a missing note, until the wait ends.
           gg_main_note() { # <gate> <tree> <wait-s> <poll-s>
             local gate=${1:-} tree=${2:-} start now rc note err said=
             case "${3:-}:${4:-}" in
@@ -627,13 +628,17 @@ jobs:
                 rc=0 # origin has no notes yet
               fi
               if [ "$rc" != 0 ]; then
-                echo "evidence: could not read refs/notes/greensummit from origin:" >&2
-                printf '  %s\n' "$(printf '%s\n' "$err" | tail -n 1 | cut -c1-76)" >&2
-                echo "evidence: next: check the network and the job token, then re-run this release" >&2
-                return 3
+                # git's last line, wrapped and never cut: the HTTP status ends it
+                err=$(printf '%s\n' "$err" | tail -n 1 | fold -s -w 76 | sed 's/^/  /')
               fi
               now=$(date +%s)
               if [ $((now - start)) -ge "$3" ]; then
+                if [ "$rc" != 0 ]; then
+                  echo "evidence: could not read refs/notes/greensummit from origin:" >&2
+                  printf '%s\n' "$err" >&2
+                  echo "evidence: next: check the network and the job token, then re-run this release" >&2
+                  return 3
+                fi
                 echo "evidence: no $gate note for tree ${tree:0:7} after $((now - start))s." >&2
                 echo "evidence: why: main's CI never passed this tree (red, [skip ci]," >&2
                 echo "  not merged), or its sign job failed, or ATTEST_SIGNING_KEY is unset." >&2
@@ -643,7 +648,12 @@ jobs:
                 echo "  https://greenharness.github.io/greengate/ci.html#signing-mains-evidence" >&2
                 return 1
               fi
-              echo "evidence: waiting for the $gate note on tree ${tree:0:7} ($((now - start))/$3 s)" >&2
+              if [ "$rc" != 0 ]; then
+                echo "evidence: could not read origin's notes ($((now - start))/$3 s), retrying:" >&2
+                printf '%s\n' "$err" >&2
+              else
+                echo "evidence: waiting for the $gate note on tree ${tree:0:7} ($((now - start))/$3 s)" >&2
+              fi
               sleep "$4"
             done
           }
