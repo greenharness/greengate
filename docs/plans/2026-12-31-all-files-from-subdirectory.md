@@ -63,7 +63,7 @@ meaning of `--all-files`.
 
 ## Implementation review
 
-- implementation-review: round 1 rework (outcome count, stamp test, no piloted run, status) fixed; the Delta approve-with-changes asked to rename `r` to `repo` in four new functions: done.
+- implementation-review: round 1 rework (outcome count, stamp test, no piloted run, status) fixed; the Delta approve-with-changes asked to rename `r` to `repo` in four new functions: done. Confirming Delta: approve-with-changes, one comment still says `r` for the renamed parameter (`deliberate: wording, after the Delta`).
 - backend: approve-with-changes, run-tests-js and stamp tests added; Delta approve. lang:rust: approve-with-changes (`pub(crate)`, marker test) fixed; Delta approve. unix: approve.
 
 ## Outcome
