@@ -353,13 +353,14 @@ fn an_unknown_name_is_still_unknown() {
 /// `tsconfig.json` and `jsconfig.json` are parsed in-process as JSONC, so the
 /// test needs no `node`.
 fn run_all_files_from_a_subdirectory(env: &[(&str, &str)]) {
-    let r = Repo::new();
-    r.stage("tsconfig.json", "{ \"a\": }\n");
-    r.stage("pkg/jsconfig.json", "{ \"a\": 1 }\n");
-    r.commit("chore: seed");
+    let repo = Repo::new();
+    repo.stage("tsconfig.json", "{ \"a\": }\n");
+    repo.stage("pkg/jsconfig.json", "{ \"a\": 1 }\n");
+    repo.commit("chore: seed");
 
     let mut cmd = crate::common::amont_cmd();
-    cmd.args(["run", "--all-files"]).current_dir(r.path("pkg"));
+    cmd.args(["run", "--all-files"])
+        .current_dir(repo.path("pkg"));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -403,26 +404,26 @@ fn all_files_from_a_subdirectory_survives_literal_pathspecs() {
 #[cfg(unix)]
 #[test]
 fn a_root_marker_gate_runs_from_a_subdirectory() {
-    let r = Repo::new();
-    r.stage("marker", "opted in\n");
-    r.stage("a.txt", "x\n");
-    r.stage(
+    let repo = Repo::new();
+    repo.stage("marker", "opted in\n");
+    repo.stage("a.txt", "x\n");
+    repo.stage(
         "amont.conf",
         &crate::common::maintenance("pre-commit  root-marker-gate  *.txt+marker  block  false\n"),
     );
-    r.commit("chore: seed");
+    repo.commit("chore: seed");
     let trusted = crate::common::amont_cmd()
         .arg("trust")
-        .current_dir(&r.dir)
+        .current_dir(&repo.dir)
         .output()
         .expect("amont trust");
     assert!(trusted.status.success(), "could not trust the manifest");
-    std::fs::create_dir_all(r.path("pkg")).expect("mkdir pkg");
+    std::fs::create_dir_all(repo.path("pkg")).expect("mkdir pkg");
 
     for args in [&["run", "--all-files"][..], &["run", "--stamp"][..]] {
         let out = crate::common::amont_cmd()
             .args(args)
-            .current_dir(r.path("pkg"))
+            .current_dir(repo.path("pkg"))
             .output()
             .expect("amont run");
         let text = format!(

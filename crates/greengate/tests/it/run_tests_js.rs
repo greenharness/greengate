@@ -18,11 +18,11 @@ fn push_range(r: &Repo, from: &str, to: &str) -> i32 {
 }
 
 /// [`push_range`], with the hook started in `cwd` (a subdirectory of `r`).
-fn push_range_from(r: &Repo, cwd: &std::path::Path, from: &str, to: &str) -> i32 {
+fn push_range_from(repo: &Repo, cwd: &std::path::Path, from: &str, to: &str) -> i32 {
     let line = format!("refs/heads/main {to} refs/heads/main {from}\n");
     let mut child = crate::common::amont_cmd()
         .arg("--hooks-dir")
-        .arg(r.path(".git/hooks"))
+        .arg(repo.path(".git/hooks"))
         .arg("pre-push-run-tests-js")
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -87,18 +87,18 @@ fn the_gate_finds_the_root_package_from_a_subdirectory() {
     if missing("npm") {
         return;
     }
-    let r = Repo::new();
-    r.stage(
+    let repo = Repo::new();
+    repo.stage(
         "package.json",
         r#"{"name":"t","scripts":{"typecheck":"echo typecheck>>ran.txt","test:unit":"echo unit>>ran.txt","test":"echo test>>ran.txt"}}"#,
     );
-    r.commit("chore: base");
-    let base = head(&r);
-    r.stage("src/a.js", "const x = 1;\n");
-    r.commit("feat: a");
-    let sub = r.path("src");
-    assert_eq!(push_range_from(&r, &sub, &base, &head(&r)), 0);
-    let ran = std::fs::read_to_string(r.path("ran.txt")).unwrap_or_default();
+    repo.commit("chore: base");
+    let base = head(&repo);
+    repo.stage("src/a.js", "const x = 1;\n");
+    repo.commit("feat: a");
+    let sub = repo.path("src");
+    assert_eq!(push_range_from(&repo, &sub, &base, &head(&repo)), 0);
+    let ran = std::fs::read_to_string(repo.path("ran.txt")).unwrap_or_default();
     assert_eq!(
         ran.lines().map(str::trim).collect::<Vec<_>>(),
         vec!["typecheck", "unit", "test"],
