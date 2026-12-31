@@ -1043,9 +1043,9 @@ fn a_tag_in_every_language_template_runs_evidence_not_the_suite() {
     }
 }
 
-/// `gg_main_note` and `gg_main_verified`, as the rust template carries them:
-/// a tree main never signed is refused after the wait; a note naming the
-/// gate as a whole word ships; only a verified element of the gate passes.
+/// `gg_main_note`, as the rust template carries it: a tree main never signed
+/// is refused after the wait, and so is one whose note names other gates,
+/// saying which, with the same why and next lines.
 #[cfg(unix)]
 #[test]
 fn a_tag_on_an_unsigned_tree_is_refused_with_what_the_note_names() {
@@ -1108,6 +1108,12 @@ fn a_tag_on_an_unsigned_tree_is_refused_with_what_the_note_names() {
         "{}",
         run.stderr
     );
+    for want in [
+        "why: main's CI never passed this tree",
+        "evidence: next: fix main",
+    ] {
+        assert!(run.stderr.contains(want), "{want}: {}", run.stderr);
+    }
     let _ = std::fs::remove_dir_all(&origin);
 }
 
