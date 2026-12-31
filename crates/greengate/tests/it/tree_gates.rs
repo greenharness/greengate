@@ -322,13 +322,18 @@ fn a_slow_tree_gate_is_cancelled_at_the_slack_and_never_stamps() {
         .expect("the gate recorded its child")
         .trim()
         .to_string();
-    let alive = Command::new("kill")
-        .args(["-0", &pid])
-        .stderr(Stdio::null())
-        .status()
-        .expect("kill -0")
-        .success();
-    assert!(!alive, "the gate's child {pid} outlived the commit");
+    // Running, not merely listed: the killed child is an orphan, and until
+    // init reaps it (late on a loaded host) `kill -0` still answers for the
+    // zombie, while the product's group check already reads the group as gone.
+    let stat = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid])
+        .output()
+        .expect("ps");
+    let stat = String::from_utf8_lossy(&stat.stdout).trim().to_string();
+    assert!(
+        stat.is_empty() || stat.starts_with('Z'),
+        "the gate's child {pid} outlived the commit: {stat}"
+    );
 }
 
 /// A foreground `warm` that meets a background worker holding the gate's lock
