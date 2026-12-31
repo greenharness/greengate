@@ -50,7 +50,7 @@ meaning of `--all-files`.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-runtime/src/dispatch.rs`: `enter_all_files_mode` calls `tracked_paths()`; `tracked_paths` calls a new `Option`-returning helper in `crates/greengate-runtime/src/git.rs` that runs `git --no-literal-pathspecs ls-files -z --full-name -- :/` (not through `stdout_paths`, which would put `-z` before `ls-files`), so an inherited `GIT_LITERAL_PATHSPECS=1` cannot empty the list; `crates/greengate-runtime/src/hooks/common.rs`: `tracked_files()` (opt-in scopes) calls the same helper, still `None` when git fails; `crates/greengate-runtime/src/hooks/run_tests.rs`: the `run-tests-js` package list calls the same helper, still `Unavailable` when git fails; remove the stale passage in `tracked_paths`'s doc in `lib.rs` (from "Cosmetic here" to the end); a test in `crates/greengate/tests/it/run_mode.rs` that commits a broken `tsconfig.json` at the root plus a good `pkg/jsconfig.json` (JSONC, parsed without `node`), runs `amont run --all-files` from `pkg/` and expects it to fail naming `tsconfig.json` and not `jsconfig.json` (without the change only `jsconfig.json` is listed and is reported invalid, looked up at the root); a test that a check gated on a root marker still runs from `pkg/`; the `tsconfig.json` test repeated with `GIT_LITERAL_PATHSPECS=1` set on the `amont` command, with the same expected failure (the root `tsconfig.json` must be invalid JSONC, e.g. `{ "a": }`); a `changes/` fragment.
+- [x] Phase 1 — `crates/greengate-runtime/src/dispatch.rs`: `enter_all_files_mode` calls `tracked_paths()`; `tracked_paths` calls a new `Option`-returning helper in `crates/greengate-runtime/src/git.rs` that runs `git --no-literal-pathspecs ls-files -z --full-name -- :/` (not through `stdout_paths`, which would put `-z` before `ls-files`), so an inherited `GIT_LITERAL_PATHSPECS=1` cannot empty the list; `crates/greengate-runtime/src/hooks/common.rs`: `tracked_files()` (opt-in scopes) calls the same helper, still `None` when git fails; `crates/greengate-runtime/src/hooks/run_tests.rs`: the `run-tests-js` package list calls the same helper, still `Unavailable` when git fails; remove the stale passage in `tracked_paths`'s doc in `lib.rs` (from "Cosmetic here" to the end); a test in `crates/greengate/tests/it/run_mode.rs` that commits a broken `tsconfig.json` at the root plus a good `pkg/jsconfig.json` (JSONC, parsed without `node`), runs `amont run --all-files` from `pkg/` and expects it to fail naming `tsconfig.json` and not `jsconfig.json` (without the change only `jsconfig.json` is listed and is reported invalid, looked up at the root); a test that a check gated on a root marker still runs from `pkg/`; the `tsconfig.json` test repeated with `GIT_LITERAL_PATHSPECS=1` set on the `amont` command, with the same expected failure (the root `tsconfig.json` must be invalid JSONC, e.g. `{ "a": }`); a `changes/` fragment.
 
 ## Verification
 
@@ -60,6 +60,10 @@ meaning of `--all-files`.
 
 - A root-marker-gated check runs from `pkg/` under `--all-files`.
 - A blocking pre-commit gate whose only matching file is a broken one at the root: `amont run --stamp` from `pkg/` exits non-zero and writes no stamp.
+
+## Outcome
+
+Observed before the push: `cargo test -p greengate --test it run_mode` passes (13 tests); with the `greengate-runtime/src` changes reverted, the three new tests fail (the subdirectory run names no `tsconfig.json`; the root-marker gate is skipped from `pkg/`, for `--all-files` and `--stamp`). `cargo test -p greengate-runtime` passes. `deliberate: no dedicated test for the run-tests-js package list` (its fixture needs a JS toolchain; the call site shares the helper the three tests cover); filed as a leftover.
 
 ## 🧑 Your steps
 
