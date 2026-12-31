@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit a55d38f769af30015db3787a55f8ab7e9c63a593
+tree 5684a93c857717f55fef7b26a4636f2ee063f766
+canon 52f98d4e3ba5cd3b2a7db51a16c520568b20adfe
+patch 137d1e03e2f6215cec4c785407d63c508c46a299
+plan docs/plans/2026-12-20-tag-audit-refuses-foreign-checkout.md cd33945b09f34c9609e46501cd41cd09cb58e7eaec5ca48941f5fbf12a5d9d06
+review reviewed 9abf959fcbd3aa9132f227bf68406ef0065cddf28714666a1a9410cb93244ce0
+code-review backend carried fc9fea0397328b555840a7bae68c34186983a3aa08c089adafa6f664709959d2
+code-review lang:rust carried fc9fea0397328b555840a7bae68c34186983a3aa08c089adafa6f664709959d2
+preview not-required
+producer greenbelay 6.40.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABASa0ikVXKd8YyRc45e4KdnfTF6+fLGCFGSuvKbcVfJU
+FJG1M6nUTb8ZLWX9cjayb4QQEna5krQHrS2FN0a8i/Bw==
+-----END SSH SIGNATURE-----
