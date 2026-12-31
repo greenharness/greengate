@@ -155,7 +155,7 @@ pub fn staged_files(exts: &[&str]) -> Vec<String> {
 pub fn tracked_files() -> Option<Vec<String>> {
     static TRACKED: OnceLock<Option<Vec<String>>> = OnceLock::new();
     TRACKED
-        .get_or_init(|| match git::stdout_paths(&["ls-files"]) {
+        .get_or_init(|| match git::tracked_paths_in_repo() {
             Some(files) => Some(files),
             None => {
                 warn(

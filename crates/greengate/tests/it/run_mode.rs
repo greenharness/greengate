@@ -344,3 +344,98 @@ fn an_unknown_name_is_still_unknown() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("unknown check"), "{out}");
 }
+
+/// `--all-files` lists the whole repository whatever the directory it is run
+/// from (decisions f457). A bare `ls-files` lists only the cwd's subtree, in
+/// names relative to it, which then resolve against the root: the run checked
+/// a fraction of the tree and reported `pkg/`'s own file as missing.
+///
+/// `tsconfig.json` and `jsconfig.json` are parsed in-process as JSONC, so the
+/// test needs no `node`.
+fn run_all_files_from_a_subdirectory(env: &[(&str, &str)]) {
+    let repo = Repo::new();
+    repo.stage("tsconfig.json", "{ \"a\": }\n");
+    repo.stage("pkg/jsconfig.json", "{ \"a\": 1 }\n");
+    repo.commit("chore: seed");
+
+    let mut cmd = crate::common::amont_cmd();
+    cmd.args(["run", "--all-files"])
+        .current_dir(repo.path("pkg"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("amont run --all-files");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "the root file is broken:\n{text}"
+    );
+    assert!(
+        text.contains("tsconfig.json"),
+        "the root file was not listed from pkg/:\n{text}"
+    );
+    assert!(
+        !text.contains("jsconfig.json"),
+        "pkg/'s own file was judged against the wrong root:\n{text}"
+    );
+}
+
+#[test]
+fn all_files_from_a_subdirectory_checks_the_whole_repository() {
+    run_all_files_from_a_subdirectory(&[]);
+}
+
+/// git exports `GIT_LITERAL_PATHSPECS=1` to hooks run under
+/// `--literal-pathspecs`; the `:/` pathspec must not become a file name.
+#[test]
+fn all_files_from_a_subdirectory_survives_literal_pathspecs() {
+    run_all_files_from_a_subdirectory(&[("GIT_LITERAL_PATHSPECS", "1")]);
+}
+
+/// An opt-in marker at the root is a fact about the repository: a gated
+/// declaration still runs from a subdirectory, and `--stamp` there refuses to
+/// stamp what the gate fails. Before the fix the marker was invisible from
+/// `pkg/`, the check was skipped as not opted in, and the stamp was written.
+#[cfg(unix)]
+#[test]
+fn a_root_marker_gate_runs_from_a_subdirectory() {
+    let repo = Repo::new();
+    repo.stage("marker", "opted in\n");
+    repo.stage("a.txt", "x\n");
+    repo.stage(
+        "amont.conf",
+        &crate::common::maintenance("pre-commit  root-marker-gate  *.txt+marker  block  false\n"),
+    );
+    repo.commit("chore: seed");
+    let trusted = crate::common::amont_cmd()
+        .arg("trust")
+        .current_dir(&repo.dir)
+        .output()
+        .expect("amont trust");
+    assert!(trusted.status.success(), "could not trust the manifest");
+    std::fs::create_dir_all(repo.path("pkg")).expect("mkdir pkg");
+
+    for args in [&["run", "--all-files"][..], &["run", "--stamp"][..]] {
+        let out = crate::common::amont_cmd()
+            .args(args)
+            .current_dir(repo.path("pkg"))
+            .output()
+            .expect("amont run");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{args:?} from pkg/ skipped a gate its root marker opts in:\n{text}"
+        );
+        assert!(text.contains("root-marker-gate"), "{args:?}: {text}");
+    }
+}
