@@ -82,7 +82,7 @@ Observed 2026-12-31:
 
 ## Implementation review
 
-- implementation-review: approve-with-changes; test lacked a `cargo-audit` shim (fixed), status, note text, fragment name, waived-control line (fixed). 89k tokens, 44 s. Delta pending.
+- implementation-review: approve-with-changes; test lacked a `cargo-audit` shim (fixed), status, note text, fragment name, waived-control line (fixed). 89k tokens, 44 s. Delta: approve, all five resolved; 27k tokens, 16 s.
 
 ## Decision log
 
