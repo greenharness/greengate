@@ -1,0 +1,20 @@
+greengate-provenance-v1
+commit 1c7cd18c2bce0d9ce692d366a7b7bd7ac81e82ad
+tree 0709951342fc7cacba86fa817f3ad6ea7c81aad9
+canon ab71096e75ce3a149611d98dc59bb371bd21c469
+patch 801ff7b528c65477868b7ff308e9f42f4df94dbb
+plan docs/plans/2027-01-01-dispatch-audit-runs-every-leg.md 75396acaa9535c647fee844fb199cbb521418420abcf6ff306208c931b4aebde
+review reviewed 924f3b64bf49c5eed026c69f1de919b279bad81c544fee6ec4e4f910122066e7
+code-review backend reviewed 924f3b64bf49c5eed026c69f1de919b279bad81c544fee6ec4e4f910122066e7
+code-review lang:rust reviewed 924f3b64bf49c5eed026c69f1de919b279bad81c544fee6ec4e4f910122066e7
+code-review platform reviewed 924f3b64bf49c5eed026c69f1de919b279bad81c544fee6ec4e4f910122066e7
+code-review unix reviewed 924f3b64bf49c5eed026c69f1de919b279bad81c544fee6ec4e4f910122066e7
+preview not-required
+producer greenbelay 6.40.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAPDt+OyxeYjLUfWr/qUOTQr8N98AhhzKruhubmx6uPe
+JCSOnhrziBOOvwqSeuXgbQsioQpw56m3z4CoMix0DJDQ==
+-----END SSH SIGNATURE-----
