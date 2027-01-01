@@ -181,6 +181,14 @@ that and are not counted. The runs below go through `cargo test`.
   row and the `changes/` fragment say "up to 20 s more". Codex#1: a poll can
   start one more `get pods` after `until` when its 500 ms sleep crosses it.
   That behaviour is older than this change and is left as it is.
+- **Against Verification.** The full-run criterion is not met: `cluster_gates`
+  is green, while `flows::land` (10) and `detached_cluster` (1) still have
+  red tests from the causes named above. A targeted three-module run with the
+  fix was recorded only under the doubled throttle (two runs at once), which
+  is not counted. `cargo test -p greengate-runtime --lib cluster::` passed
+  (179 s). Beyond Phase 1: the `interrupted` wait (30 s to 120 s) and, from
+  the implementation review, `wait_for_fetch(kube, uid, wait, deadline)`
+  derives its own `until`, so two `Instant`s can no longer be swapped.
 - Host-wide load (200 `yes`, load 700) was stopped at another session's
   request after 27 min; none of its results are used.
 
@@ -200,4 +208,4 @@ Round 2 (sonnet):
 
 Codex (high effort), approve-with-changes: #1 polling may start one more call after `until` when the 500 ms sleep crosses it (medium, carried: behaviour older than this change); #2 no slow-Pending case (medium, carried: implementation adds it).
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=575ef21a3ae3 -->
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=87615836e963 -->

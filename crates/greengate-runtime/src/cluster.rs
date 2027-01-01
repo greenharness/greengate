@@ -1125,8 +1125,7 @@ fn run_in(
             cap,
         });
     }
-    let fetch_until = deadline.min(Instant::now() + config.start_wait);
-    let pod = wait_for_fetch(kube, &job.uid, fetch_until, deadline, config.start_wait)?;
+    let pod = wait_for_fetch(kube, &job.uid, config.start_wait, deadline)?;
     kube.send_bundle(&pod, &bundle, deadline)?;
     wait_for_gate(kube, &job.uid, deadline)?;
     kube.stream_logs(&pod, deadline);
@@ -2115,18 +2114,18 @@ fn poll<T>(
 /// Wait, bounded, for `fetch` — trusted image code, before any repository
 /// code — to be Running. The pod's name, or why not.
 ///
-/// `until` ends the polling, not a call: each `get pods` has its own
-/// `CALL_SECS` within the run's `deadline`. Bounding the call by `until`
-/// turned a slow answer near the end of the start wait (or any answer slower
-/// than a short `startWait`) into "the cluster did not answer", which sends
-/// every other cluster gate of the hook home too.
+/// `wait` ends the polling, not a call: each `get pods` has its own
+/// `CALL_SECS` within the run's `deadline`. Bounding the call by the end of
+/// the wait turned a slow answer near that end (or any answer slower than a
+/// short `startWait`) into "the cluster did not answer", which sends every
+/// other cluster gate of the hook home too.
 fn wait_for_fetch(
     kube: &Kube,
     uid: &str,
-    until: Instant,
-    deadline: Instant,
     wait: Duration,
+    deadline: Instant,
 ) -> Result<String, Fallback> {
+    let until = deadline.min(Instant::now() + wait);
     let found = poll(until, || {
         let Some(p) = pod_facts(kube, uid, deadline)? else {
             return Ok(None);
