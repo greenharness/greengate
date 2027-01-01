@@ -1,0 +1,1 @@
+A `kubectl get pods` slower than what is left of `greengate.cluster.startWait` is now read instead of reported as the cluster not answering, which sent every other cluster gate of the hook to run here too. The start wait ends the polling for `fetch` Running; the call in flight may take up to 20 s more to answer. (patch)

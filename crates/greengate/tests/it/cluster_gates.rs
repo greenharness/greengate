@@ -484,6 +484,41 @@ fn a_cluster_pass_writes_a_cluster_token_and_no_local_one() {
     assert_eq!(c.local_runs(), 0);
 }
 
+/// A `get pods` slower than the start wait is a slow answer, not a cluster
+/// that did not answer: the start wait ends the polling, never a call. Before,
+/// each call was cut at the start wait's end, so a loaded host (the fixture's
+/// 1 s `startWait`) read "kubectl timed out" and sent every cluster gate of
+/// the hook home — most of `cluster_gates`, red under load (indigo-tower).
+#[test]
+fn a_get_slower_than_the_start_wait_still_passes_on_the_cluster() {
+    let c = staged(GATE_AT_COMMIT);
+    c.answer("get_sleep", "2");
+    let (code, text) = c.pre_commit(&[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("timed out"), "{text}");
+    assert_eq!(c.local_runs(), 0, "the gate ran on the cluster: {text}");
+    assert!(c.cluster_log().is_empty(), "{}", c.cluster_log());
+}
+
+/// The same slow `get pods`, on a pod that stays pending: the start wait
+/// still ends, as "not Running", and the gate runs here. Not read as a
+/// cluster that did not answer.
+#[test]
+fn a_slow_get_of_a_pending_pod_still_ends_the_start_wait() {
+    let c = staged(GATE_AT_COMMIT);
+    c.answer("get_sleep", "2");
+    c.answer("start", "pending");
+    let (code, text) = c.pre_commit(&[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("timed out"), "{text}");
+    assert_eq!(c.local_runs(), 1, "the gate ran here: {text}");
+    assert!(
+        c.cluster_log().contains("not Running within 1 s"),
+        "{}",
+        c.cluster_log()
+    );
+}
+
 /// What the terminal says when the cluster does not prove a gate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Said {
@@ -1657,8 +1692,12 @@ mod interrupted {
         Group,
     }
 
+    /// A liveness bound, not a timing claim: a pass returns as soon as `done`
+    /// holds. 120 s, because a hook on a throttled host (`taskpolicy -b`, the
+    /// three cluster modules at once) took over 30 s to reach its first
+    /// `kubectl` call (indigo-tower).
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < until, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
