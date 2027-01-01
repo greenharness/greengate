@@ -285,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_covers_every_check() {
+    fn no_check_name_repeats() {
         let mut names: Vec<&str> = all_checks();
         names.sort_unstable();
         names.dedup();
