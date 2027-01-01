@@ -1,5 +1,8 @@
 name: CI
 
+# An audit (below) is named for the commit it checks; empty keeps GitHub's title.
+run-name: ${{ inputs.sha && format('audit {0}', inputs.sha) || '' }}
+
 # These hooks stand between the author and every commit/push in ~96 repos, so a
 # broken one is felt immediately and everywhere. `make test` was dev-machine
 # only until now; this runs it on every push and PR.
@@ -23,6 +26,14 @@ on:
   # at the start of a week rather than discovered on a Friday.
   schedule:
     - cron: "17 6 * * 1"
+  # An audit: every gate on one commit of main, with no signature and no reuse,
+  # signing nothing (docs/ci.md).
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: A full commit SHA on main
+        required: true
+        type: string
 
 # WHAT A SIGNATURE ALREADY COVERS (ADR-0024). `.github/greensummit-inputs` declares
 # what each gate reads, so a result signed for one tree is reused on any tree
@@ -51,9 +62,10 @@ on:
 # group carries the sha, so each commit has its own group (a group keeps one
 # running and one PENDING run and drops older pending ones even without
 # cancel-in-progress, so the sha is needed as well as the flag). A PR ref still
-# cancels its superseded run.
+# cancels its superseded run. An audit has its own group per audited commit, so
+# it never queues behind, or replaces, the push run of main's tip.
 concurrency:
-  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}${{ inputs.sha && format('-audit-{0}', inputs.sha) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # GitHub's DEFAULT shell is `bash -e {0}` — no pipefail. Only naming bash
@@ -71,6 +83,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
 
       # The quiet excerpt is duplicated in greenbelay (a shared crate for one
       # function would couple more than it saves), so the two copies are held
@@ -108,6 +122,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
 
       # The local gate reports a GAP rather than blocking when the binary is
       # absent, which is correct — a command that never ran has judged nothing.
@@ -197,10 +213,29 @@ jobs:
       load_matrix: ${{ steps.plan.outputs.load_matrix }}
       load_any: ${{ steps.plan.outputs.load_any }}
     steps:
+      # An audit's input, before it reaches a checkout: a branch name or a short
+      # SHA would check out something the run does not name.
+      - name: an audit names a full commit SHA
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && exit 0
+          printf "::error::sha '%s' is not a full commit SHA; rerun: %s\n" "$SHA" "gh workflow run ci.yaml --ref main -f sha=\"\$(git rev-parse <commit>)\""
+          exit 1
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.sha }}
           # The pull request's base must be reachable to say what it changed.
           fetch-depth: 0
+      - name: an audit's commit is on main
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          git merge-base --is-ancestor "$SHA" origin/main && exit 0
+          echo "::error::$SHA is not on main; pick one from: git log origin/main"
+          exit 1
       - uses: actions/cache@v6
         with:
           path: |
@@ -356,6 +391,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       # Supply chain: this binary runs on every commit with the developer's
       # credentials, so every transitive crate is code running in that
       # position. A dependency reaches the commit path through
@@ -404,6 +441,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/cache@v6
         with:
           path: |
@@ -485,6 +524,8 @@ jobs:
       MSRV: "1.74.0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - run: rustup toolchain install "$MSRV" --profile minimal --no-self-update
       - name: cargo +MSRV check (greengate, greengate-runtime)
         run: |
@@ -553,6 +594,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/cache@v6
         with:
           path: |
@@ -649,6 +692,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
 
       - name: The shims parse as POSIX sh
         run: |
@@ -705,6 +750,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/cache@v6
         with:
           path: |
@@ -949,6 +996,8 @@ jobs:
         include: ${{ fromJSON(needs.verify.outputs.test_matrix) }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
 
       # WHAT IS INSTALLED HERE, AND WHY EACH ONE.
       #
@@ -1442,6 +1491,8 @@ jobs:
         include: ${{ fromJSON(needs.verify.outputs.load_matrix) }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - name: Git identity for the throwaway test repos
         run: |
           git config --global user.email ci@example.com
@@ -1479,6 +1530,7 @@ jobs:
   # main (ADR-0110) is signed here as if its leg had run.
   # `if: always()` so a job that failed does not stop the others' passes being
   # recorded; a failed job uploaded nothing, so nothing of its is signed.
+  # A dispatch (an audit) is skipped here: it signs nothing.
   sign:
     name: sign attestations
     needs: [verify, deps, rust, msrv, windows, test, load]
@@ -1494,6 +1546,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       # Outside the checkout: the signer refuses a dirty tree.
       # One step per gate, by exact name: the directory a result lands in is then
       # ours, never the upload's. (With `pattern:`, a lone match unpacks with no

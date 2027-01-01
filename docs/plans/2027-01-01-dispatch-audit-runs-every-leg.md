@@ -92,7 +92,7 @@ signature and no reuse, and signs nothing. `docs/ci.md` says when to use it.
 
 ## Phases
 
-- [ ] Phase 1 — `.github/workflows/ci.yaml`,
+- [x] Phase 1 — `.github/workflows/ci.yaml`,
   `scripts/ci-attest-verify-plan.sh`, `docs/ci.md`, and tests in `crates/greengate/tests/it/ci_attest_scripts.rs`:
   `the_audit_guard_refuses_a_commit_not_on_main` (the two guard steps'
   `run:` blocks, read from `ci.yaml`, run in a temp repo: a main commit passes; a side-branch
@@ -121,6 +121,13 @@ signature and no reuse, and signs nothing. `docs/ci.md` says when to use it.
 - A second dispatch with a 40-hex commit that exists but is not on `main`:
   `attestations` fails with the `::error::` reason and `deps`, `rust`, `msrv`,
   `windows`, `hooks` and `load` are skipped.
+
+## Result
+
+- Phase 1 by relais run `run-663fb27ce6980-fcba` (accepted, 1 attempt, default profile: fmt, clippy, the suite, `test_bump_tap.py`, `check-no-deps.sh`).
+- `cargo test -p greengate --test it ci_attest_scripts`: exit 0, the three new tests among the passed; the guard test asserts each `::error::` line, the literal `$(git rev-parse <commit>)` included (carried round-2 lows).
+- `a_dispatch_audit_covers_and_reuses_nothing` asserts `windows_test_run=true` (codex, carried).
+- `actionlint .github/workflows/ci.yaml`: exit 0.
 
 ## Full reviews (reference)
 
