@@ -606,6 +606,24 @@ fn what_ci_builds_from_counts_as_platform_specific() {
     assert_eq!(last, "true");
 }
 
+#[test]
+fn a_change_to_the_cargo_test_runner_alone_is_platform_specific() {
+    let repo = Repo::new();
+    repo.stage("README.md", "r");
+    repo.commit("base");
+    let base = String::from_utf8_lossy(&repo.git(&["rev-parse", "HEAD"]).stdout)
+        .trim()
+        .to_string();
+    repo.stage("scripts/test-tmpdir.sh", "#!/bin/sh\n");
+    repo.commit("runner");
+    let (last, out) = touched(&repo, &base);
+    assert_eq!(last, "true", "{out}");
+    assert!(
+        out.contains("scripts/test-tmpdir.sh: builds or ships per platform"),
+        "{out}"
+    );
+}
+
 // ---- the release waits for every platform ------------------------------------
 
 /// A stand-in for attest's verifier: `covered --platform P` prints the gates

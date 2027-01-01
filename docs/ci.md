@@ -692,7 +692,7 @@ a bad release (decisions plan 2026-10-17-amont-ci-proves-platforms-once):
 
 A pull request runs macOS, Windows and `load` too when it changes something
 platform-specific (`scripts/ci-platform-touched.sh`). That means the
-workflows, the CI scripts, the toolchain or dependency tree, the installers,
+workflows, the CI scripts, the cargo test runner (`scripts/test-tmpdir.sh`), the toolchain or dependency tree, the installers,
 `npm/`, `templates/`, or a product source file with a platform `cfg`. Adding
 the `full-ci` label also runs everything. A deferred gate says so in the
 `attestations` summary: `<gate>: deferred to the push to main`. A platform
