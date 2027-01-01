@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f517-greengate-rename-table-covers-every-check
 repos: [greengate]
 adrs: []
@@ -50,7 +50,7 @@ None changes. A repeated check name still fails with `duplicate check name`.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate-fleet/src/checks.rs`: rename the test
+- [x] Phase 1 — `crates/greengate-fleet/src/checks.rs`: rename the test
   function. The same PR ticks this phase and sets this plan to `status: done`.
 
 ## Verification
@@ -58,6 +58,17 @@ None changes. A repeated check name still fails with `duplicate check name`.
 - `cargo test -p greengate-fleet --bin greengate-fleet no_check_name_repeats` exits 0 and reports `1 passed` (a filter matching nothing also exits 0).
 - `git grep the_table_covers_every_check -- crates` finds nothing.
 - `git diff origin/main -- crates` shows one changed line.
+
+## Result
+
+- `cargo test -p greengate-fleet --bin greengate-fleet no_check_name_repeats` on the reviewed code: exit 0, `1 passed; 0 failed; 169 filtered out`.
+- `git grep the_table_covers_every_check -- crates`: no match, exit 1.
+- `git diff --numstat origin/main -- crates`: `1 1` for `checks.rs`, the function name only.
+
+## Implementation review
+
+- implementation-review: approve-with-changes: tick the phase and record results, both done here. 61k, 15 s.
+- backend: approve. 32k, 9 s. lang:rust: approve. 26k, 7 s.
 
 ## Full reviews (reference)
 
