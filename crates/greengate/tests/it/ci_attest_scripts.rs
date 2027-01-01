@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use common::{missing, Repo};
+use common::{bash, missing, Repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -820,9 +820,8 @@ fn reused_gates_are_signed_with_no_results_directory() {
     assert_eq!(value(&outputs, "macos"), "ci-load-macos");
 }
 
-/// The text of each step of `workflow` that uses the reuse sub-action, with
-/// whether it records.
-fn reuse_steps(workflow: &str) -> Vec<(bool, String)> {
+/// The text of each step of `workflow`, up to its first blank line.
+fn steps(workflow: &str) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
     let mut inside = false;
     for line in workflow.lines() {
@@ -839,6 +838,12 @@ fn reuse_steps(workflow: &str) -> Vec<(bool, String)> {
         }
     }
     steps
+}
+
+/// The text of each step of `workflow` that uses the reuse sub-action, with
+/// whether it records.
+fn reuse_steps(workflow: &str) -> Vec<(bool, String)> {
+    steps(workflow)
         .into_iter()
         .filter(|step| step.contains("greensummit/reuse@"))
         .map(|step| (step.contains("mode: record"), step))
@@ -861,9 +866,8 @@ fn platform_of(gate: &str) -> &'static str {
     }
 }
 
-/// The text of the job of `workflow` whose check-run name is `name`: the
-/// job's `name:`, or its key when it has none.
-fn job_named(workflow: &str, name: &str) -> String {
+/// The text of each job of `workflow`, its key line first.
+fn jobs(workflow: &str) -> Vec<String> {
     let mut jobs: Vec<String> = Vec::new();
     for line in workflow.split_once("\njobs:\n").unwrap().1.lines() {
         let key = line
@@ -877,7 +881,14 @@ fn job_named(workflow: &str, name: &str) -> String {
             job.push('\n');
         }
     }
-    jobs.into_iter()
+    jobs
+}
+
+/// The text of the job of `workflow` whose check-run name is `name`: the
+/// job's `name:`, or its key when it has none.
+fn job_named(workflow: &str, name: &str) -> String {
+    jobs(workflow)
+        .into_iter()
         .find(|job| {
             let declared = job.lines().find_map(|l| l.strip_prefix("    name: "));
             let key = job.lines().next().map(|l| l.trim().trim_end_matches(':'));
@@ -1009,5 +1020,212 @@ fn every_reuse_step_matches_what_a_leg_records() {
         "    permissions:\n      contents: read\n      actions: read\n      checks: read\n      pull-requests: read\n",
     ] {
         assert!(workflow.contains(want), "missing {want:?}");
+    }
+}
+
+// The dispatch audit.
+
+/// The script of a step's `run: |` block.
+fn run_block(step: &str) -> String {
+    let (_, block) = step
+        .split_once("        run: |\n")
+        .unwrap_or_else(|| panic!("no run block in:\n{step}"));
+    block
+        .lines()
+        .map(|line| line.strip_prefix("          ").expect("block indent"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+#[test]
+fn the_audit_guard_refuses_a_commit_not_on_main() {
+    let workflow = ci_workflow();
+    let guard_job = job_named(&workflow, "audit input");
+    // The guard job runs on every event and gates only its steps: a skipped
+    // job would skip every job down the `needs` chain, the legs after
+    // `verify` included, and the run would pass with no test run.
+    assert!(!guard_job.contains("\n    if:"), "{guard_job}");
+    // Every other job waits for the guard, or for `verify`, which waits for
+    // it, so a refused input checks out nothing. A plain `needs` keeps the
+    // implicit `success()`.
+    for job in jobs(&workflow) {
+        let key = job.lines().next().unwrap_or_default();
+        if key == "  audit-guard:" {
+            continue;
+        }
+        let waits = job.lines().any(|line| {
+            line == "    needs: audit-guard"
+                || (line.starts_with("    needs: ") && line.contains("verify"))
+        });
+        assert!(waits, "{key} waits for neither audit-guard nor verify");
+        assert!(!job.contains("needs.audit-guard.result"), "{key}");
+    }
+    // An audit has its own concurrency group, even of main's tip.
+    assert!(
+        workflow.contains(
+            "${{ github.event_name == 'workflow_dispatch' && format('-audit-{0}', inputs.sha) || '' }}"
+        ),
+        "concurrency"
+    );
+    let all = steps(&guard_job);
+    let guards: Vec<usize> = (0..all.len())
+        .filter(|&i| all[i].contains("        run: |\n"))
+        .collect();
+    // Each step of the guard runs on a dispatch only.
+    for step in &all {
+        assert!(
+            step.contains("if: ${{ github.event_name == 'workflow_dispatch' }}"),
+            "{step}"
+        );
+    }
+    let checkout = all
+        .iter()
+        .position(|step| step.contains("actions/checkout@"))
+        .expect("the audit guard checks out");
+    assert_eq!(guards, [checkout - 1, checkout + 1], "{guard_job}");
+    let scripts: Vec<String> = guards
+        .iter()
+        .map(|&i| {
+            assert!(all[i].contains("SHA: ${{ inputs.sha }}"), "{}", all[i]);
+            let script = run_block(&all[i]);
+            assert!(!script.contains("${{"), "{script}");
+            script
+        })
+        .collect();
+
+    let (repo, _) = repo_with_commit();
+    let git = |args: &[&str]| {
+        let out = repo.git(args);
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let on_main = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "refs/remotes/origin/main", &on_main]);
+    git(&["checkout", "-q", "-b", "side"]);
+    repo.stage("b.txt", "b");
+    repo.commit("side");
+    let off_main = git(&["rev-parse", "HEAD"]);
+
+    // The guards in order, as the job runs them: the first failure ends it.
+    let guard_from = |git_ref: &str, sha: &str| {
+        for script in &scripts {
+            let mut cmd = bash();
+            cmd.args(["-eo", "pipefail", "-c", script])
+                .current_dir(repo.path(""))
+                .env("GITHUB_REF", git_ref)
+                .env("SHA", sha);
+            Repo::strip_git_env_impl(&mut cmd);
+            let out = cmd.output().expect("run bash");
+            if !out.status.success() {
+                let said = String::from_utf8_lossy(&out.stdout).into_owned();
+                return (out.status.code(), said);
+            }
+        }
+        (Some(0), String::new())
+    };
+    let guard = |sha: &str| guard_from("refs/heads/main", sha);
+    let rerun = "gh workflow run ci.yaml --ref main -f \
+                 sha=\"$(git rev-parse --verify \"<commit>^{commit}\")\"";
+
+    assert_eq!(guard(&on_main), (Some(0), String::new()));
+    let refused =
+        format!("::error::{off_main} is not on main; pick one from: git log origin/main\n");
+    assert_eq!(guard(&off_main), (Some(1), refused));
+    for bad in ["side", &on_main[..7]] {
+        let refused = format!("::error::sha '{bad}' is not a full commit SHA; rerun: {rerun}\n");
+        assert_eq!(guard(bad), (Some(1), refused));
+    }
+    let refused = format!(
+        "::error::an audit is dispatched from main, not 'refs/heads/side'; rerun: {rerun}\n"
+    );
+    assert_eq!(guard_from("refs/heads/side", &on_main), (Some(1), refused));
+}
+
+#[test]
+fn a_dispatch_audit_covers_and_reuses_nothing() {
+    if missing("jq") {
+        return;
+    }
+    let (outputs, stdout) = verify(&[
+        ("EVENT", "workflow_dispatch"),
+        (
+            "LINUX",
+            r#"["ci-rust","ci-msrv","ci-deps","ci-hooks-ubuntu","ci-load-ubuntu"]"#,
+        ),
+        ("MACOS", r#"["ci-hooks-macos","ci-load-macos"]"#),
+        ("WINDOWS", r#"["ci-windows-test","pre-push-cargo-test"]"#),
+        (
+            "REUSED_LINUX",
+            "ci-rust ci-msrv ci-deps ci-hooks-ubuntu ci-load-ubuntu",
+        ),
+        ("REUSED_MACOS", "ci-hooks-macos ci-load-macos"),
+        ("REUSED_WINDOWS", "ci-windows-test"),
+    ]);
+    for key in [
+        "rust_covered",
+        "msrv_covered",
+        "deps_covered",
+        "windows_test_covered",
+    ] {
+        assert_eq!(value(&outputs, key), "false", "{key}");
+    }
+    assert_eq!(value(&outputs, "windows_test_run"), "true");
+    for (matrix, gates) in [
+        ("test_matrix", ["ci-hooks-ubuntu", "ci-hooks-macos"]),
+        ("load_matrix", ["ci-load-ubuntu", "ci-load-macos"]),
+    ] {
+        let legs = value(&outputs, matrix);
+        for gate in gates {
+            assert!(legs.contains(gate), "{matrix}: {legs}");
+        }
+    }
+    for key in ["reused_linux", "reused_macos", "reused_windows"] {
+        assert_eq!(value(&outputs, key), "", "{key}");
+    }
+    for gate in [
+        "ci-rust",
+        "ci-msrv",
+        "ci-deps",
+        "ci-windows-test",
+        "ci-hooks-ubuntu",
+        "ci-hooks-macos",
+        "ci-load-ubuntu",
+        "ci-load-macos",
+    ] {
+        let line =
+            format!("{gate}: running, an audit run covers nothing (signatures and reuse ignored)");
+        assert!(stdout.lines().any(|l| l == line), "{stdout}");
+    }
+}
+
+#[test]
+fn every_checkout_checks_out_the_audited_commit() {
+    let workflow = ci_workflow();
+    let checkouts: Vec<String> = steps(&workflow)
+        .into_iter()
+        .filter(|step| step.contains("actions/checkout@"))
+        .collect();
+    assert!(!checkouts.is_empty());
+    assert_eq!(
+        checkouts.len(),
+        workflow.matches("actions/checkout@").count()
+    );
+    for step in &checkouts {
+        assert!(
+            step.contains("        with:\n          ref: ${{ inputs.sha }}\n"),
+            "{step}"
+        );
+    }
+    let sign = job_named(&workflow, "sign attestations");
+    let (_, condition) = sign.split_once("    if: >-\n").expect("sign has an if");
+    let (condition, _) = condition.split_once("    runs-on:").unwrap();
+    assert_eq!(
+        condition.matches("github.event_name").count(),
+        2,
+        "{condition}"
+    );
+    for event in ["push", "pull_request"] {
+        let want = format!("github.event_name == '{event}'");
+        assert!(condition.contains(&want), "{condition}");
     }
 }

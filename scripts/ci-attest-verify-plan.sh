@@ -27,6 +27,8 @@
 #
 # Fail-open: anything it cannot read means "not covered", which runs the work.
 # `schedule` covers nothing: that run exists to catch drift no push made.
+# `workflow_dispatch` covers nothing either: it audits a commit of main, and an
+# audit that took a signature or a reuse at its word would replay no verdict.
 #
 # A pull request proves Linux. macOS, Windows and the load scenarios are
 # DEFERRED to the push to main, which proves them for the same tree and
@@ -62,6 +64,7 @@ readable() {
 # covered <platform-array> <gate>
 covered() {
   [ "$event" != schedule ] || return 1
+  [ "$event" != workflow_dispatch ] || return 1
   readable "$1" || return 1
   printf '%s' "$1" | jq -e --arg g "$2" 'index($g) != null' > /dev/null 2>&1
 }
@@ -124,6 +127,8 @@ report() {
     say "$1: deferred to the push to main, which proves it for this tree before any release (label full-ci runs it here)"
   elif [ "$event" = schedule ]; then
     say "$1: running, a scheduled run covers nothing"
+  elif [ "$event" = workflow_dispatch ]; then
+    say "$1: running, an audit run covers nothing (signatures and reuse ignored)"
   elif ! readable "$3"; then
     say "$1: running, the verifier's output was unreadable$(not_reused "$1")"
   else

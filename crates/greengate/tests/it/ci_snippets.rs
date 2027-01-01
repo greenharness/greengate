@@ -355,34 +355,10 @@ fn the_sign_evidence_block_names_the_workflows_forge_directory() {
     assert!(forgejo.contains(".forgejo/allowed_signers"), "{forgejo}");
 }
 
-/// The bash that runs a CI step. On Windows the bare name starts System32's
-/// WSL launcher, so this is Git's own, found above `git --exec-path`.
-fn bash() -> std::process::Command {
-    if !cfg!(windows) {
-        return std::process::Command::new("bash");
-    }
-    let out = std::process::Command::new("git")
-        .arg("--exec-path")
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git --exec-path: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let exec = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let found = std::path::Path::new(&exec)
-        .ancestors()
-        .map(|dir| dir.join("bin/bash.exe"))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("no bin/bash.exe above git's exec path {exec:?}"));
-    std::process::Command::new(found)
-}
-
 /// The `sign evidence` block, run in `repo` as its CI step runs it.
 fn sign_evidence(repo: &Repo, status: &str, gate: Option<&str>) -> std::process::Output {
     let body = snippet("sign evidence").replace("{forge_dir}", ".github");
-    let mut cmd = bash();
+    let mut cmd = common::bash();
     Repo::strip_git_env_impl(&mut cmd);
     cmd.args(["-c", &format!("set -euo pipefail\nSTATUS={status}\n{body}")])
         .current_dir(&repo.dir)
