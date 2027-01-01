@@ -10,8 +10,8 @@
 #
 # Platform-specific: what CI and the release build from (the workflows, the
 # CI scripts, the cargo test runner `scripts/test-tmpdir.sh`, the toolchain and
-# the dependency tree), what ships per platform
-# (the installers, the npm platform packages, the hook templates), and a
+# the dependency tree), what ships per platform (the installers, the npm
+# platform packages, the hook templates), and a
 # product source file that compiles differently per platform (`cfg(windows)`,
 # `cfg(unix)`, `cfg(target_os`, `cfg(target_family`, and their `not(`). A
 # test that is merely `cfg(unix)` does not count: it gates where a test runs,
