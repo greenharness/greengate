@@ -674,8 +674,8 @@ Only the workflow YAML is the tip's: the scripts and the `Makefile` are the
 audited commit's. So an older commit may run its own script, which also runs
 every gate but says `running, no valid signature`, and a commit that lacks
 something the YAML calls fails. Two jobs judge against today, not the
-commit's date: `excerpt-fixtures` compares with greenbelay's current `main`, and
-`audit` reads today's advisories, so an older commit can go red there.
+commit's date: `excerpt-fixtures` compares with greenbelay's current `main` and
+can go red on an older commit; `audit` reads today's advisories and warns.
 
 An audit signs nothing, records no signature and counts for no release.
 

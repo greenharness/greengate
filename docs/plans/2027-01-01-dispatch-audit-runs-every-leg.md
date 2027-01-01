@@ -128,10 +128,11 @@ signature and no reuse, and signs nothing. `docs/ci.md` says when to use it.
 - `cargo test -p greengate --test it ci_attest_scripts`: exit 0, the three new tests among the passed; the guard test asserts each `::error::` line, the literal `$(git rev-parse <commit>)` included (carried round-2 lows).
 - `a_dispatch_audit_covers_and_reuses_nothing` asserts `windows_test_run=true` (codex, carried).
 - `actionlint .github/workflows/ci.yaml`: exit 0.
+- After the review fixes (6bb5fa58a): `cargo test -p greengate --test it ci_` exit 0, `cargo clippy -p greengate --tests` exit 0, `actionlint` exit 0.
 
 ## Implementation review
 
-- implementation-review: approve-with-changes, 3 low. Phase 2 must show the Windows `cargo test` step ran: done in Phase 2's check. "two new tests" in Verification: three ran (see Result). Docs now say `excerpt-fixtures` and `audit` judge against today.
+- implementation-review: approve-with-changes, 3 low. Phase 2 must show the Windows `cargo test` step ran: Phase 2's check will include it (the `windows` job's `cargo test` step ran, not skipped). "two new tests" in Verification: three ran (see Result). Docs now say `excerpt-fixtures` and `audit` judge against today.
 - backend: approve-with-changes, 2 low. The `excerpt-fixtures` note, fixed as above. An audit dispatched from another ref would attach to that ref's head: the first guard now refuses a `GITHUB_REF` other than `refs/heads/main`, and the guard test covers it.
 - lang:rust: approve-with-changes, 1 low. `bash()` was a second copy: moved to `tests/common/mod.rs`, with its exit assert, used by both files.
 - platform: approve, 1 low. A top-level `permissions: contents: read` is hardening outside this ticket: left as a follow-up.
