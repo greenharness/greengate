@@ -150,11 +150,13 @@ that and are not counted. The runs below go through `cargo test`.
 - **Regression test**: `a_get_slower_than_the_start_wait_still_passes_on_the_cluster`
   red with `pod_facts(kube, uid, until)` put back ("kubectl timed out"), green with the fix.
   `a_slow_get_of_a_pending_pod_still_ends_the_start_wait` (Codex#2) is green.
-- **A second cause in `cluster_gates`**: the `interrupted` tests waited 30 s
+- **A second cause in `cluster_gates`**: the `interrupted` tests wait 30 s
   for the fake's first call, and on the throttled host the hook took longer
-  ("timed out waiting for get-started", 4 of 4 in the unfixed bare run). The
-  wait is now a 120 s liveness bound.
-- **Full `it`, fixed, through cargo**: 1132 passed, 36 red in 4902 s;
+  ("timed out waiting for get-started", 4 of 4 in the unfixed bare run). A
+  120 s bound was tried and reverted at the implementation review
+  (`tests.holds-under-load` asks for the slowest of 5 measured runs, and only
+  a lower bound was measured); it is named here and filed by the fold.
+- **Full `it`, fixed, through cargo**: 1132 passed, 36 red in 4902 s (land 10, ship 23, one each below);
   `cluster_gates` 0 red. The remaining red tests come from other causes, which
   are named here and filed by the fold:
   - `flows::land` (10): the base check's git window is
@@ -162,7 +164,7 @@ that and are not counted. The runs below go through `cargo test`.
     it, and the land printed "base check unfinished: git did not answer in
     time; base check skipped" and landed where the test expects a refusal.
     The dry run's fixed `DRY_RUN_WINDOW` (2 s) fails the same way.
-  - `ship` (22): ship's scaled bounds ("git fetch … did not finish in time",
+  - `ship` (23): ship's scaled bounds ("git fetch … did not finish in time",
     "a signal waits for it, up to 2s", a deadline 8 s away).
   - `detached_cluster::every_non_pass_collects_nothing_and_logs_one_line`, and
     `cluster_gates::every_non_pass_reruns_the_gate_locally` in one fixed run:
@@ -186,8 +188,7 @@ that and are not counted. The runs below go through `cargo test`.
   red tests from the causes named above. A targeted three-module run with the
   fix was recorded only under the doubled throttle (two runs at once), which
   is not counted. `cargo test -p greengate-runtime --lib cluster::` passed
-  (179 s). Beyond Phase 1: the `interrupted` wait (30 s to 120 s) and, from
-  the implementation review, `wait_for_fetch(kube, uid, wait, deadline)`
+  (179 s). Beyond Phase 1, from the implementation review: `wait_for_fetch(kube, uid, wait, deadline)`
   derives its own `until`, so two `Instant`s can no longer be swapped.
 - Host-wide load (200 `yes`, load 700) was stopped at another session's
   request after 27 min; none of its results are used.
@@ -208,4 +209,4 @@ Round 2 (sonnet):
 
 Codex (high effort), approve-with-changes: #1 polling may start one more call after `until` when the 500 ms sleep crosses it (medium, carried: behaviour older than this change); #2 no slow-Pending case (medium, carried: implementation adds it).
 
-<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=87615836e963 -->
+<!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=491147de9278 -->

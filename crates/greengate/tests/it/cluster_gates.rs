@@ -485,10 +485,8 @@ fn a_cluster_pass_writes_a_cluster_token_and_no_local_one() {
 }
 
 /// A `get pods` slower than the start wait is a slow answer, not a cluster
-/// that did not answer: the start wait ends the polling, never a call. Before,
-/// each call was cut at the start wait's end, so a loaded host (the fixture's
-/// 1 s `startWait`) read "kubectl timed out" and sent every cluster gate of
-/// the hook home — most of `cluster_gates`, red under load (indigo-tower).
+/// that did not answer: the start wait ends the polling, never a call. The
+/// fake's 2 s `get` outlasts the fixture's 1 s `startWait`.
 #[test]
 fn a_get_slower_than_the_start_wait_still_passes_on_the_cluster() {
     let c = staged(GATE_AT_COMMIT);
@@ -1692,12 +1690,8 @@ mod interrupted {
         Group,
     }
 
-    /// A liveness bound, not a timing claim: a pass returns as soon as `done`
-    /// holds. 120 s, because a hook on a throttled host (`taskpolicy -b`, the
-    /// three cluster modules at once) took over 30 s to reach its first
-    /// `kubectl` call (indigo-tower).
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let until = Instant::now() + Duration::from_secs(120);
+        let until = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < until, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
