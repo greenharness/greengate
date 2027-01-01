@@ -1025,13 +1025,6 @@ fn every_reuse_step_matches_what_a_leg_records() {
 
 // The dispatch audit.
 
-fn ci_workflow() -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::read_to_string(root.join(".github/workflows/ci.yaml"))
-        .unwrap()
-        .replace("\r\n", "\n")
-}
-
 /// The script of a step's `run: |` block.
 fn run_block(step: &str) -> String {
     let (_, block) = step
