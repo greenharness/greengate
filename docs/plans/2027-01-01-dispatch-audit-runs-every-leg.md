@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f538-greengate-dispatch-audit-bypasses-reuse
 repos: [greengate]
 adrs: []
@@ -103,7 +103,7 @@ signature and no reuse, and signs nothing. `docs/ci.md` says when to use it.
   `every_checkout_checks_out_the_audited_commit` (each `actions/checkout`
   step in `ci.yaml` carries `ref: ${{ inputs.sha }}`, and `sign`'s `if`
   still limits `github.event_name` to `push` and `pull_request`).
-- [ ] Phase 2 — `.github/workflows/ci.yaml` run after merge: `gh workflow run ci.yaml --ref main -f
+- [x] Phase 2 — `.github/workflows/ci.yaml` run after merge: `gh workflow run ci.yaml --ref main -f
   sha=<a main commit older than the tip>`; each leg's checkout log shows that
   commit as `HEAD`; the run's `attestations` summary says `running` for
   all eight gates, every leg ran, `sign` is skipped. The run id goes in the
@@ -130,6 +130,10 @@ signature and no reuse, and signs nothing. `docs/ci.md` says when to use it.
 - `actionlint .github/workflows/ci.yaml`: exit 0.
 - After the review fixes (6bb5fa58a): `cargo test -p greengate --test it ci_` exit 0, `cargo clippy -p greengate --tests` exit 0, `actionlint` exit 0.
 - After the guard job (the final tree): `cargo test -p greengate --test it ci_attest_scripts` exit 0, `cargo clippy -p greengate --tests` exit 0, `actionlint` exit 0. The skip propagation below is GitHub behaviour no local test can run; the pull request body records the job-by-job check of its own CI run.
+
+- Merged as greengate#915 (`495c192c4`), PR CI on head `3fe03d7`: `audit input` and every leg SUCCESS, none skipped through `needs`.
+- Phase 2, audit run [53106969061](https://github.com/greenharness/greengate/actions/runs/53106969061), `audit 847f78187490e16b1e772b023c3c7c80e2503ee1` (main's commit before the merge, older than the tip `495c192c4`): conclusion success. All 14 checkouts logged `HEAD is now at 847f781`. The commit's own plan script (older than this change) said `running, no valid signature` for all eight gates. `deps`, `rust`, `msrv`, `windows`, `hooks (ubuntu-latest)`, `hooks (macos-15-intel)`, `load (ubuntu-latest)`, `load (macos-15-intel)` ran and passed, and `sign attestations` was skipped. The Windows `cargo test -- --show-output` step ran: 17 `test result: ok` lines (541, 163, 1090 passed …). Its two `FAILED` lines are the failing fixture crate `--bin t` that a test drives.
+- Refused audit run [53106985571](https://github.com/greenharness/greengate/actions/runs/53106985571), `sha=b932bd1d79dedf4d595ceeb9e4147a070318e906` (branch `docs/file-admission-ticket`, not on main): `audit input` failed at `an audit's commit is on main` with `::error::b932bd1… is not on main; pick one from: git log origin/main`. The 12 other jobs were skipped, `sign attestations` included.
 
 ## Implementation review
 
