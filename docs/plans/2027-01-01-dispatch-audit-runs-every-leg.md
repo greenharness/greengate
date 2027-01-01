@@ -129,6 +129,14 @@ signature and no reuse, and signs nothing. `docs/ci.md` says when to use it.
 - `a_dispatch_audit_covers_and_reuses_nothing` asserts `windows_test_run=true` (codex, carried).
 - `actionlint .github/workflows/ci.yaml`: exit 0.
 
+## Implementation review
+
+- implementation-review: approve-with-changes, 3 low. Phase 2 must show the Windows `cargo test` step ran: done in Phase 2's check. "two new tests" in Verification: three ran (see Result). Docs now say `excerpt-fixtures` and `audit` judge against today.
+- backend: approve-with-changes, 2 low. The `excerpt-fixtures` note, fixed as above. An audit dispatched from another ref would attach to that ref's head: the first guard now refuses a `GITHUB_REF` other than `refs/heads/main`, and the guard test covers it.
+- lang:rust: approve-with-changes, 1 low. `bash()` was a second copy: moved to `tests/common/mod.rs`, with its exit assert, used by both files.
+- platform: approve, 1 low. A top-level `permissions: contents: read` is hardening outside this ticket: left as a follow-up.
+- unix: approve-with-changes, 1 low. `git rev-parse` of an annotated tag gives the tag object: the command is now `git rev-parse --verify <commit>^{commit}`, in the docs, the error line and the test.
+
 ## Full reviews (reference)
 
 - backend: approve-with-changes, then approve-with-changes (low). Scripts come from the audited commit; a bad sha still starts four jobs and fails at checkout; Phase 2 must prove a non-tip checkout and a refusal; the run attaches to main's tip. Round 2: say three tests. 50k, 44 s + 57k, 13 s.

@@ -214,14 +214,22 @@ jobs:
       load_any: ${{ steps.plan.outputs.load_any }}
     steps:
       # An audit's input, before it reaches a checkout: a branch name or a short
-      # SHA would check out something the run does not name.
+      # SHA would check out something the run does not name. Dispatched from
+      # another ref, its checks would attach to that ref's head, where `reuse`
+      # reads a pull request's own runs.
       - name: an audit names a full commit SHA
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           SHA: ${{ inputs.sha }}
         run: |
+          # shellcheck disable=SC2016 # the command is printed for a person to run, unexpanded
+          rerun='gh workflow run ci.yaml --ref main -f sha="$(git rev-parse --verify <commit>^{commit})"'
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            printf "::error::an audit is dispatched from main, not '%s'; rerun: %s\n" "$GITHUB_REF" "$rerun"
+            exit 1
+          fi
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && exit 0
-          printf "::error::sha '%s' is not a full commit SHA; rerun: %s\n" "$SHA" "gh workflow run ci.yaml --ref main -f sha=\"\$(git rev-parse <commit>)\""
+          printf "::error::sha '%s' is not a full commit SHA; rerun: %s\n" "$SHA" "$rerun"
           exit 1
       - uses: actions/checkout@v7
         with:

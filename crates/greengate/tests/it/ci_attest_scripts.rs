@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use common::{missing, Repo};
+use common::{bash, missing, Repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1026,25 +1026,6 @@ fn ci_workflow() -> String {
         .replace("\r\n", "\n")
 }
 
-/// The bash that runs a CI step. On Windows the bare name starts System32's
-/// WSL launcher, so this is Git's own, found above `git --exec-path`.
-fn bash() -> Command {
-    if !cfg!(windows) {
-        return Command::new("bash");
-    }
-    let out = Command::new("git")
-        .arg("--exec-path")
-        .output()
-        .expect("run git");
-    let exec = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let found = Path::new(&exec)
-        .ancestors()
-        .map(|dir| dir.join("bin/bash.exe"))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("no bin/bash.exe above git's exec path {exec:?}"));
-    Command::new(found)
-}
-
 /// The script of a step's `run: |` block.
 fn run_block(step: &str) -> String {
     let (_, block) = step
@@ -1093,11 +1074,12 @@ fn the_audit_guard_refuses_a_commit_not_on_main() {
     let off_main = git(&["rev-parse", "HEAD"]);
 
     // The guards in order, as the job runs them: the first failure ends it.
-    let guard = |sha: &str| {
+    let guard_from = |git_ref: &str, sha: &str| {
         for script in &scripts {
             let mut cmd = bash();
             cmd.args(["-eo", "pipefail", "-c", script])
                 .current_dir(repo.path(""))
+                .env("GITHUB_REF", git_ref)
                 .env("SHA", sha);
             Repo::strip_git_env_impl(&mut cmd);
             let out = cmd.output().expect("run bash");
@@ -1108,18 +1090,22 @@ fn the_audit_guard_refuses_a_commit_not_on_main() {
         }
         (Some(0), String::new())
     };
+    let guard = |sha: &str| guard_from("refs/heads/main", sha);
+    let rerun = "gh workflow run ci.yaml --ref main -f \
+                 sha=\"$(git rev-parse --verify <commit>^{commit})\"";
 
     assert_eq!(guard(&on_main), (Some(0), String::new()));
     let refused =
         format!("::error::{off_main} is not on main; pick one from: git log origin/main\n");
     assert_eq!(guard(&off_main), (Some(1), refused));
     for bad in ["side", &on_main[..7]] {
-        let refused = format!(
-            "::error::sha '{bad}' is not a full commit SHA; rerun: gh workflow run \
-             ci.yaml --ref main -f sha=\"$(git rev-parse <commit>)\"\n"
-        );
+        let refused = format!("::error::sha '{bad}' is not a full commit SHA; rerun: {rerun}\n");
         assert_eq!(guard(bad), (Some(1), refused));
     }
+    let refused = format!(
+        "::error::an audit is dispatched from main, not 'refs/heads/side'; rerun: {rerun}\n"
+    );
+    assert_eq!(guard_from("refs/heads/side", &on_main), (Some(1), refused));
 }
 
 #[test]

@@ -510,6 +510,30 @@ pub fn sandbox_env(cmd: &mut Command) -> &mut Command {
         .env("GIT_CONFIG_GLOBAL", sandbox.join("gitconfig"))
 }
 
+/// The bash that runs a CI step. On Windows the bare name starts System32's
+/// WSL launcher, so this is Git's own, found above `git --exec-path`.
+pub fn bash() -> Command {
+    if !cfg!(windows) {
+        return Command::new("bash");
+    }
+    let out = Command::new("git")
+        .arg("--exec-path")
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git --exec-path: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exec = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let found = Path::new(&exec)
+        .ancestors()
+        .map(|dir| dir.join("bin/bash.exe"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no bin/bash.exe above git's exec path {exec:?}"));
+    Command::new(found)
+}
+
 /// True when a tool the case genuinely needs is absent — and it SAYS SO.
 ///
 /// Rust has no native skip: an early `return` reports as a pass, which is the

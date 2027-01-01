@@ -663,16 +663,19 @@ run: a miss there is seen when a later change fails on the same behaviour.
 to confirm a reused or signed verdict.
 
 ```sh
-gh workflow run ci.yaml --ref main -f sha="$(git rev-parse <commit>)"
+gh workflow run ci.yaml --ref main -f sha="$(git rev-parse --verify <commit>^{commit})"
 gh run list --workflow ci.yaml --event workflow_dispatch
 ```
 
-The input is the full SHA of a commit on `main`; anything else fails the run.
+The input is the full SHA of a commit on `main`, dispatched from `main`;
+anything else fails the run.
 The run is named `audit <sha>`, but it and its checks attach to `main`'s tip.
 Only the workflow YAML is the tip's: the scripts and the `Makefile` are the
 audited commit's. So an older commit may run its own script, which also runs
 every gate but says `running, no valid signature`, and a commit that lacks
-something the YAML calls fails.
+something the YAML calls fails. Two jobs judge against today, not the
+commit's date: `excerpt-fixtures` compares with greenbelay's current `main`, and
+`audit` reads today's advisories, so an older commit can go red there.
 
 An audit signs nothing, records no signature and counts for no release.
 
