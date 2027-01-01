@@ -663,7 +663,7 @@ run: a miss there is seen when a later change fails on the same behaviour.
 to confirm a reused or signed verdict.
 
 ```sh
-gh workflow run ci.yaml --ref main -f sha="$(git rev-parse --verify <commit>^{commit})"
+gh workflow run ci.yaml --ref main -f sha="$(git rev-parse --verify "<commit>^{commit}")"
 gh run list --workflow ci.yaml --event workflow_dispatch
 ```
 

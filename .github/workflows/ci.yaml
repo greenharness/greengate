@@ -65,7 +65,7 @@ on:
 # cancels its superseded run. An audit has its own group per audited commit, so
 # it never queues behind, or replaces, the push run of main's tip.
 concurrency:
-  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}${{ inputs.sha && format('-audit-{0}', inputs.sha) || '' }}
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}${{ github.event_name == 'workflow_dispatch' && format('-audit-{0}', inputs.sha) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # GitHub's DEFAULT shell is `bash -e {0}` — no pipefail. Only naming bash
@@ -78,8 +78,54 @@ defaults:
     shell: bash
 
 jobs:
+  # An audit's input, checked before any job checks it out: every other job
+  # waits for this one, which a push, a pull request or `schedule` skips at
+  # once. A refused input then runs nothing, and saves no cache in main's scope.
+  audit-guard:
+    name: audit input
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # An audit's input, before it reaches a checkout: a branch name or a short
+      # SHA would check out something the run does not name. Dispatched from
+      # another ref, its checks would attach to that ref's head, where `reuse`
+      # reads a pull request's own runs.
+      - name: an audit names a full commit SHA
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          # shellcheck disable=SC2016 # the command is printed for a person to run, unexpanded
+          rerun='gh workflow run ci.yaml --ref main -f sha="$(git rev-parse --verify "<commit>^{commit}")"'
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            printf "::error::an audit is dispatched from main, not '%s'; rerun: %s\n" "$GITHUB_REF" "$rerun"
+            exit 1
+          fi
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && exit 0
+          printf "::error::sha '%s' is not a full commit SHA; rerun: %s\n" "$SHA" "$rerun"
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          # `origin/main` must be there to say whether the commit is on it.
+          fetch-depth: 0
+      - name: an audit's commit is on main
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          git merge-base --is-ancestor "$SHA" origin/main && exit 0
+          echo "::error::$SHA is not on main; pick one from: git log origin/main"
+          exit 1
+
   excerpt-fixtures:
     name: excerpt fixtures match amont-agent's
+    needs: audit-guard
+    # Skipped guard (not an audit): run as before; a failed one: run nothing.
+    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -119,6 +165,9 @@ jobs:
 
   adr:
     name: architecture decisions resolve
+    needs: audit-guard
+    # Skipped guard (not an audit): run as before; a failed one: run nothing.
+    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -189,6 +238,9 @@ jobs:
 
   verify:
     name: attestations
+    needs: audit-guard
+    # Skipped guard (not an audit): run as before; a failed one: run nothing.
+    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     # Above the sum of the eight `reuse` steps' timeouts: a forge API that
     # hangs must cost the reuse, never the legs.
@@ -213,37 +265,11 @@ jobs:
       load_matrix: ${{ steps.plan.outputs.load_matrix }}
       load_any: ${{ steps.plan.outputs.load_any }}
     steps:
-      # An audit's input, before it reaches a checkout: a branch name or a short
-      # SHA would check out something the run does not name. Dispatched from
-      # another ref, its checks would attach to that ref's head, where `reuse`
-      # reads a pull request's own runs.
-      - name: an audit names a full commit SHA
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        env:
-          SHA: ${{ inputs.sha }}
-        run: |
-          # shellcheck disable=SC2016 # the command is printed for a person to run, unexpanded
-          rerun='gh workflow run ci.yaml --ref main -f sha="$(git rev-parse --verify <commit>^{commit})"'
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            printf "::error::an audit is dispatched from main, not '%s'; rerun: %s\n" "$GITHUB_REF" "$rerun"
-            exit 1
-          fi
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && exit 0
-          printf "::error::sha '%s' is not a full commit SHA; rerun: %s\n" "$SHA" "$rerun"
-          exit 1
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           # The pull request's base must be reachable to say what it changed.
           fetch-depth: 0
-      - name: an audit's commit is on main
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        env:
-          SHA: ${{ inputs.sha }}
-        run: |
-          git merge-base --is-ancestor "$SHA" origin/main && exit 0
-          echo "::error::$SHA is not on main; pick one from: git log origin/main"
-          exit 1
       - uses: actions/cache@v6
         with:
           path: |
@@ -597,6 +623,9 @@ jobs:
   # Findings surface as ::warning:: annotations instead.
   audit:
     name: cargo audit (advisory, non-blocking)
+    needs: audit-guard
+    # Skipped guard (not an audit): run as before; a failed one: run nothing.
+    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -696,6 +725,9 @@ jobs:
   # one in the wild.
   syntax:
     name: syntax
+    needs: audit-guard
+    # Skipped guard (not an audit): run as before; a failed one: run nothing.
+    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

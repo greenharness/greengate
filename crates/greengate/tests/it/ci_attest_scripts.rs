@@ -1040,8 +1040,38 @@ fn run_block(step: &str) -> String {
 
 #[test]
 fn the_audit_guard_refuses_a_commit_not_on_main() {
-    let verify_job = job_named(&ci_workflow(), "attestations");
-    let all = steps(&verify_job);
+    let workflow = ci_workflow();
+    let guard_job = job_named(&workflow, "audit input");
+    assert!(
+        guard_job.contains("    if: ${{ github.event_name == 'workflow_dispatch' }}\n"),
+        "{guard_job}"
+    );
+    // Every job that does not wait for `verify` waits for the guard, so a
+    // refused input checks out nothing; a skipped guard (no audit) holds
+    // nothing back.
+    for name in [
+        "excerpt fixtures match amont-agent's",
+        "architecture decisions resolve",
+        "attestations",
+        "cargo audit (advisory, non-blocking)",
+        "syntax",
+    ] {
+        let job = job_named(&workflow, name);
+        for want in [
+            "    needs: audit-guard\n",
+            "    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}\n",
+        ] {
+            assert!(job.contains(want), "{name}: missing {want:?}");
+        }
+    }
+    // An audit has its own concurrency group, even of main's tip.
+    assert!(
+        workflow.contains(
+            "${{ github.event_name == 'workflow_dispatch' && format('-audit-{0}', inputs.sha) || '' }}"
+        ),
+        "concurrency"
+    );
+    let all = steps(&guard_job);
     let guards: Vec<usize> = (0..all.len())
         .filter(|&i| all[i].contains("if: ${{ github.event_name == 'workflow_dispatch' }}"))
         .collect();
@@ -1049,7 +1079,7 @@ fn the_audit_guard_refuses_a_commit_not_on_main() {
         .iter()
         .position(|step| step.contains("actions/checkout@"))
         .expect("verify checks out");
-    assert_eq!(guards, [checkout - 1, checkout + 1], "{verify_job}");
+    assert_eq!(guards, [checkout - 1, checkout + 1], "{guard_job}");
     let scripts: Vec<String> = guards
         .iter()
         .map(|&i| {
@@ -1092,7 +1122,7 @@ fn the_audit_guard_refuses_a_commit_not_on_main() {
     };
     let guard = |sha: &str| guard_from("refs/heads/main", sha);
     let rerun = "gh workflow run ci.yaml --ref main -f \
-                 sha=\"$(git rev-parse --verify <commit>^{commit})\"";
+                 sha=\"$(git rev-parse --verify \"<commit>^{commit}\")\"";
 
     assert_eq!(guard(&on_main), (Some(0), String::new()));
     let refused =
