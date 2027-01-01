@@ -1,0 +1,15 @@
+greengate-provenance-v1
+commit b62c2f61c98f6dbd7876b81296ca207fe3bad8f1
+tree cdf36f3de15dbe385652a420c724c93dc3c8da37
+canon 2794fef23f75bbe4c71e54bb25e4ec4ac0702065
+plan docs/plans/2027-01-01-dispatch-audit-runs-every-leg.md 06912bbf929793cd78e5286a50783c2f94b836d8bf5bd9f8446c3c52a6eeaa59
+review reviewed 4559867f2b1a8d3ca40aed28a2ddd7af903a8e84699d36de4fccb26f5bb986ef
+preview not-required
+producer greenbelay 6.40.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAt3C1sfx2hiCph/K0bszN7APcqbgxAypJCJSzutFElS
+R9RpcfSAJvQ0hxcUiYh5Dhif8bbSZiCQyHUjI9PT+sAg==
+-----END SSH SIGNATURE-----
