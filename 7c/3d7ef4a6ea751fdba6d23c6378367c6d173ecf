@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 2ce5a7a0e735725e09814139dbd79648859d55ba
+tree 7c3d7ef4a6ea751fdba6d23c6378367c6d173ecf
+canon 9388f5572b7d6f7530f5d4de20e1e0ef2a59784e
+patch e042799339703b9fa9a8f7e1c49318922e919363
+plan docs/plans/2027-01-01-cluster-fetch-wait-bounds-polling-not-calls.md 491147de9278719c6267aa78339a664c9184df83f2187e9f58ce8a21ed4fca80
+review reviewed 1e002cc530c72472f4fad2a5927d9f28ea799db94fd66ebc7f597628706f335f
+code-review backend reviewed 1e002cc530c72472f4fad2a5927d9f28ea799db94fd66ebc7f597628706f335f
+code-review lang:rust reviewed 1e002cc530c72472f4fad2a5927d9f28ea799db94fd66ebc7f597628706f335f
+preview not-required
+producer greenbelay 6.40.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABA+Oe+qfp+tGVsvK37UGEPIe8t5i/jPQ4Zkgj7n0mLPM
+YtXeWFi5eiH9bbQYmquERDtrmMOdAHVdPbOf18uqaBAw==
+-----END SSH SIGNATURE-----
