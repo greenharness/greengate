@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 43571b9dfbddd2d294bc8610498c8a87b4a8a03a
+tree 2347ac987fd4313695062aeb4298c3e9f1252501
+canon 7bec3418ce635a6eaa3109b29ebf221bf83a3c78
+patch 8f11611ad2fae2d22e96a9cd13bf6ddc2d333425
+plan docs/plans/2027-01-01-reuse-test-ties-matrix-platform.md 1f93616a8b4b0c8e5dc45292f8d5aa3e31fbb3bd46990826e0cb3d1272529e9a
+review reviewed e9a5f8c075aa1e7f5250fbf60176548c0f66b663cbdb40d383784a66307b91b2
+code-review backend reviewed e9a5f8c075aa1e7f5250fbf60176548c0f66b663cbdb40d383784a66307b91b2
+code-review lang:rust reviewed e9a5f8c075aa1e7f5250fbf60176548c0f66b663cbdb40d383784a66307b91b2
+preview not-required
+producer greenbelay 6.40.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAB9AL0j3UMBtHCm5PvcyjzOpkuHAc6WWfkQnlhfAxhJ
+KEVZIF4isORMRZ0VOrKZL7s2HqomMaVzkDs8NjZf0KAA==
+-----END SSH SIGNATURE-----
