@@ -886,20 +886,21 @@ fn job_named(workflow: &str, name: &str) -> String {
         .unwrap_or_else(|| panic!("no job named {name}"))
 }
 
-/// Every gate `verify` asks to reuse is one a leg records, with the same
-/// command and platform: the command's hash is what the reader compares.
-#[test]
-fn every_reuse_step_matches_what_a_leg_records() {
+/// The platform a matrix job's record step takes from its runner.
+const MATRIX_PLATFORM: &str = "${{ runner.os == 'macOS' && 'x86_64-macos' || 'x86_64-linux' }}";
+
+/// This repository's own workflow, with LF line ends on every platform.
+fn ci_workflow() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yaml"))
+    std::fs::read_to_string(root.join(".github/workflows/ci.yaml"))
         .unwrap()
-        .replace("\r\n", "\n");
-    let (records, reads): (Vec<_>, Vec<_>) = reuse_steps(&workflow)
-        .into_iter()
-        .partition(|(records, _)| *records);
-    assert_eq!(reads.len(), 8);
-    assert_eq!(records.len(), 6, "matrix jobs record through one step each");
-    for (_, step) in &reads {
+        .replace("\r\n", "\n")
+}
+
+/// Panics unless every reuse read of `workflow` names a gate, a command and a
+/// platform that the job it asks for records.
+fn assert_reads_match_records(workflow: &str) {
+    for (_, step) in reuse_steps(workflow).iter().filter(|(records, _)| !records) {
         let gate_line = field(step, "gates");
         let (gate, command) = gate_line.split_once('=').unwrap();
         for want in [
@@ -915,11 +916,16 @@ fn every_reuse_step_matches_what_a_leg_records() {
         let job = field(step, "job");
         let (name, command_gate, platform) = match job.split_once(" (") {
             Some((leg @ ("hooks" | "load"), os)) => {
-                let platform = if os.starts_with("macos") {
-                    "x86_64-macos"
+                let (platform, system) = if os.starts_with("macos") {
+                    ("x86_64-macos", "macos")
                 } else {
-                    "x86_64-linux"
+                    ("x86_64-linux", "ubuntu")
                 };
+                let wanted_gate = format!("ci-{leg}-{system}");
+                assert_eq!(
+                    gate, wanted_gate,
+                    "job {job}: the read step in ci.yaml must name gate {wanted_gate}"
+                );
                 (
                     format!("{leg} (${{{{ matrix.os }}}})"),
                     "${{ matrix.gate }}".to_string(),
@@ -930,15 +936,65 @@ fn every_reuse_step_matches_what_a_leg_records() {
         };
         assert_eq!(field(step, "platform"), platform, "{gate}");
         let wanted = format!("{command_gate}={command}");
-        let job_text = job_named(&workflow, &name);
+        let job_text = job_named(workflow, &name);
         let (_, record) = reuse_steps(&job_text)
             .into_iter()
             .find(|(records, record)| *records && field(record, "gates") == wanted)
             .unwrap_or_else(|| panic!("job {name} records no gates {wanted}"));
         if command_gate == gate {
             assert_eq!(field(&record, "platform"), platform, "{gate}");
+        } else {
+            assert_eq!(
+                field(&record, "platform"),
+                MATRIX_PLATFORM,
+                "job {name}: the record step's platform in ci.yaml must be {MATRIX_PLATFORM}"
+            );
         }
     }
+}
+
+/// The workflow with `from` replaced by `to`, which must change it. The guard
+/// prints neither text, so it cannot satisfy a `should_panic`.
+fn broken_workflow(from: &str, to: &str) -> String {
+    let workflow = ci_workflow();
+    let edited = workflow.replace(from, to);
+    assert!(edited != workflow, "edit did not apply");
+    edited
+}
+
+#[test]
+#[should_panic(expected = "no platform in")]
+fn a_matrix_reuse_record_without_a_platform_is_caught() {
+    let line = format!("          platform: {MATRIX_PLATFORM}\n");
+    assert_reads_match_records(&broken_workflow(&line, ""));
+}
+
+#[test]
+#[should_panic(expected = "the record step's platform in ci.yaml must be")]
+fn a_matrix_reuse_record_with_a_fixed_platform_is_caught() {
+    assert_reads_match_records(&broken_workflow(MATRIX_PLATFORM, "x86_64-linux"));
+}
+
+#[test]
+#[should_panic(expected = "the read step in ci.yaml must name gate ci-hooks-macos")]
+fn a_matrix_reuse_read_of_another_os_gate_is_caught() {
+    assert_reads_match_records(&broken_workflow(
+        "gates: ci-hooks-macos=",
+        "gates: ci-hooks-ubuntu=",
+    ));
+}
+
+/// Every gate `verify` asks to reuse is one a leg records, with the same
+/// command and platform: the command's hash is what the reader compares.
+#[test]
+fn every_reuse_step_matches_what_a_leg_records() {
+    let workflow = ci_workflow();
+    let (records, reads): (Vec<_>, Vec<_>) = reuse_steps(&workflow)
+        .into_iter()
+        .partition(|(records, _)| *records);
+    assert_eq!(reads.len(), 8);
+    assert_eq!(records.len(), 6, "matrix jobs record through one step each");
+    assert_reads_match_records(&workflow);
     let (_, windows) = records
         .iter()
         .find(|(_, record)| field(record, "gates").starts_with("ci-windows-test="))
