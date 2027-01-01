@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/f539-greengate-reuse-test-matrix-platform
 repos: [greengate]
 adrs: []
@@ -10,7 +10,7 @@ plan-id: p-01MB7YGYG763K4SHWYGDV5TJFJ
 
 ## Review panel
 👉 **Decide:** none — approve if a text check of `ci.yaml` is enough.
-📍 greengate · 1 phase · 426 words · next: Phase 1. Panel: backend, lang:rust, tui, unix (sonnet-5-6), codex.
+📍 greengate · 1 phase · 426 words · next: none, done. Panel: backend, lang:rust, tui, unix (sonnet-5-6), codex.
 **Changed by review:** distinct failure messages; an edit guard that cannot satisfy `should_panic`; one CRLF-safe loader.
 **Verdicts:** 4 approve; 0 carried; words 342 → 426 (×1.25).
 📄 Full reviews: [reviews](2027-01-01-reuse-test-ties-matrix-platform.reviews.md)
@@ -60,7 +60,7 @@ fail in both cases, and show each failure with a test.
 
 ## Phases
 
-- [ ] Phase 1 — `crates/greengate/tests/it/ci_attest_scripts.rs`: extract the
+- [x] Phase 1 — `crates/greengate/tests/it/ci_attest_scripts.rs`: extract the
   helper, add the two assertions, and add three `#[should_panic(expected = …)]`
   tests, each with `reuse` in its name (the Verification filter), on an edited
   copy of the workflow's text: a matrix record with no platform line (expects
@@ -76,5 +76,23 @@ fail in both cases, and show each failure with a test.
 - With the two new assertions removed, the three new tests fail: they prove the
   gap the ticket names.
 - `git diff --stat --merge-base origin/main -- crates .github templates` shows that one file only.
+
+## Result
+
+- `cargo test -p greengate --test it reuse`: exit 0, `29 passed; 0 failed`, with
+  `every_reuse_step_matches_what_a_leg_records`,
+  `a_matrix_reuse_record_without_a_platform_is_caught`,
+  `a_matrix_reuse_record_with_a_fixed_platform_is_caught` and
+  `a_matrix_reuse_read_of_another_os_gate_is_caught` among them.
+- Both new assertions removed: exit 101, `26 passed; 3 failed`, exactly the three
+  new tests, each with `test did not panic as expected`.
+- `git diff --stat --merge-base origin/main -- crates .github templates`:
+  `ci_attest_scripts.rs` only, 72 insertions, 16 deletions.
+- `greengate run --raw pre-commit-clippy`: exit 0.
+
+## Implementation review
+
+- implementation-review: approve-with-changes: tick the phase and record the results, both done here. 69k, 34 s.
+- backend: approve. 47k, 34 s. lang:rust: approve. 36k, 18 s.
 
 <!-- panel: repos=greengate adds= reviewers=backend,lang:rust,tui,unix body-sha=9b4cde67e0b1 -->
