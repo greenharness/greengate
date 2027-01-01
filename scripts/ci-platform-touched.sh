@@ -9,8 +9,9 @@
 # `false` defers them to the push to main, which the release waits for.
 #
 # Platform-specific: what CI and the release build from (the workflows, the
-# CI scripts, the toolchain and the dependency tree), what ships per platform
-# (the installers, the npm platform packages, the hook templates), and a
+# CI scripts, the cargo test runner `scripts/test-tmpdir.sh`, the toolchain and
+# the dependency tree), what ships per platform (the installers, the npm
+# platform packages, the hook templates), and a
 # product source file that compiles differently per platform (`cfg(windows)`,
 # `cfg(unix)`, `cfg(target_os`, `cfg(target_family`, and their `not(`). A
 # test that is merely `cfg(unix)` does not count: it gates where a test runs,
@@ -33,7 +34,7 @@ for f in $changed; do
   why=
   case $f in
     .github/workflows/* | scripts/ci-* | Cargo.toml | Cargo.lock | */Cargo.toml \
-      | rust-toolchain.toml | .cargo/* | install/* | npm/* | templates/*)
+      | rust-toolchain.toml | .cargo/* | scripts/test-tmpdir.sh | install/* | npm/* | templates/*)
       why="builds or ships per platform" ;;
     crates/*/src/*)
       if [ -f "$f" ] && grep -qE "$cfg" "$f"; then why="compiles per platform"; fi ;;
