@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/homey-wheel-greengate-ci-platform-touched-lists-test-tmpdir
 repos: [greengate]
 adrs: []
@@ -44,12 +44,17 @@ A change to the runner script alone now runs the platform legs.
 
 ## Verification
 
-- A test in `crates/greengate/tests/it/ci_attest_scripts.rs` commits a change to `scripts/test-tmpdir.sh` alone and asserts `true` and the named file; it fails before the script change.
-- `cargo test -p greengate --test it ci_attest_scripts` passes.
+- Scratch repository, a commit changing `scripts/test-tmpdir.sh` alone, then `sh scripts/ci-platform-touched.sh <base>`: expected the reason line and `true`; observed `scripts/test-tmpdir.sh: builds or ships per platform` then `true`. Before the change no `case` arm matches the path, so it prints `false`.
+- `cargo test -p greengate --test it ci_attest_scripts`: passes, including `a_change_to_the_cargo_test_runner_alone_is_platform_specific`.
 
 ## Phases
 
-- [ ] Phase 1 — add the path, the test and the docs line: `scripts/ci-platform-touched.sh`, `crates/greengate/tests/it/ci_attest_scripts.rs`, `docs/ci.md`, `changes/ci-platform-touched-lists-test-tmpdir.md`
+- [x] Phase 1 — add the path, the test and the docs line: `scripts/ci-platform-touched.sh`, `crates/greengate/tests/it/ci_attest_scripts.rs`, `docs/ci.md`, `changes/ci-platform-touched-lists-test-tmpdir.md`
+
+## Implementation review
+
+- implementation-review: approve-with-changes; plan closed, Verification observed, docs line rewrapped; 71k, 51 s.
+- backend, lang:rust, unix: approve, no findings. tui: approve-with-changes, docs line rewrapped (fixed).
 
 ## Full reviews (reference)
 
