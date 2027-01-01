@@ -1156,7 +1156,7 @@ The machine keys, read from git config (`--global` is the usual place):
 | `greengate.cluster.namespace` | `greengate-gates` | The namespace of the Jobs. |
 | `greengate.cluster.slots` | `2` | How many Jobs, `greengate-gate-slot-0` and up, may run at once. At most 2. |
 | `greengate.cluster.maxBundleMiB` | `50` | Above this size, the bundle of the judged tree is not sent and the gate runs here. |
-| `greengate.cluster.startWait` | `30` | Seconds greengate keeps polling for `fetch` Running before the gate runs here. A `get pods` already begun is not cut at the end of the wait: it may take up to 20 s more to answer, and a `Running` answer from it is accepted. |
+| `greengate.cluster.startWait` | `30` | Seconds greengate keeps polling for `fetch` Running before the gate runs here. A `get pods` is not cut at the end of the wait: the last one, begun before the wait ends or up to one 500 ms poll after it, may take up to 20 s more to answer, and a `Running` answer from it is accepted. |
 
 The Job's deadline is [`greengate.timeout`](#greengatetimeout--the-ceiling-one-checks-command-may-run-for) plus 60 seconds, so
 `greengate.timeout 0` (no ceiling) keeps every gate here. Off switches: unset
