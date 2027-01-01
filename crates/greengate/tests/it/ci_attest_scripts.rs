@@ -866,9 +866,8 @@ fn platform_of(gate: &str) -> &'static str {
     }
 }
 
-/// The text of the job of `workflow` whose check-run name is `name`: the
-/// job's `name:`, or its key when it has none.
-fn job_named(workflow: &str, name: &str) -> String {
+/// The text of each job of `workflow`, its key line first.
+fn jobs(workflow: &str) -> Vec<String> {
     let mut jobs: Vec<String> = Vec::new();
     for line in workflow.split_once("\njobs:\n").unwrap().1.lines() {
         let key = line
@@ -882,7 +881,14 @@ fn job_named(workflow: &str, name: &str) -> String {
             job.push('\n');
         }
     }
-    jobs.into_iter()
+    jobs
+}
+
+/// The text of the job of `workflow` whose check-run name is `name`: the
+/// job's `name:`, or its key when it has none.
+fn job_named(workflow: &str, name: &str) -> String {
+    jobs(workflow)
+        .into_iter()
         .find(|job| {
             let declared = job.lines().find_map(|l| l.strip_prefix("    name: "));
             let key = job.lines().next().map(|l| l.trim().trim_end_matches(':'));
@@ -1017,7 +1023,7 @@ fn every_reuse_step_matches_what_a_leg_records() {
     }
 }
 
-// ---- the dispatch audit ----------------------------------------------------
+// The dispatch audit.
 
 fn ci_workflow() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1042,27 +1048,24 @@ fn run_block(step: &str) -> String {
 fn the_audit_guard_refuses_a_commit_not_on_main() {
     let workflow = ci_workflow();
     let guard_job = job_named(&workflow, "audit input");
-    assert!(
-        guard_job.contains("    if: ${{ github.event_name == 'workflow_dispatch' }}\n"),
-        "{guard_job}"
-    );
-    // Every job that does not wait for `verify` waits for the guard, so a
-    // refused input checks out nothing; a skipped guard (no audit) holds
-    // nothing back.
-    for name in [
-        "excerpt fixtures match amont-agent's",
-        "architecture decisions resolve",
-        "attestations",
-        "cargo audit (advisory, non-blocking)",
-        "syntax",
-    ] {
-        let job = job_named(&workflow, name);
-        for want in [
-            "    needs: audit-guard\n",
-            "    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}\n",
-        ] {
-            assert!(job.contains(want), "{name}: missing {want:?}");
+    // The guard job runs on every event and gates only its steps: a skipped
+    // job would skip every job down the `needs` chain, the legs after
+    // `verify` included, and the run would pass with no test run.
+    assert!(!guard_job.contains("\n    if:"), "{guard_job}");
+    // Every other job waits for the guard, or for `verify`, which waits for
+    // it, so a refused input checks out nothing. A plain `needs` keeps the
+    // implicit `success()`.
+    for job in jobs(&workflow) {
+        let key = job.lines().next().unwrap_or_default();
+        if key == "  audit-guard:" {
+            continue;
         }
+        let waits = job.lines().any(|line| {
+            line == "    needs: audit-guard"
+                || (line.starts_with("    needs: ") && line.contains("verify"))
+        });
+        assert!(waits, "{key} waits for neither audit-guard nor verify");
+        assert!(!job.contains("needs.audit-guard.result"), "{key}");
     }
     // An audit has its own concurrency group, even of main's tip.
     assert!(
@@ -1073,12 +1076,19 @@ fn the_audit_guard_refuses_a_commit_not_on_main() {
     );
     let all = steps(&guard_job);
     let guards: Vec<usize> = (0..all.len())
-        .filter(|&i| all[i].contains("if: ${{ github.event_name == 'workflow_dispatch' }}"))
+        .filter(|&i| all[i].contains("        run: |\n"))
         .collect();
+    // Each step of the guard runs on a dispatch only.
+    for step in &all {
+        assert!(
+            step.contains("if: ${{ github.event_name == 'workflow_dispatch' }}"),
+            "{step}"
+        );
+    }
     let checkout = all
         .iter()
         .position(|step| step.contains("actions/checkout@"))
-        .expect("verify checks out");
+        .expect("the audit guard checks out");
     assert_eq!(guards, [checkout - 1, checkout + 1], "{guard_job}");
     let scripts: Vec<String> = guards
         .iter()

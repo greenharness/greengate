@@ -79,11 +79,11 @@ defaults:
 
 jobs:
   # An audit's input, checked before any job checks it out: every other job
-  # waits for this one, which a push, a pull request or `schedule` skips at
-  # once. A refused input then runs nothing, and saves no cache in main's scope.
+  # waits for this one, so a refused input runs nothing and saves no cache in
+  # main's scope. It runs on every event, its steps only on a dispatch: a
+  # skipped job here would skip every job down the `needs` chain.
   audit-guard:
     name: audit input
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -108,6 +108,7 @@ jobs:
           printf "::error::sha '%s' is not a full commit SHA; rerun: %s\n" "$SHA" "$rerun"
           exit 1
       - uses: actions/checkout@v7
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         with:
           ref: ${{ inputs.sha }}
           # `origin/main` must be there to say whether the commit is on it.
@@ -124,8 +125,6 @@ jobs:
   excerpt-fixtures:
     name: excerpt fixtures match amont-agent's
     needs: audit-guard
-    # Skipped guard (not an audit): run as before; a failed one: run nothing.
-    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -166,8 +165,6 @@ jobs:
   adr:
     name: architecture decisions resolve
     needs: audit-guard
-    # Skipped guard (not an audit): run as before; a failed one: run nothing.
-    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -239,8 +236,6 @@ jobs:
   verify:
     name: attestations
     needs: audit-guard
-    # Skipped guard (not an audit): run as before; a failed one: run nothing.
-    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     # Above the sum of the eight `reuse` steps' timeouts: a forge API that
     # hangs must cost the reuse, never the legs.
@@ -624,8 +619,6 @@ jobs:
   audit:
     name: cargo audit (advisory, non-blocking)
     needs: audit-guard
-    # Skipped guard (not an audit): run as before; a failed one: run nothing.
-    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -726,8 +719,6 @@ jobs:
   syntax:
     name: syntax
     needs: audit-guard
-    # Skipped guard (not an audit): run as before; a failed one: run nothing.
-    if: ${{ !cancelled() && needs.audit-guard.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
